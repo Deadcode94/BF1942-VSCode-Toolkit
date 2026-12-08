@@ -1,0 +1,255 @@
+{
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "Battlefield 1942",
+    "scopeName": "source.con",
+    "patterns": [
+        {
+            "include": "#comments"
+        },
+        {
+            "include": "#declaration"
+        },
+        {
+            "include": "#statement"
+        }
+    ],
+    "repository": {
+        "declaration": {
+            "patterns": [
+                {
+                    "include": "#variable-declaration"
+                }
+            ]
+        },
+        "statement": {
+            "patterns": [
+                {
+                    "include": "#echo-variable-assignment"
+                },
+                {
+                    "include": "#if-statement"
+                },
+                {
+                    "include": "#else-part"
+                },
+                {
+                    "include": "#endif-part"
+                },
+                {
+                    "include": "#method-call"
+                },
+                {
+                    "include": "#run-script"
+                }
+            ]
+        },
+        "variable-declaration": {
+            "name": "meta.variable.declaration.bf1942",
+            "begin": "(?i)^\\s*(var|const)\\s+",
+            "beginCaptures": {
+                "1": {
+                    "name": "storage.type.var.bf1942"
+                }
+            },
+            "end": "$",
+            "patterns": [
+                {
+                    "include": "#variable"
+                },
+                {
+                    "include": "#constant"
+                },
+                {
+                    "include": "#operator"
+                },
+                {
+                    "include": "#string"
+                }
+            ]
+        },
+        "echo-variable-assignment": {
+            "name": "meta.variable.echo.assignment.bf1942",
+            "begin": "(?i)^\\s*(echo)(?=.*\\s+->)",
+            "beginCaptures": {
+                "1": {
+                    "name": "keyword.other.echo.bf1942"
+                }
+            },
+            "end": "$",
+            "patterns": [
+                {
+                    "include": "#constant"
+                },
+                {
+                    "include": "#string"
+                },
+                {
+                    "include": "#variable-assignment"
+                }
+            ]
+        },
+        "if-statement": {
+            "name": "meta.control.if.bf1942",
+            "begin": "(?i)^\\s*(if|elseif)\\b",
+            "beginCaptures": {
+                "1": {
+                    "name": "keyword.control.if.bf1942"
+                }
+            },
+            "end": "$",
+            "patterns": [
+                {
+                    "include": "#variable"
+                },
+                {
+                    "include": "#string"
+                },
+                {
+                    "include": "#constant"
+                },
+                {
+                    "include": "#identifier"
+                },
+                {
+                    "include": "#operator"
+                }
+            ]
+        },
+        "else-part": {
+            "match": "(?i)^\\s*(else)\\s*$",
+            "captures": {
+                "1": {
+                    "name": "keyword.control.else.bf1942"
+                }
+            }
+        },
+        "endif-part": {
+            "match": "(?i)^\\s*(endif)\\s*$",
+            "captures": {
+                "1": {
+                    "name": "keyword.control.endif.bf1942"
+                }
+            }
+        },
+        "method-call": {
+            "name": "meta.method.call.bf1942",
+            "begin": "^\\s*(\\w+)\\.(\\w+)",
+            "beginCaptures": {
+                "1": {
+                    "name": "support.class.object.bf1942"
+                },
+                "2": {
+                    "name": "support.function.method.bf1942"
+                }
+            },
+            "end": "$",
+            "patterns": [
+                {
+                    "include": "#argument-list"
+                }
+            ]
+        },
+        "run-script": {
+            "name": "meta.script.run.bf1942",
+            "begin": "(?i)^\\s*(run|include)\\s+([\\w/.\\\\\\-]+)",
+            "beginCaptures": {
+                "1": {
+                    "name": "keyword.other.run.bf1942"
+                },
+                "2": {
+                    "name": "constant.other.path.bf1942"
+                }
+            },
+            "end": "$",
+            "patterns": [
+                {
+                    "include": "#argument-list"
+                }
+            ]
+        },
+        "argument-list": {
+            "patterns": [
+                {
+                    "include": "#variable-assignment"
+                },
+                {
+                    "include": "#string"
+                },
+                {
+                    "include": "#variable"
+                },
+                {
+                    "include": "#constant"
+                },
+                {
+                    "include": "#identifier"
+                }
+            ]
+        },
+        "variable-assignment": {
+            "name": "meta.variable.assignment.bf1942",
+            "begin": "\\s+(->)\\s+",
+            "beginCaptures": {
+                "1": {
+                    "name": "keyword.operator.assignment.bf1942"
+                }
+            },
+            "end": "$",
+            "patterns": [
+                {
+                    "include": "#variable"
+                }
+            ]
+        },
+        "operator": {
+            "name": "keyword.operator.comparison.bf1942",
+            "match": "==|!=|<=|>=|<|>|="
+        },
+        "variable": {
+            "name": "variable.other.readwrite.bf1942",
+            "match": "(?i)\\bv_\\w+\\b"
+        },
+        "string": {
+            "name": "string.quoted.double.bf1942",
+            "begin": "\"",
+            "end": "\""
+        },
+        "constant": {
+            "patterns": [
+                {
+                    "name": "support.constant.engine.bf1942",
+                    "match": "\\b(c_\\w+|CRD_(?:NONE|UNIFORM|EXPONENTIAL|NORMAL))\\b"
+                },
+                {
+                    "name": "constant.language.boolean.true.bf1942",
+                    "match": "(?i)\\btrue\\b"
+                },
+                {
+                    "name": "constant.language.boolean.false.bf1942",
+                    "match": "(?i)\\bfalse\\b"
+                },
+                {
+                    "name": "constant.numeric.number.bf1942",
+                    "match": "(?<!\\w)-?\\d+(?:\\.\\d+(?:[eE][+-]?\\d+)?)?\\b"
+                }
+            ]
+        },
+        "identifier": {
+            "name": "constant.other.identifier.bf1942",
+            "match": "\\b\\w+(?=[^/.\\-])\\b"
+        },
+        "comments": {
+            "patterns": [
+                {
+                    "name": "comment.line.rem.bf1942",
+                    "match": "(?i)^\\s*rem\\b.*$"
+                },
+                {
+                    "name": "comment.block.bf1942",
+                    "begin": "(?i)^\\s*beginrem\\b",
+                    "end": "(?i)^\\s*endrem\\b.*$"
+                }
+            ]
+        }
+    }
+}

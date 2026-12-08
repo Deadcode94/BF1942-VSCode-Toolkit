@@ -1,0 +1,45 @@
+{
+    "name": "bf1942-toolkit",
+    "displayName": "Battlefield 1942 Toolkit",
+    "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts.",
+    "version": "0.1.0",
+    "publisher": "local-dev",
+    "engines": {
+        "vscode": "^1.85.0"
+    },
+    "categories": [
+        "Programming Languages",
+        "Snippets"
+    ],
+    "contributes": {
+        "languages": [
+            {
+                "id": "bf1942",
+                "aliases": [
+                    "Battlefield 1942",
+                    "bf1942"
+                ],
+                "extensions": [
+                    ".con",
+                    ".inc",
+                    ".ai",
+                    ".ssc"
+                ],
+                "configuration": "./language-configuration.json"
+            }
+        ],
+        "grammars": [
+            {
+                "language": "bf1942",
+                "scopeName": "source.con",
+                "path": "./syntaxes/bf1942.tmLanguage.json"
+            }
+        ],
+        "snippets": [
+            {
+                "language": "bf1942",
+                "path": "./snippets/bf1942.code-snippets"
+            }
+        ]
+    }
+}

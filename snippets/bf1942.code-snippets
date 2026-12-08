@@ -1,0 +1,74 @@
+{
+    "Host / Client Branch": {
+        "prefix": "bf-host",
+        "description": "Insert a standard host vs client conditional block",
+        "body": [
+            "if v_arg1 == host",
+            "\t$1",
+            "else",
+            "\t$2",
+            "endif"
+        ]
+    },
+    "Override Existing Template": {
+        "prefix": "bf-active",
+        "description": "Activate an existing ObjectTemplate to override properties",
+        "body": [
+            "rem *** Override ${1:TemplateName} ***",
+            "ObjectTemplate.active ${1:TemplateName}",
+            "ObjectTemplate.${2:mass} ${3:1200}",
+            "$0"
+        ]
+    },
+    "Car Engine (c_ETCar)": {
+        "prefix": "bf-engine",
+        "description": "Create a Refractor 1 car engine template",
+        "body": [
+            "ObjectTemplate.create Engine ${1:MyCarEngine}",
+            "ObjectTemplate.setNetworkableInfo ${1:MyCarEngine}Info",
+            "ObjectTemplate.setAttachToListener 1",
+            "ObjectTemplate.loadSoundScript Sounds/${1:MyCarEngine}.ssc",
+            "ObjectTemplate.setMinRotation 0/0/-5000",
+            "ObjectTemplate.setMaxRotation 0/0/5000",
+            "ObjectTemplate.setMaxSpeed 0/0/5000",
+            "ObjectTemplate.setAcceleration 0/0/5000",
+            "ObjectTemplate.setInputToRoll c_PIThrottle",
+            "ObjectTemplate.setAutomaticReset 1",
+            "ObjectTemplate.setEngineType c_ETCar",
+            "ObjectTemplate.setTorque ${2:10}",
+            "ObjectTemplate.setDifferential ${3:5}",
+            "ObjectTemplate.setNumberOfGears ${4:5}",
+            "ObjectTemplate.setGearUp ${5:0.95}",
+            "ObjectTemplate.setGearDown ${6:0.4}",
+            "$0"
+        ]
+    },
+    "Wheel Spring": {
+        "prefix": "bf-spring",
+        "description": "Create a vehicle wheel Spring template",
+        "body": [
+            "ObjectTemplate.create Spring ${1:MyCarWheelFL}",
+            "ObjectTemplate.setNetworkableInfo SpringInfo",
+            "ObjectTemplate.geometry ${2:WheelMeshName}",
+            "ObjectTemplate.hasMobilePhysics 1",
+            "ObjectTemplate.hasCollisionPhysics 1",
+            "ObjectTemplate.hasResponsePhysics 1",
+            "ObjectTemplate.Grip ${3|c_PGFEngineGrip,c_PGFRollGrip,c_PGFEngineDummyGrip,c_PGFDummyGrip|}",
+            "ObjectTemplate.setStrength ${4:24}",
+            "ObjectTemplate.setDamping ${5:12}",
+            "$0"
+        ]
+    },
+    "Invisible Downforce Wing": {
+        "prefix": "bf-wing",
+        "description": "Create an invisible Wing template for vehicle downforce or yaw stability",
+        "body": [
+            "ObjectTemplate.create Wing ${1:MyCarDownforceWing}",
+            "ObjectTemplate.setAutomaticReset 1",
+            "ObjectTemplate.setPositionOffset 0/0/0",
+            "ObjectTemplate.setWingLift ${2:-1.5}",
+            "ObjectTemplate.setFlapLift 0",
+            "$0"
+        ]
+    }
+}
