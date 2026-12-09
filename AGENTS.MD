@@ -4,6 +4,7 @@
 Private toolkit for **Battlefield 1942 (Refractor 1)** modding. The project is designed to be **AI-independent** (plain Markdown, JSON schemas, standard LSP/MCP) and runs on consumer hardware without local high-VRAM GPUs.
 
 For full architectural context, phased roadmap, and community repository analysis, read `docs/PROJECT_CONTEXT.md`.
+For verified BF1942 scripting fundamentals (file formats, `.con` cursor/tree model, blueprint hierarchies, and common pitfalls), read `docs/knowledge/bf1942-basics.md`.
 
 ## Current Active Scope
 - **Focus strictly on Phase 2 (Modding Workflow Aids)**: Keep changes small, clean, and incremental — MDT-verified workflow snippets (`snippets/`), lightweight editor navigation / MDT hover docs (`extension.js`), and practical modding helpers testable via `F5` or `Ctrl+Shift+B` (`.vsix`).
