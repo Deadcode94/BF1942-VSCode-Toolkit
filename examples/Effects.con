@@ -31,7 +31,7 @@ rem *** Fx_flamethrow ***
 ObjectTemplate.create SpriteParticle Fx_flamethrow
 ObjectTemplate.timeToLive CRD_UNIFORM/1/1/0
 ObjectTemplate.size CRD_NONE/0.01/0.01/0
-ObjectTemplate.gravityModifier Overtime 0/9.0|100/9.0
+ObjectTemplate.gravityModifierOvertime 0/9.0|100/9.0
 ObjectTemplate.drag CRD_NONE/15/0/0
 ObjectTemplate.sizeOverTime 0/0.000001|70/200|100/1
 ObjectTemplate.texture e_fireengine256
@@ -65,7 +65,7 @@ rem *** Fx_FlameHeat ***
 ObjectTemplate.create SpriteParticle Fx_flameheat
 ObjectTemplate.timeToLive CRD_UNIFORM/1/1/0
 ObjectTemplate.size CRD_NONE/0.02/0.02/0
-ObjectTemplate.gravityModifier Overtime 0/1.0|50/0.057|100/0.05
+ObjectTemplate.gravityModifierOvertime 0/1.0|50/0.057|100/0.05
 ObjectTemplate.drag CRD_NONE/15/0/0
 ObjectTemplate.sizeOverTime 0/15|50/105|100/125
 ObjectTemplate.texture e_fire4

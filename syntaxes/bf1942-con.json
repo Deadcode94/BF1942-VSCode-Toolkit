@@ -330,7 +330,7 @@
             "patterns": [
                 {
                     "name": "variable.other.constant.engine.bf1942",
-                    "match": "(?i)\\b(?:c_[A-Za-z0-9_]+|CRD_[A-Za-z0-9_]+)\\b"
+                    "match": "(?i)\\b(?:c_[A-Za-z0-9_]+|CRD_[A-Za-z0-9_]+|GPM_[A-Za-z0-9_]+|GMSingle|AB(?:AmmoBar(?:HeatBar|Only|ReloadBar)?|HeatBarOnly|IconOnly|None|ReloadBarOnly)|BM(?:DestAlpha|InvDestAlpha|InvSourceAlpha|InvSourceColor|One|SourceAlpha|SourceColor|Zero)|CHT(?:CrossHair|Icon|None)|PM(?:Linear|None|UsePhysics)|VC(?:Air|Land|Sea)|VT(?:AAGun|ATGun|Apc|ArmoredCar|Artillery|Battleship|Bomber|Carrier|DefGun|Destroyer|DiveBomber|Fighter|HeavyTank|LandingCraft|Lcvp|LevelBomber|LightTank|ScoutCar|Submarine)|TT(?:AAGun|ATGun|AW52|Apc|ArmoredCar|Artillery|BF110|Battleship|Bomber|C47|Carrier|CommandoRaft|DefGun|Destroyer|DiveBomber|Fighter|FlakPanzer|Goblin|HD42|HeavyTank|Lcvp|LevelBomber|LightTank|ScoutCar|Submarine))\\b"
                 },
                 {
                     "name": "constant.language.boolean.bf1942",
