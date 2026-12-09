@@ -24,7 +24,7 @@
         "statement": {
             "patterns": [
                 {
-                    "include": "#echo-variable-assignment"
+                    "include": "#echo-statement"
                 },
                 {
                     "include": "#if-statement"
@@ -36,6 +36,9 @@
                     "include": "#endif-part"
                 },
                 {
+                    "include": "#template-create"
+                },
+                {
                     "include": "#method-call"
                 },
                 {
@@ -45,7 +48,7 @@
         },
         "variable-declaration": {
             "name": "meta.variable.declaration.bf1942",
-            "begin": "(?i)^\\s*(var|const)\\s+",
+            "begin": "(?i)^\\s*(var|const)\\b",
             "beginCaptures": {
                 "1": {
                     "name": "storage.type.var.bf1942"
@@ -54,7 +57,16 @@
             "end": "$",
             "patterns": [
                 {
+                    "include": "#string"
+                },
+                {
                     "include": "#variable"
+                },
+                {
+                    "include": "#crd-distribution"
+                },
+                {
+                    "include": "#numeric-tuple"
                 },
                 {
                     "include": "#constant"
@@ -63,13 +75,13 @@
                     "include": "#operator"
                 },
                 {
-                    "include": "#string"
+                    "include": "#identifier"
                 }
             ]
         },
-        "echo-variable-assignment": {
-            "name": "meta.variable.echo.assignment.bf1942",
-            "begin": "(?i)^\\s*(echo)(?=.*\\s+->)",
+        "echo-statement": {
+            "name": "meta.statement.echo.bf1942",
+            "begin": "(?i)^\\s*(echo)\\b",
             "beginCaptures": {
                 "1": {
                     "name": "keyword.other.echo.bf1942"
@@ -78,13 +90,25 @@
             "end": "$",
             "patterns": [
                 {
-                    "include": "#constant"
-                },
-                {
                     "include": "#string"
                 },
                 {
                     "include": "#variable-assignment"
+                },
+                {
+                    "include": "#variable"
+                },
+                {
+                    "include": "#crd-distribution"
+                },
+                {
+                    "include": "#numeric-tuple"
+                },
+                {
+                    "include": "#constant"
+                },
+                {
+                    "include": "#identifier"
                 }
             ]
         },
@@ -99,24 +123,30 @@
             "end": "$",
             "patterns": [
                 {
+                    "include": "#string"
+                },
+                {
                     "include": "#variable"
                 },
                 {
-                    "include": "#string"
+                    "include": "#crd-distribution"
+                },
+                {
+                    "include": "#numeric-tuple"
                 },
                 {
                     "include": "#constant"
                 },
                 {
-                    "include": "#identifier"
+                    "include": "#operator"
                 },
                 {
-                    "include": "#operator"
+                    "include": "#identifier"
                 }
             ]
         },
         "else-part": {
-            "match": "(?i)^\\s*(else)\\s*$",
+            "match": "(?i)^\\s*(else)\\b",
             "captures": {
                 "1": {
                     "name": "keyword.control.else.bf1942"
@@ -124,22 +154,64 @@
             }
         },
         "endif-part": {
-            "match": "(?i)^\\s*(endif)\\s*$",
+            "match": "(?i)^\\s*(endif)\\b",
             "captures": {
                 "1": {
                     "name": "keyword.control.endif.bf1942"
                 }
             }
         },
-        "method-call": {
-            "name": "meta.method.call.bf1942",
-            "begin": "^\\s*(\\w+)\\.(\\w+)",
-            "beginCaptures": {
+        "template-create": {
+            "name": "meta.template.create.bf1942",
+            "match": "(?i)^\\s*(ObjectTemplate|GeometryTemplate|LodSelectorTemplate|aiTemplatePlugin)(\\.)(create)\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s+([A-Za-z0-9_\\-&]+))?",
+            "captures": {
                 "1": {
-                    "name": "support.class.object.bf1942"
+                    "name": "support.class.builtin.bf1942"
                 },
                 "2": {
-                    "name": "support.function.method.bf1942"
+                    "name": "punctuation.accessor.bf1942"
+                },
+                "3": {
+                    "name": "keyword.control.template.bf1942"
+                },
+                "4": {
+                    "name": "storage.type.template.bf1942"
+                },
+                "5": {
+                    "name": "variable.other.template.bf1942"
+                }
+            }
+        },
+        "method-call": {
+            "name": "meta.method.call.bf1942",
+            "begin": "^\\s*([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)",
+            "beginCaptures": {
+                "1": {
+                    "patterns": [
+                        {
+                            "name": "support.class.builtin.bf1942",
+                            "match": "(?i)^(admin|ailandingzone|aisettings|aistrategicarea|aistrategy|aitemplate|aitemplateplugin|aitools|animationstatemachine|bitstream|chat|cloud|console|consoleprofiler|controlmap|debug|editor|environmentsound|filechangemanager|filemanager|game|geometrytemplate|hud|inputdevices|kittemplate|lensflare|lodselectortemplate|materialmanager|memory|menu|networkableinfo|object|objectgrid|objecttemplate|particlesystem|physics|player|playerstats|portal|profiler|raytracer|renderer|resourcemanager|scoremanager|shadermanager|shadow|skidmark|sky|soldier|soldiersound|sound|spawnpointmanager|standardmesh|terrain|terraineditor|texturemanager|toolbenchmark|toolhandler|treerenderer|utils|vars|water|weapontemplate|weather|wpart)$"
+                        },
+                        {
+                            "name": "support.class.object.bf1942",
+                            "match": ".+"
+                        }
+                    ]
+                },
+                "2": {
+                    "name": "punctuation.accessor.bf1942"
+                },
+                "3": {
+                    "patterns": [
+                        {
+                            "name": "keyword.control.template.bf1942",
+                            "match": "(?i)^(create|active|createBehaviourModifiers|createNewInfo)$"
+                        },
+                        {
+                            "name": "support.function.method.bf1942",
+                            "match": ".+"
+                        }
+                    ]
                 }
             },
             "end": "$",
@@ -151,13 +223,10 @@
         },
         "run-script": {
             "name": "meta.script.run.bf1942",
-            "begin": "(?i)^\\s*(run|include)\\s+([\\w/.\\\\\\-]+)",
+            "begin": "(?i)^\\s*(run|include)\\b",
             "beginCaptures": {
                 "1": {
                     "name": "keyword.other.run.bf1942"
-                },
-                "2": {
-                    "name": "constant.other.path.bf1942"
                 }
             },
             "end": "$",
@@ -170,13 +239,25 @@
         "argument-list": {
             "patterns": [
                 {
-                    "include": "#variable-assignment"
-                },
-                {
                     "include": "#string"
                 },
                 {
+                    "include": "#variable-assignment"
+                },
+                {
                     "include": "#variable"
+                },
+                {
+                    "include": "#crd-distribution"
+                },
+                {
+                    "include": "#numeric-tuple"
+                },
+                {
+                    "include": "#path"
+                },
+                {
+                    "include": "#typed-identifier"
                 },
                 {
                     "include": "#constant"
@@ -188,7 +269,7 @@
         },
         "variable-assignment": {
             "name": "meta.variable.assignment.bf1942",
-            "begin": "\\s+(->)\\s+",
+            "begin": "(->)",
             "beginCaptures": {
                 "1": {
                     "name": "keyword.operator.assignment.bf1942"
@@ -198,6 +279,9 @@
             "patterns": [
                 {
                     "include": "#variable"
+                },
+                {
+                    "include": "#identifier"
                 }
             ]
         },
@@ -212,13 +296,81 @@
         "string": {
             "name": "string.quoted.double.bf1942",
             "begin": "\"",
-            "end": "\""
+            "end": "\"|$",
+            "patterns": [
+                {
+                    "name": "constant.character.escape.bf1942",
+                    "match": "\\\\."
+                }
+            ]
+        },
+        "crd-distribution": {
+            "name": "meta.distribution.crd.bf1942",
+            "begin": "(?i)(?<!\\S)(CRD_[A-Za-z0-9_]+)(?=/|\\s|$)",
+            "beginCaptures": {
+                "1": {
+                    "name": "variable.other.constant.engine.bf1942"
+                }
+            },
+            "end": "(?=\\s|$)",
+            "patterns": [
+                {
+                    "name": "punctuation.separator.vector.bf1942",
+                    "match": "/"
+                },
+                {
+                    "name": "constant.numeric.number.bf1942",
+                    "match": "-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?"
+                }
+            ]
+        },
+        "numeric-tuple": {
+            "name": "meta.vector.bf1942",
+            "begin": "(?<!\\S)(-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?)(?=(?:[/|](?:-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?)?)+(?:\\s|$))",
+            "beginCaptures": {
+                "1": {
+                    "name": "constant.numeric.number.bf1942"
+                }
+            },
+            "end": "(?=\\s|$)",
+            "patterns": [
+                {
+                    "name": "keyword.control.operator.keyframe.bf1942",
+                    "match": "\\|"
+                },
+                {
+                    "name": "punctuation.separator.vector.bf1942",
+                    "match": "/"
+                },
+                {
+                    "name": "constant.numeric.number.bf1942",
+                    "match": "-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?"
+                }
+            ]
+        },
+        "path": {
+            "name": "string.unquoted.path.bf1942",
+            "match": "(?<!\\S)(?:(?:[/\\\\]|(?:\\.{1,2}[/\\\\])+|[A-Za-z0-9_\\-\\.]+[/\\\\])[A-Za-z0-9_\\-\\./\\\\]+|[A-Za-z0-9_\\-]+\\.[A-Za-z][A-Za-z0-9_]*)(?!\\S)"
+        },
+        "typed-identifier": {
+            "match": "(?<!\\S)([A-Za-z_][A-Za-z0-9_]*)(:)([A-Za-z0-9_\\-]+)(?!\\S)",
+            "captures": {
+                "1": {
+                    "name": "storage.type.template.bf1942"
+                },
+                "2": {
+                    "name": "punctuation.separator.colon.bf1942"
+                },
+                "3": {
+                    "name": "meta.identifier.bf1942"
+                }
+            }
         },
         "constant": {
             "patterns": [
                 {
-                    "name": "support.constant.engine.bf1942",
-                    "match": "\\b(c_\\w+|CRD_(?:NONE|UNIFORM|EXPONENTIAL|NORMAL))\\b"
+                    "name": "variable.other.constant.engine.bf1942",
+                    "match": "(?i)\\b(c_\\w+|CRD_[A-Za-z0-9_]+)\\b"
                 },
                 {
                     "name": "constant.language.boolean.true.bf1942",
@@ -230,13 +382,13 @@
                 },
                 {
                     "name": "constant.numeric.number.bf1942",
-                    "match": "(?<!\\w)-?\\d+(?:\\.\\d+(?:[eE][+-]?\\d+)?)?\\b"
+                    "match": "(?<![^\\s=<>!])-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?(?![^\\s=<>!])"
                 }
             ]
         },
         "identifier": {
-            "name": "constant.other.identifier.bf1942",
-            "match": "\\b\\w+(?=[^/.\\-])\\b"
+            "name": "meta.identifier.bf1942",
+            "match": "(?<![^\\s=<>!])[A-Za-z0-9_](?:[A-Za-z0-9_\\-&]*[A-Za-z0-9_])?(?![^\\s=<>!])"
         },
         "comments": {
             "patterns": [

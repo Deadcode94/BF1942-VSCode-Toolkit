@@ -18,5 +18,11 @@
             "\"",
             "\""
         ]
-    ]
+    ],
+    "folding": {
+        "markers": {
+            "start": "^\\s*(?:[iI][fF]|[bB][eE][gG][iI][nN][rR][eE][mM])\\b",
+            "end": "^\\s*(?:[eE][nN][dD][iI][fF]|[eE][nN][dD][rR][eE][mM])\\b"
+        }
+    }
 }
