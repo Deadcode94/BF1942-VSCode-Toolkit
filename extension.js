@@ -96,19 +96,73 @@ function resolveConHover(docs, lineText, charIndex) {
         }
     }
 
-    // 3. Hovering on a c_* engine constant (verified from reference/constants.txt)
-    const wordRegex = /\b[cC]_[A-Za-z0-9_]+\b/g;
+    // 3. Hovering on the `|` pipe in a Percentage Series (*OverTime curve)
+    if (lineText[charIndex] === "|" || (charIndex > 0 && lineText[charIndex - 1] === "|")) {
+        const pipeIdx = lineText[charIndex] === "|" ? charIndex : charIndex - 1;
+        if (/\d\s*\|\s*\d/.test(lineText.slice(Math.max(0, pipeIdx - 3), pipeIdx + 4))) {
+            const md = [
+                "**Percentage Series Keyframe Separator (`|`)**",
+                "Splits lifetime keyframes from `0%` (start) to `100%` (end of `TimeToLive`), linearly interpolated between entries.",
+                "- Scalar: `time%/value` (e.g. `0/0.2|30/0.66|100/0`)\n- Color: `time%/R/G/B/A` (e.g. `0/255/255/255/255|100/128/128/0/0`)"
+            ].join("\n\n");
+            return { markdown: md, start: pipeIdx, end: pipeIdx + 1 };
+        }
+    }
+
+    // 4. Hovering on any engine constant, CRD_* distribution, or named enum (VC*, VT*, TT*, AB*, CHT*, BM*, PM*, GPM_*, c_*)
+    const wordRegex = /\b[A-Za-z][A-Za-z0-9_]+\b/g;
     let m;
     while ((m = wordRegex.exec(lineText)) !== null) {
         const wStart = m.index;
         const wEnd = m.index + m[0].length;
-        if (charIndex >= wStart && charIndex <= wEnd) {
-            const constDoc = docs.constants && docs.constants[m[0].toLowerCase()];
-            if (constDoc) {
-                const md = `**BF1942 Engine Constant**\n\n\`${constDoc.name} = ${constDoc.value}\``;
-                return { markdown: md, start: wStart, end: wEnd };
+        if (charIndex < wStart || charIndex > wEnd) {
+            continue;
+        }
+        const rawTok = m[0];
+        const key = rawTok.toLowerCase();
+        const enumDoc = (docs.enums && docs.enums[key]) || (docs.constants && docs.constants[key]);
+        if (enumDoc) {
+            const header = enumDoc.value !== undefined
+                ? `\`${enumDoc.name} = ${enumDoc.value}\``
+                : `\`${enumDoc.name}\``;
+            const parts = [enumDoc.acronym ? `${header} — **${enumDoc.acronym}**` : header];
+            if (enumDoc.format) {
+                parts.push(`**Format:** \`${enumDoc.format}\``);
+            }
+            if (enumDoc.description) {
+                parts.push(enumDoc.description);
+            }
+            if (enumDoc.property) {
+                parts.push(`**Used with:** \`${enumDoc.property}\``);
+            }
+            return { markdown: parts.join("\n\n"), start: wStart, end: wEnd };
+        }
+
+        // Context-safe prefix fallback for custom/mod-specific enum names (e.g., VTStratos on setVehicleType)
+        if (Array.isArray(docs.prefixes)) {
+            const cmdLower = cmdMatch ? `${cmdMatch[2]}.${cmdMatch[3]}`.toLowerCase() : "";
+            const alwaysSafe = new Set(["CRD_", "c_PGF", "c_ET", "c_PI", "c_GI", "c_CG", "c_Seat", "c_Asm", "c_Sst", "c_BfSoldier", "c_DT", "c_NI", "c_CM", "c_EM_", "GPM_", "CHT"]);
+            const contextPropByPrefix = {
+                VC: "objecttemplate.setvehiclecategory",
+                VT: "objecttemplate.setvehicletype",
+                TT: "objecttemplate.settooltiptype",
+                AB: "ammobar",
+                BM: "blendmode",
+                PM: "networkableinfo.setpredictionmode",
+                GM: "gamemode"
+            };
+            for (const p of docs.prefixes) {
+                if (!rawTok.startsWith(p.prefix) || rawTok.length <= p.prefix.length) {
+                    continue;
+                }
+                const ctxHint = contextPropByPrefix[p.prefix];
+                if (alwaysSafe.has(p.prefix) || (ctxHint && cmdLower.includes(ctxHint))) {
+                    const md = `\`${rawTok}\` — **${p.acronym}** (\`${p.prefix}*\`)\n\n${p.summary}`;
+                    return { markdown: md, start: wStart, end: wEnd };
+                }
             }
         }
+        break;
     }
 
     return null;

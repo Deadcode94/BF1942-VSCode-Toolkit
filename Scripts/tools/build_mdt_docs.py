@@ -198,8 +198,36 @@ def parse_type_page(cls_name: str, type_file: Path) -> Optional[Dict[str, object
     }
 
 
-def load_constants(const_path: Path) -> Dict[str, Dict[str, str]]:
-    out: Dict[str, Dict[str, str]] = {}
+# Verified BF1942 acronym prefixes (grounded in MDT property names & reference/constants.txt)
+ACRONYM_PREFIXES = [
+    ("CRD_", "Continuous Random Distribution", "CRD_TYPE/val1/val2/symmetry (4th arg: 1 = 50% random sign flip, 0 = none)"),
+    ("c_PGF", "Physics Grip Flag", "ObjectTemplate.Grip — controls wheel traction and rotation behavior"),
+    ("c_ET", "Engine Type", "ObjectTemplate.setEngineType — determines how an Engine generates thrust"),
+    ("c_PI", "Player Input", "Maps player keyboard/mouse controls to vehicle, turret, camera, or weapon actions"),
+    ("c_GI", "Game Input", "Global game/UI input binding constant"),
+    ("c_CG", "Collision Group", "ObjectTemplate.addToCollisionGroup — collision layer filter"),
+    ("c_Seat", "Seat Flag", "ObjectTemplate.seatFlags — controls soldier visibility and exposure in a seat"),
+    ("c_Asm", "Animation State Machine", "AnimationStateMachine flag constant"),
+    ("c_Sst", "Soldier State", "Soldier animation/movement state constant"),
+    ("c_BfSoldier", "Battlefield Soldier Posture", "Soldier stance constant (standing/crouching/lying)"),
+    ("c_DT", "Debug Type", "Engine debug logging severity level"),
+    ("c_NI", "Networkable Info", "Network ghosting/replication constant"),
+    ("c_CM", "Control Map", "Control map input timing constant"),
+    ("c_EM_", "Editor Mode", "Terrain editor mode constant"),
+    ("VC", "Vehicle Category", "ObjectTemplate.setVehicleCategory — selects Land, Air, or Sea player control mappings"),
+    ("VT", "Vehicle Type", "ObjectTemplate.setVehicleType — vehicle classification used by game/HUD/AI"),
+    ("TT", "ToolTip Type", "ObjectTemplate.setToolTipType — selects the help tooltip shown to the player"),
+    ("AB", "Ammo Bar", "ObjectTemplate.setPrimaryAmmoBar / setSecondaryAmmoBar — HUD ammo, heat, and reload bar style"),
+    ("CHT", "CrossHair Type", "ObjectTemplate.setCrossHairType — HUD crosshair style (defined in menu files)"),
+    ("BM", "Blend Mode", "ObjectTemplate.srcBlendMode / destBlendMode — Direct3D alpha blending mode for particles"),
+    ("PM", "Prediction Mode", "NetworkableInfo.setPredictionMode — multiplayer movement interpolation mode"),
+    ("GPM_", "Game Play Mode", "Game mode identifier (e.g., GPM_CQ = Conquest, GPM_COOP = Co-op, GPM_CTF = Capture the Flag, GPM_TDM = Team Deathmatch)"),
+    ("GM", "Game Mode", "Session mode identifier (e.g., GMSingle = Singleplayer)"),
+]
+
+
+def load_constants(const_path: Path) -> Dict[str, Dict[str, object]]:
+    out: Dict[str, Dict[str, object]] = {}
     if not const_path.is_file():
         return out
     for line in const_path.read_text(encoding="utf-8").splitlines():
@@ -207,6 +235,125 @@ def load_constants(const_path: Path) -> Dict[str, Dict[str, str]]:
         if len(parts) >= 2:
             out[parts[0].lower()] = {"name": parts[0], "value": parts[1]}
     return out
+
+
+def extract_mdt_enum_descriptions(mdt_dir: Path) -> Dict[str, Dict[str, str]]:
+    """Extract explicit 'TOKEN - description' lines from MDT HTML pages (CRD.htm, Grip.htm, etc.)."""
+    token_re = re.compile(
+        r"(?m)^(?:\*+|\s*-\s*)?\s*((?:c_|CRD_|VC|VT|TT|AB|CHT|BM|PM|GPM_)[A-Za-z0-9_]+)\*?\s*(?:-|–|:)\s*(.+)$"
+    )
+    found: Dict[str, Dict[str, str]] = {}
+    for hf in sorted(mdt_dir.rglob("*.htm")):
+        raw = hf.read_text(encoding="latin-1", errors="replace")
+        # Collapse soft source wraps, then split cleanly on HTML block/line tags (<p>, <li>, <br>)
+        s = re.sub(r"\r?\n", " ", raw)
+        s = re.sub(r"(?i)</?\s*(?:p|li|ul|ol|tr|td|div)\b[^>]*>|<\s*br\s*/?\s*>", "\n", s)
+        s = re.sub(r"<[^>]+>", " ", s)
+        s = html.unescape(s).replace("\xa0", " ")
+        # Also split when MDT puts multiple "c_Foo - ... c_Bar - ..." items in one <p>
+        s = re.sub(r"\s+(?=(?:c_|CRD_|AB|VC|VT|TT|CHT|BM|PM)[A-Za-z0-9_]+\s*(?:-|–)\s)", "\n", s)
+        for line in s.splitlines():
+            clean = re.sub(r"[ \t]+", " ", line).strip()
+            m = token_re.match(clean)
+            if not m:
+                continue
+            tok = m.group(1).strip()
+            desc = m.group(2).strip().lstrip("- ").strip()
+            if len(desc) < 8:
+                continue
+            key = tok.lower()
+            # Prefer longer/more specific descriptions
+            if key not in found or len(desc) > len(found[key]["description"]):
+                found[key] = {
+                    "name": tok,
+                    "source": hf.stem,
+                    "description": trim_description(desc, max_chars=360),
+                }
+    return found
+
+
+def build_enums(
+    mdt_dir: Path,
+    properties: Dict[str, Dict[str, object]],
+    constants: Dict[str, Dict[str, object]],
+) -> Dict[str, Dict[str, object]]:
+    """Build unified enum/constant/acronym docs from MDT pages + constants.txt."""
+    inline_descs = extract_mdt_enum_descriptions(mdt_dir)
+    enums: Dict[str, Dict[str, object]] = {}
+
+    def lookup_acronym(tok: str):
+        for prefix, expansion, summary in ACRONYM_PREFIXES:
+            if tok.startswith(prefix) or tok.lower().startswith(prefix.lower()):
+                return expansion, summary
+        return None, None
+
+    # 1. Seed with all c_* constants from reference/constants.txt
+    for key, cinfo in constants.items():
+        name = str(cinfo["name"])
+        exp, summary = lookup_acronym(name)
+        entry: Dict[str, object] = {"name": name, "value": cinfo["value"]}
+        if exp:
+            entry["acronym"] = exp
+        if key in inline_descs:
+            entry["description"] = inline_descs[key]["description"]
+        elif summary:
+            entry["description"] = summary
+        enums[key] = entry
+
+    # 2. Add all explicit MDT-described tokens (CRD_*, AB*, c_*, etc.)
+    for key, info in inline_descs.items():
+        name = info["name"]
+        exp, summary = lookup_acronym(name)
+        entry = enums.get(key, {"name": name})
+        if exp and "acronym" not in entry:
+            entry["acronym"] = exp
+        entry["description"] = info["description"]
+        if name.startswith("CRD_"):
+            entry["format"] = "CRD_TYPE/val1/val2/symmetry (4th arg: 1 = 50% random sign flip, 0 = none)"
+        enums[key] = entry
+
+    # 3. Index named enum values from key MDT property Argument value lists (VC*, VT*, TT*, AB*, CHT*, BM*, PM*)
+    enum_props = [
+        ("objecttemplate.setvehiclecategory", "VC"),
+        ("objecttemplate.setvehicletype", "VT"),
+        ("objecttemplate.settooltiptype", "TT"),
+        ("objecttemplate.setprimaryammobar", "AB"),
+        ("objecttemplate.setcrosshairtype", "CHT"),
+        ("objecttemplate.destblendmode", "BM"),
+        ("objecttemplate.srcblendmode", "BM"),
+        ("networkableinfo.setpredictionmode", "PM"),
+    ]
+    for prop_key, prefix in enum_props:
+        pdoc = properties.get(prop_key)
+        if not pdoc or not pdoc.get("args"):
+            continue
+        arg_text = " ".join(str(a) for a in pdoc["args"])
+        for tok in re.findall(rf"\b{prefix}[A-Za-z0-9_]+\b", arg_text):
+            k = tok.lower()
+            if k in enums:
+                continue
+            exp, summary = lookup_acronym(tok)
+            entry = {"name": tok, "property": f"{pdoc['class']}.{pdoc['name']}"}
+            if exp:
+                entry["acronym"] = exp
+            if summary:
+                entry["description"] = summary
+            enums[k] = entry
+
+    # 4. Add common game mode constants (GPM_* / GM*)
+    gamemodes = {
+        "gpm_cq": ("GPM_CQ", "Game Play Mode — Conquest"),
+        "gpm_coop": ("GPM_COOP", "Game Play Mode — Co-op"),
+        "gpm_ctf": ("GPM_CTF", "Game Play Mode — Capture the Flag"),
+        "gpm_tdm": ("GPM_TDM", "Game Play Mode — Team Deathmatch"),
+        "gpm_obj": ("GPM_OBJ", "Game Play Mode — Objective Mode"),
+        "gmsingle": ("GMSingle", "Game Mode — Singleplayer"),
+    }
+    for k, (name, desc) in gamemodes.items():
+        if k not in enums:
+            enums[k] = {"name": name, "acronym": "Game Play Mode" if name.startswith("GPM_") else "Game Mode", "description": desc}
+
+    return enums
 
 
 def main() -> None:
@@ -241,6 +388,7 @@ def main() -> None:
                     types[hf.stem.lower()] = entry
 
     constants = load_constants(DEFAULT_CONSTANTS)
+    enums = build_enums(mdt_dir, properties, constants)
 
     payload = {
         "meta": {
@@ -248,10 +396,16 @@ def main() -> None:
             "propertyCount": len(properties),
             "typeCount": len(types),
             "constantCount": len(constants),
+            "enumCount": len(enums),
         },
         "properties": properties,
         "types": types,
         "constants": constants,
+        "enums": enums,
+        "prefixes": [
+            {"prefix": p, "acronym": exp, "summary": summary}
+            for p, exp, summary in ACRONYM_PREFIXES
+        ],
     }
 
     out_path = Path(args.out)
@@ -260,7 +414,7 @@ def main() -> None:
     size_kb = out_path.stat().st_size / 1024
     print(
         f"Wrote {out_path} ({size_kb:.1f} KB): "
-        f"{len(properties)} properties, {len(types)} types, {len(constants)} constants."
+        f"{len(properties)} properties, {len(types)} types, {len(enums)} enums/constants."
     )
 
 
