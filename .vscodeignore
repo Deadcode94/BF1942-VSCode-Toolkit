@@ -3,8 +3,8 @@
 AGENTS.MD
 local-paths.json
 docs/**
+examples/**
 notepad++/**
 reference/**
 Scripts/**
-snippets/Objects.con
 *.vsix
