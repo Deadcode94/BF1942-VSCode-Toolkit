@@ -1,3 +1,4 @@
 local-paths.json
 *.vsix
-
+docs/doc-urls.txt
+web-docs/

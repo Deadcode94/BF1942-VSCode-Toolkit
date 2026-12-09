@@ -6,8 +6,8 @@ Private toolkit for **Battlefield 1942 (Refractor 1)** modding. The project is d
 For full architectural context, phased roadmap, and community repository analysis, read `docs/PROJECT_CONTEXT.md`.
 
 ## Current Active Scope
-- **Focus strictly on Phase 1 (Syntax Highlighting & Editor Basics)**: Keep changes small, clean, and incremental — original VS Code syntax grammars (`syntaxes/bf1942-con.json`, `syntaxes/bf1942-ssc.json`, `syntaxes/bf1942-rs.json`), lightweight per-format configs (`language-configs/`), and basic `F5` / `.vsix` testing.
-- Do **NOT** jump ahead into Phase 2–4 features (broad workflow/map/mod tooling, deterministic LSP/CLI validation, active BF2-poisoning detection, build automation, or LLM context pipelines) unless explicitly requested.
+- **Focus strictly on Phase 2 (Modding Workflow Aids)**: Keep changes small, clean, and incremental — MDT-verified workflow snippets (`snippets/`), lightweight editor navigation / MDT hover docs (`extension.js`), and practical modding helpers testable via `F5` or `Ctrl+Shift+B` (`.vsix`).
+- Do **NOT** jump ahead into Phase 3–4 features (full Python LSP, active BF2-poisoning linter machinery, or LLM context pipelines) unless explicitly requested.
 
 ## Engine Reference & Guardrails (Refractor 1 vs Battlefield 2)
 When authoring or editing BF1942 files yourself, never introduce **Battlefield 2 (Refractor 2)** syntax or assumptions:
