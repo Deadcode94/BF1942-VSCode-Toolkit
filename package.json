@@ -12,6 +12,9 @@
         "Programming Languages",
         "Snippets"
     ],
+    "scripts": {
+        "package": "npx --yes @vscode/vsce package --allow-missing-repository --no-dependencies"
+    },
     "contributes": {
         "languages": [
             {
