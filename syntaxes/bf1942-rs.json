@@ -1,0 +1,84 @@
+{
+    "name": "Battlefield 1942 Shader",
+    "scopeName": "source.bf1942.rs",
+    "patterns": [
+        {
+            "include": "#rs-comments"
+        },
+        {
+            "include": "#rs-blocks"
+        },
+        {
+            "include": "#rs-properties"
+        },
+        {
+            "include": "#rs-values"
+        }
+    ],
+    "repository": {
+        "rs-comments": {
+            "patterns": [
+                {
+                    "name": "comment.line.double-slash.bf1942-rs",
+                    "match": "//.*$"
+                },
+                {
+                    "name": "comment.block.bf1942-rs",
+                    "begin": "/\\*",
+                    "end": "\\*/"
+                }
+            ]
+        },
+        "rs-blocks": {
+            "match": "(?i)^\\s*(subshader|shader|technique|pass|stage)\\b",
+            "captures": {
+                "1": {
+                    "name": "keyword.control.block.bf1942-rs"
+                }
+            }
+        },
+        "rs-properties": {
+            "match": "(?i)^\\s*(lighting|lightingSpecular|texture|textureFade|materialDiffuse|materialSpecular|materialSpecularPower|materialAmbient|envmap|transparent|twosided|combine|alphaTest|alphaTestRef|depthWrite|cullMode|blendSrc|blendDest)\\b",
+            "captures": {
+                "1": {
+                    "name": "support.function.property.bf1942-rs"
+                }
+            }
+        },
+        "rs-values": {
+            "patterns": [
+                {
+                    "name": "string.quoted.double.bf1942-rs",
+                    "begin": "\"",
+                    "end": "\"|$",
+                    "patterns": [
+                        {
+                            "name": "constant.character.escape.bf1942-rs",
+                            "match": "\\\\."
+                        }
+                    ]
+                },
+                {
+                    "name": "constant.language.boolean.bf1942-rs",
+                    "match": "(?i)\\b(?:true|false)\\b"
+                },
+                {
+                    "name": "variable.other.constant.mode.bf1942-rs",
+                    "match": "(?i)\\b(?:color|alpha|mul|add|texture|diffuse|greater|less|equal|none|one|zero|sourceAlpha|invSourceAlpha|destAlpha|invDestAlpha)\\b"
+                },
+                {
+                    "name": "constant.numeric.bf1942-rs",
+                    "match": "(?<![A-Za-z0-9_])-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?![A-Za-z0-9_])"
+                },
+                {
+                    "name": "punctuation.terminator.statement.bf1942-rs",
+                    "match": ";"
+                },
+                {
+                    "name": "punctuation.section.braces.bf1942-rs",
+                    "match": "[{}]"
+                }
+            ]
+        }
+    }
+}

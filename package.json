@@ -1,9 +1,10 @@
 {
     "name": "bf1942-toolkit",
     "displayName": "Battlefield 1942 Toolkit",
-    "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts.",
+    "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts, sound scripts, and shaders.",
     "version": "0.1.0",
     "publisher": "local-dev",
+    "license": "MIT",
     "engines": {
         "vscode": "^1.85.0"
     },
@@ -17,22 +18,57 @@
                 "id": "bf1942",
                 "aliases": [
                     "Battlefield 1942",
+                    "BF1942 Console Script",
                     "bf1942"
                 ],
                 "extensions": [
                     ".con",
-                    ".inc",
-                    ".ai",
+                    ".inc"
+                ],
+                "configuration": "./language-configs/bf1942-con.json"
+            },
+            {
+                "id": "bf1942-ssc",
+                "aliases": [
+                    "Battlefield 1942 Sound Script",
+                    "BF1942 Sound Script",
+                    "bf1942-ssc"
+                ],
+                "extensions": [
                     ".ssc"
                 ],
-                "configuration": "./language-configuration.json"
+                "configuration": "./language-configs/bf1942-ssc.json"
+            },
+            {
+                "id": "bf1942-rs",
+                "aliases": [
+                    "Battlefield 1942 Shader",
+                    "BF1942 Shader",
+                    "bf1942-rs"
+                ],
+                "filenamePatterns": [
+                    "**/[sS]tandard[mM]esh/**/*.rs",
+                    "*[wW]ater[sS]hader.rs"
+                ],
+                "firstLine": "^\\s*(?:subshader|shader)\\s+\"",
+                "configuration": "./language-configs/bf1942-rs.json"
             }
         ],
         "grammars": [
             {
                 "language": "bf1942",
-                "scopeName": "source.con",
-                "path": "./syntaxes/bf1942.tmLanguage.json"
+                "scopeName": "source.bf1942.con",
+                "path": "./syntaxes/bf1942-con.json"
+            },
+            {
+                "language": "bf1942-ssc",
+                "scopeName": "source.bf1942.ssc",
+                "path": "./syntaxes/bf1942-ssc.json"
+            },
+            {
+                "language": "bf1942-rs",
+                "scopeName": "source.bf1942.rs",
+                "path": "./syntaxes/bf1942-rs.json"
             }
         ],
         "snippets": [

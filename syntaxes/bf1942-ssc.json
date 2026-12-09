@@ -1,0 +1,131 @@
+{
+    "name": "Battlefield 1942 Sound Script",
+    "scopeName": "source.bf1942.ssc",
+    "patterns": [
+        {
+            "include": "#ssc-comments"
+        },
+        {
+            "include": "#ssc-preprocessor"
+        },
+        {
+            "include": "#ssc-structure"
+        },
+        {
+            "include": "#ssc-commands"
+        },
+        {
+            "include": "#ssc-values"
+        }
+    ],
+    "repository": {
+        "ssc-comments": {
+            "patterns": [
+                {
+                    "name": "comment.block.bf1942-ssc",
+                    "begin": "/\\*",
+                    "end": "\\*/"
+                },
+                {
+                    "name": "comment.line.hash.bf1942-ssc",
+                    "match": "^\\s*##.*$"
+                },
+                {
+                    "name": "comment.line.banner.bf1942-ssc",
+                    "match": "^\\s*\\*{2,}.*$"
+                },
+                {
+                    "name": "comment.line.semicolon.bf1942-ssc",
+                    "match": "^\\s*;.*$"
+                }
+            ]
+        },
+        "ssc-preprocessor": {
+            "name": "meta.preprocessor.bf1942-ssc",
+            "begin": "(?i)^\\s*(#(?:include|templateLevel|beginMap|endMap))\\b",
+            "beginCaptures": {
+                "1": {
+                    "name": "keyword.control.directive.bf1942-ssc"
+                }
+            },
+            "end": "$",
+            "patterns": [
+                {
+                    "include": "#ssc-values"
+                }
+            ]
+        },
+        "ssc-structure": {
+            "match": "(?i)^\\s*(newPatch|beginEffect|endEffect|beginSkip|endSkip)\\b",
+            "captures": {
+                "1": {
+                    "name": "keyword.control.block.bf1942-ssc"
+                }
+            }
+        },
+        "ssc-commands": {
+            "name": "meta.command.bf1942-ssc",
+            "begin": "(?i)^\\s*(load|param|controlDestination|controlSource|envelope|minDistance|priority|volume|dopplerOff|randomStartPitch|loop|trigger|relativePosition|stop|stereo|randomPlay)\\b",
+            "beginCaptures": {
+                "1": {
+                    "name": "support.function.command.bf1942-ssc"
+                }
+            },
+            "end": "$",
+            "patterns": [
+                {
+                    "include": "#ssc-values"
+                }
+            ]
+        },
+        "ssc-values": {
+            "patterns": [
+                {
+                    "name": "string.quoted.double.bf1942-ssc",
+                    "begin": "\"",
+                    "end": "\"|$"
+                },
+                {
+                    "name": "string.unquoted.path.bf1942-ssc",
+                    "begin": "(?<!\\S)(?:(@[A-Za-z0-9_]+)|(?:\\.{1,2}|[A-Za-z_][A-Za-z0-9_.\\-]*))(?=[/\\\\][A-Za-z0-9_.\\-/\\\\@]+(?:\\s|$))",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "variable.other.constant.macro.bf1942-ssc"
+                        }
+                    },
+                    "end": "(?=\\s|$)",
+                    "patterns": [
+                        {
+                            "name": "variable.other.constant.macro.bf1942-ssc",
+                            "match": "@[A-Za-z0-9_]+"
+                        }
+                    ]
+                },
+                {
+                    "name": "variable.other.constant.macro.bf1942-ssc",
+                    "match": "@[A-Za-z0-9_]+"
+                },
+                {
+                    "name": "variable.other.constant.enum.bf1942-ssc",
+                    "match": "(?i)\\b(?:Volume|Pitch|Distance|Time|Default|TimeRelease|Extern|Speed|Acceleration|Rpm|Angle|DiveAngle|Ramp|Linear|Release|FinishSample|Immediate|LOW|MEDIUM|HIGH)\\b"
+                },
+                {
+                    "name": "constant.numeric.bf1942-ssc",
+                    "match": "(?<!\\S)-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?=/|\\s|$)"
+                },
+                {
+                    "name": "punctuation.separator.slash.bf1942-ssc",
+                    "match": "/"
+                },
+                {
+                    "name": "constant.numeric.bf1942-ssc",
+                    "match": "(?<=/)-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?=/|\\s|$)"
+                },
+                {
+                    "name": "string.unquoted.path.bf1942-ssc",
+                    "match": "(?<!\\S)[A-Za-z0-9_.\\-]+\\.(?:wav|ssc|con)(?!\\S)"
+                }
+            ]
+        }
+    }
+}

@@ -1,0 +1,350 @@
+{
+    "name": "Battlefield 1942 Console Script",
+    "scopeName": "source.bf1942.con",
+    "patterns": [
+        {
+            "include": "#con-comments"
+        },
+        {
+            "include": "#con-control-flow"
+        },
+        {
+            "include": "#con-directives"
+        },
+        {
+            "include": "#con-template-create"
+        },
+        {
+            "include": "#con-engine-command"
+        }
+    ],
+    "repository": {
+        "con-comments": {
+            "patterns": [
+                {
+                    "name": "comment.line.rem.bf1942",
+                    "match": "(?i)^\\s*rem\\b.*$"
+                },
+                {
+                    "name": "comment.block.beginrem.bf1942",
+                    "begin": "(?i)^\\s*beginrem\\b",
+                    "end": "(?i)^\\s*endrem\\b.*$"
+                }
+            ]
+        },
+        "con-control-flow": {
+            "patterns": [
+                {
+                    "name": "meta.control.conditional.bf1942",
+                    "begin": "(?i)^\\s*(if|elseif)\\b",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "keyword.control.conditional.bf1942"
+                        }
+                    },
+                    "end": "$",
+                    "patterns": [
+                        {
+                            "include": "#con-expression-values"
+                        }
+                    ]
+                },
+                {
+                    "match": "(?i)^\\s*(else|endif)\\b",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.control.conditional.bf1942"
+                        }
+                    }
+                }
+            ]
+        },
+        "con-directives": {
+            "patterns": [
+                {
+                    "name": "meta.directive.variable.bf1942",
+                    "begin": "(?i)^\\s*(var|const)\\b",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "storage.type.variable.bf1942"
+                        }
+                    },
+                    "end": "$",
+                    "patterns": [
+                        {
+                            "include": "#con-expression-values"
+                        }
+                    ]
+                },
+                {
+                    "name": "meta.directive.echo.bf1942",
+                    "begin": "(?i)^\\s*(echo)\\b",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "keyword.other.echo.bf1942"
+                        }
+                    },
+                    "end": "$",
+                    "patterns": [
+                        {
+                            "include": "#con-return-binding"
+                        },
+                        {
+                            "include": "#con-expression-values"
+                        }
+                    ]
+                },
+                {
+                    "name": "meta.directive.script.bf1942",
+                    "begin": "(?i)^\\s*(run|include)\\b",
+                    "beginCaptures": {
+                        "1": {
+                            "name": "keyword.other.import.bf1942"
+                        }
+                    },
+                    "end": "$",
+                    "patterns": [
+                        {
+                            "include": "#con-command-args"
+                        }
+                    ]
+                }
+            ]
+        },
+        "con-template-create": {
+            "name": "meta.template.definition.bf1942",
+            "match": "(?i)^\\s*(ObjectTemplate|GeometryTemplate|LodSelectorTemplate|aiTemplatePlugin)(\\.)(create)\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s+([A-Za-z0-9_\\-&]+))?",
+            "captures": {
+                "1": {
+                    "name": "support.class.engine.bf1942"
+                },
+                "2": {
+                    "name": "punctuation.accessor.bf1942"
+                },
+                "3": {
+                    "name": "keyword.control.template.bf1942"
+                },
+                "4": {
+                    "name": "storage.type.template.bf1942"
+                },
+                "5": {
+                    "name": "variable.other.template.bf1942"
+                }
+            }
+        },
+        "con-engine-command": {
+            "name": "meta.command.bf1942",
+            "begin": "^\\s*([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)",
+            "beginCaptures": {
+                "1": {
+                    "patterns": [
+                        {
+                            "name": "support.class.engine.bf1942",
+                            "match": "(?i)^(admin|ailandingzone|aisettings|aistrategicarea|aistrategy|aitemplate|aitemplateplugin|aitools|animationstatemachine|bitstream|chat|cloud|console|consoleprofiler|controlmap|debug|editor|environmentsound|filechangemanager|filemanager|game|geometrytemplate|hud|inputdevices|kittemplate|lensflare|lodselectortemplate|materialmanager|memory|menu|networkableinfo|object|objectgrid|objecttemplate|particlesystem|physics|player|playerstats|portal|profiler|raytracer|renderer|resourcemanager|scoremanager|shadermanager|shadow|skidmark|sky|soldier|soldiersound|sound|spawnpointmanager|standardmesh|terrain|terraineditor|texturemanager|toolbenchmark|toolhandler|treerenderer|utils|vars|water|weapontemplate|weather|wpart)$"
+                        },
+                        {
+                            "name": "support.class.bf1942",
+                            "match": ".+"
+                        }
+                    ]
+                },
+                "2": {
+                    "name": "punctuation.accessor.bf1942"
+                },
+                "3": {
+                    "patterns": [
+                        {
+                            "name": "keyword.control.template.bf1942",
+                            "match": "(?i)^(create|active|createBehaviourModifiers|createNewInfo)$"
+                        },
+                        {
+                            "name": "support.function.command.bf1942",
+                            "match": ".+"
+                        }
+                    ]
+                }
+            },
+            "end": "$",
+            "patterns": [
+                {
+                    "include": "#con-command-args"
+                }
+            ]
+        },
+        "con-expression-values": {
+            "patterns": [
+                {
+                    "include": "#con-string"
+                },
+                {
+                    "include": "#con-variable"
+                },
+                {
+                    "include": "#con-crd-tuple"
+                },
+                {
+                    "include": "#con-numeric-tuple"
+                },
+                {
+                    "include": "#con-literals"
+                },
+                {
+                    "include": "#con-operator"
+                },
+                {
+                    "include": "#con-plain-token"
+                }
+            ]
+        },
+        "con-command-args": {
+            "patterns": [
+                {
+                    "include": "#con-string"
+                },
+                {
+                    "include": "#con-return-binding"
+                },
+                {
+                    "include": "#con-variable"
+                },
+                {
+                    "include": "#con-crd-tuple"
+                },
+                {
+                    "include": "#con-numeric-tuple"
+                },
+                {
+                    "include": "#con-path"
+                },
+                {
+                    "include": "#con-qualified-ref"
+                },
+                {
+                    "include": "#con-literals"
+                },
+                {
+                    "include": "#con-plain-token"
+                }
+            ]
+        },
+        "con-return-binding": {
+            "name": "meta.binding.return.bf1942",
+            "begin": "(->)",
+            "beginCaptures": {
+                "1": {
+                    "name": "keyword.operator.arrow.bf1942"
+                }
+            },
+            "end": "$",
+            "patterns": [
+                {
+                    "include": "#con-variable"
+                },
+                {
+                    "include": "#con-plain-token"
+                }
+            ]
+        },
+        "con-operator": {
+            "name": "keyword.operator.comparison.bf1942",
+            "match": "==|!=|<=|>=|<|>|="
+        },
+        "con-variable": {
+            "name": "variable.other.readwrite.bf1942",
+            "match": "(?i)\\bv_[A-Za-z0-9_]+\\b"
+        },
+        "con-string": {
+            "name": "string.quoted.double.bf1942",
+            "begin": "\"",
+            "end": "\"|$",
+            "patterns": [
+                {
+                    "name": "constant.character.escape.bf1942",
+                    "match": "\\\\."
+                }
+            ]
+        },
+        "con-crd-tuple": {
+            "name": "meta.distribution.crd.bf1942",
+            "begin": "(?i)(?<!\\S)(CRD_[A-Za-z0-9_]+)(?=/|\\s|$)",
+            "beginCaptures": {
+                "1": {
+                    "name": "variable.other.constant.engine.bf1942"
+                }
+            },
+            "end": "(?=\\s|$)",
+            "patterns": [
+                {
+                    "name": "punctuation.separator.slash.bf1942",
+                    "match": "/"
+                },
+                {
+                    "name": "constant.numeric.bf1942",
+                    "match": "-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?"
+                }
+            ]
+        },
+        "con-numeric-tuple": {
+            "name": "meta.tuple.numeric.bf1942",
+            "begin": "(?<!\\S)(-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?)(?=(?:[/|](?:-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?)?)+(?:\\s|$))",
+            "beginCaptures": {
+                "1": {
+                    "name": "constant.numeric.bf1942"
+                }
+            },
+            "end": "(?=\\s|$)",
+            "patterns": [
+                {
+                    "name": "keyword.control.operator.keyframe.bf1942",
+                    "match": "\\|"
+                },
+                {
+                    "name": "punctuation.separator.slash.bf1942",
+                    "match": "/"
+                },
+                {
+                    "name": "constant.numeric.bf1942",
+                    "match": "-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?"
+                }
+            ]
+        },
+        "con-path": {
+            "name": "string.unquoted.path.bf1942",
+            "match": "(?<!\\S)(?:(?:[/\\\\]|(?:\\.{1,2}[/\\\\])+|[A-Za-z0-9_\\-\\.]+[/\\\\])[A-Za-z0-9_\\-\\./\\\\]+|[A-Za-z0-9_\\-]+\\.[A-Za-z][A-Za-z0-9_]*)(?!\\S)"
+        },
+        "con-qualified-ref": {
+            "match": "(?<!\\S)([A-Za-z_][A-Za-z0-9_]*)(:)([A-Za-z0-9_\\-]+)(?!\\S)",
+            "captures": {
+                "1": {
+                    "name": "storage.type.template.bf1942"
+                },
+                "2": {
+                    "name": "punctuation.separator.colon.bf1942"
+                },
+                "3": {
+                    "name": "meta.identifier.bf1942"
+                }
+            }
+        },
+        "con-literals": {
+            "patterns": [
+                {
+                    "name": "variable.other.constant.engine.bf1942",
+                    "match": "(?i)\\b(?:c_[A-Za-z0-9_]+|CRD_[A-Za-z0-9_]+)\\b"
+                },
+                {
+                    "name": "constant.language.boolean.bf1942",
+                    "match": "(?i)\\b(?:true|false)\\b"
+                },
+                {
+                    "name": "constant.numeric.bf1942",
+                    "match": "(?<![^\\s=<>!])-?(?:\\d+\\.\\d+|\\d+|\\.\\d+)(?:[eE][+-]?\\d+)?(?![^\\s=<>!])"
+                }
+            ]
+        },
+        "con-plain-token": {
+            "name": "meta.identifier.bf1942",
+            "match": "(?<![^\\s=<>!])[A-Za-z0-9_](?:[A-Za-z0-9_\\-&]*[A-Za-z0-9_])?(?![^\\s=<>!])"
+        }
+    }
+}

@@ -6,12 +6,11 @@
             "endrem"
         ]
     },
-    "brackets": [],
     "autoClosingPairs": [
-        [
-            "\"",
-            "\""
-        ]
+        {
+            "open": "\"",
+            "close": "\""
+        }
     ],
     "surroundingPairs": [
         [

@@ -12,10 +12,12 @@
 - **Secondary Future Domain**: Server-side Lua racing gamemodes (code-injection servers such as uuuz's framework) for runtime conditional logic that `.con` files cannot express.
 
 ## 2. Phased Roadmap
-1. **Phase 1 — `.con` Syntax Highlighting & Editor Basics (CURRENT)**
-   - Private repo (not a GitHub fork, since forks of public repos cannot be private).
-   - Lightweight declarative VS Code extension (`bf1942-toolkit`) focused on accurate TextMate syntax highlighting for `.con`, `.inc`, `.ai`, and `.ssc` (indentation, `rem`/`beginrem`/`endrem`, `var`/`const`, `if`/`elseif`/`else`/`endif`, `run`/`include`, `v_*`, `->`, `c_*`, `CRD_*`, numbers/vectors) plus clean `language-configuration.json` basics.
-   - Keep changes minimal and testable via `F5`; defer BF2-poisoning detection and heavy features to later phases.
+1. **Phase 1 — Syntax Highlighting & Editor Basics (CURRENT)**
+   - Private repo with clean-room, VS Code-native syntax grammars and language configs for all three verified BF1942 textual script families:
+     - **`.con` / `.inc`** (`syntaxes/bf1942-con.json`, `language-configs/bf1942-con.json`): console scripts (including AI `.con` scripts), comments (`rem`, `beginrem`/`endrem`), control flow, `var`/`const`, `run`/`include`, `v_*`, `->`, `c_*`, `CRD_*` tuples, `|`-chained `*OverTime` curves, vectors, paths, and distinct template `create` type highlighting.
+     - **`.ssc`** (`syntaxes/bf1942-ssc.json`, `language-configs/bf1942-ssc.json`): sound scripts (`newPatch`, `beginEffect`/`endEffect`, `#include`/`#templateLevel`, `@ROOT`/`@RTD` paths, enums, `###`/`***`/`/* */` comments).
+     - **`.rs`** (`syntaxes/bf1942-rs.json`, `language-configs/bf1942-rs.json`): Refractor shader/material blocks (`subshader`/`shader`/`technique`/`pass`/`stage`, properties, strings, booleans, numbers) scoped via safe BF1942 path patterns (`**/[sS]tandard[mM]esh/**/*.rs`, `*[wW]ater[sS]hader.rs`) so Rust `.rs` files are not hijacked globally.
+   - Keep changes minimal and testable via `F5` or local `.vsix`; defer BF2-poisoning detection and heavy features to later phases.
 2. **Phase 2 — Modding Workflow Aids (Scripts, Maps & Mods)**
    - Expand editor helpers that speed up real modding work: verified workflow snippets (existing `bf-host`, `bf-active`, `bf-engine`, `bf-spring`, `bf-wing`, plus `RotationalBundle`, `ObjectSpawner`, vehicle cloning/override, `Init.con` boilerplate, mod/map templates), folding/navigation helpers, and scaffolding.
    - Fast build/test loop integration: adopt `hdn1942/bf1942-build` configured as a dev sub-mod with `mod.base: is82` so `inv launch --level Lofoti_Islands --gpm GPM_CQ` packs only modified RFAs without touching the original install, paired with headless dedicated server smoke tests (`bf1942_w32ded.exe`) and patched `BF1942_r.exe` (`BF1942_patcher` / `bf42++_r`) log filtering.
@@ -34,7 +36,6 @@
    - Enable high-value modder assistance: generating valid `.con` scripts, guiding multi-step workflows (maps, vehicles, mods) so users don't miss required wiring/steps, teaching BF1942 modding concepts to newcomers, and automating repetitive scripting tasks.
 
 ## 3. Analysis of Community Repositories Reviewed
-- **`hdn1942/bf1942-vscode-extension` (MIT)**: Best TextMate grammar base (`syntaxes/bf1942.tmLanguage.json`). Handles indentation, `var`, `v_*`, `->`, `if`/`else`/`endif`, `run`, negative/scientific floats. Chosen over `angelocarazzai/vscode-bf1942` (older, breaks on indentation, missing keywords/negative floats).
 - **`hdn1942/bf1942-build` + `hdn1942/bf1942-modding-scripts` (GPL-3.0)**: Mature Python `invoke` build/sync/pack/install/launch pipeline with incremental RFA packing, automatic `init.con` inheritance via `mod.base`, and `maplist.con` updating.
 - **`ahrkylien/BF1942-Extraction-Readout-Scripts`**:
   - **Reuse**: `constants.txt` (verified engine `c_*` constants) and `refractor_flat_archive.py` (`RefractorFlatArchiveGroup` for layered LZO `.rfa` reading).

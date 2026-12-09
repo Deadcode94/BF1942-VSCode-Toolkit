@@ -6,7 +6,7 @@ Private toolkit for **Battlefield 1942 (Refractor 1)** modding. The project is d
 For full architectural context, phased roadmap, and community repository analysis, read `docs/PROJECT_CONTEXT.md`.
 
 ## Current Active Scope
-- **Focus strictly on Phase 1 (`.con` Syntax Highlighting & Editor Basics)**: Keep changes small, clean, and incremental — TextMate syntax highlighting (`syntaxes/bf1942.tmLanguage.json`), lightweight `language-configuration.json`, and basic `F5` Extension Development Host setup.
+- **Focus strictly on Phase 1 (Syntax Highlighting & Editor Basics)**: Keep changes small, clean, and incremental — original VS Code syntax grammars (`syntaxes/bf1942-con.json`, `syntaxes/bf1942-ssc.json`, `syntaxes/bf1942-rs.json`), lightweight per-format configs (`language-configs/`), and basic `F5` / `.vsix` testing.
 - Do **NOT** jump ahead into Phase 2–4 features (broad workflow/map/mod tooling, deterministic LSP/CLI validation, active BF2-poisoning detection, build automation, or LLM context pipelines) unless explicitly requested.
 
 ## Engine Reference & Guardrails (Refractor 1 vs Battlefield 2)
@@ -25,6 +25,6 @@ When authoring or editing BF1942 files yourself, never introduce **Battlefield 2
 
 ## Coding & Documentation Conventions
 - Write **all code and code comments exclusively in English**.
-- Preserve MIT license attribution to `hdn1942/bf1942-vscode-extension` for the base TextMate grammar and language configuration.
-- Keep extension changes lightweight, minimal, and testable via VS Code's `F5` Extension Development Host.
+- Keep all VS Code extension files clean-room and self-contained (no dependency on third-party grammar repos).
+- Keep extension changes lightweight, minimal, and testable via VS Code's `F5` Extension Development Host or local `.vsix` packaging.
 - Keep machine-specific paths out of Git: read local reference paths from the gitignored `local-paths.json` when available, and never hardcode or commit local paths into tracked files.

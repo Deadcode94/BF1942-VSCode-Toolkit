@@ -1,0 +1,27 @@
+{
+    "comments": {
+        "lineComment": "###",
+        "blockComment": [
+            "/*",
+            "*/"
+        ]
+    },
+    "autoClosingPairs": [
+        {
+            "open": "\"",
+            "close": "\""
+        }
+    ],
+    "surroundingPairs": [
+        [
+            "\"",
+            "\""
+        ]
+    ],
+    "folding": {
+        "markers": {
+            "start": "^\\s*(?:[bB][eE][gG][iI][nN][eE][fF][fF][eE][cC][tT]|[bB][eE][gG][iI][nN][sS][kK][iI][pP])\\b",
+            "end": "^\\s*(?:[eE][nN][dD][eE][fF][fF][eE][cC][tT]|[eE][nN][dD][sS][kK][iI][pP])\\b"
+        }
+    }
+}
