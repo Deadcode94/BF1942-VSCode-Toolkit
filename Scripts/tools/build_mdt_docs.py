@@ -21,7 +21,20 @@ from urllib.parse import unquote
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = REPO_ROOT / "data" / "mdt-docs.json"
 DEFAULT_CONSTANTS = REPO_ROOT / "reference" / "constants.txt"
+DEFAULT_CMD_LIST_DIR = REPO_ROOT / "reference" / "bf_cmd_list"
 LOCAL_PATHS_FILE = REPO_ROOT / "local-paths.json"
+
+RE_HTML_TAG = re.compile(
+    r"</?(?:span|td|tr|th|div|br|p|b|strong|em|i|a|table|tbody|thead|body|head|meta|style|script)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+# Short-name aliases used in .con scripts vs internal C++ class names in BF1942_r.exe
+OBJECT_TYPE_ALIASES = {
+    "destroytargetobjectivetemplate": "DestroyTargetObjective",
+    "andcompositeobjectivetemplate": "ANDCompositeObjective",
+    "timerobjectivetemplate": "TimerObjective",
+}
 
 
 def resolve_mdt_dir(cli_dir: Optional[str]) -> Path:
@@ -364,9 +377,225 @@ def build_enums(
     return enums
 
 
+def strip_html_keep_cpp_generics(fragment: str) -> str:
+    """Strip HTML tags while preserving C++ generic angle brackets like BaseVector3<uint>."""
+    return html.unescape(RE_HTML_TAG.sub("", fragment)).strip()
+
+
+def parse_cmd_signature_html(cell_html: str) -> Optional[Dict[str, object]]:
+    """Parse one styled command line from allCMD.html / objectTemplate.html / geometryTemplate.html."""
+    plain = re.sub(r"\s+", " ", strip_html_keep_cpp_generics(cell_html)).strip()
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(.*)$", plain)
+    if not m:
+        return None
+    cls_name = m.group(1)
+    fn_name = m.group(2)
+    rest = m.group(3).strip()
+
+    req_args = [
+        re.sub(r"\s+", " ", strip_html_keep_cpp_generics(x)).strip()
+        for x in re.findall(r"<span\s+class=['\"]argument1['\"]>(.*?)</span>", cell_html, flags=re.S)
+    ]
+    opt_raw = [
+        re.sub(r"\s+", " ", strip_html_keep_cpp_generics(x)).strip()
+        for x in re.findall(r"<span\s+class=['\"]argument2['\"]>(.*?)</span>", cell_html, flags=re.S)
+    ]
+    # Rejoin split multi-word optional types like "[unsigned" "int]"
+    opt_args: List[str] = []
+    i = 0
+    while i < len(opt_raw):
+        tok = opt_raw[i]
+        if tok.startswith("[") and not tok.endswith("]") and i + 1 < len(opt_raw):
+            merged = tok
+            while i + 1 < len(opt_raw) and not merged.endswith("]"):
+                i += 1
+                merged += " " + opt_raw[i]
+            opt_args.append(merged.strip("[] "))
+        else:
+            opt_args.append(tok.strip("[] "))
+        i += 1
+    # Split optional groups that contain multiple distinct args (e.g. "[string int]")
+    expanded_opt: List[str] = []
+    for item in opt_args:
+        if item in ("unsigned int", "unsigned short", "unsigned char"):
+            expanded_opt.append(item)
+        else:
+            parts = item.split()
+            if len(parts) > 1 and parts[0] != "unsigned":
+                expanded_opt.extend(parts)
+            elif item:
+                expanded_opt.append(item)
+
+    ret_m = re.search(r"<span\s+class=['\"]return['\"]>(.*?)</span>", cell_html, flags=re.S)
+    ret_type = re.sub(r"\s+", " ", strip_html_keep_cpp_generics(ret_m.group(1))).strip() if ret_m else ""
+
+    entry: Dict[str, object] = {
+        "class": cls_name,
+        "name": fn_name,
+        "sig": rest,
+    }
+    if req_args:
+        entry["reqArgs"] = req_args
+    if expanded_opt:
+        entry["optArgs"] = expanded_opt
+    if ret_type:
+        entry["ret"] = ret_type
+    return entry
+
+
+def parse_engine_cmd_dumps(cmd_dir: Path) -> Dict[str, object]:
+    """Parse allCMD.html, geometryTemplate.html, and objectTemplate.html if present."""
+    result: Dict[str, object] = {
+        "commands": {},
+        "objectTypes": {},
+        "geometryTypes": {},
+        "loaded": False,
+    }
+    if not cmd_dir.is_dir():
+        return result
+
+    commands: Dict[str, Dict[str, object]] = {}
+
+    # 1. allCMD.html
+    all_path = cmd_dir / "allCMD.html"
+    if all_path.is_file():
+        raw = all_path.read_text(encoding="latin-1", errors="replace")
+        body = raw.split("<body>", 1)[1] if "<body>" in raw else raw
+        for chunk in body.split("<br>"):
+            if "." not in chunk:
+                continue
+            parsed = parse_cmd_signature_html(chunk)
+            if not parsed:
+                continue
+            key = f"{str(parsed['class']).lower()}.{str(parsed['name']).lower()}"
+            commands[key] = parsed
+        result["loaded"] = True
+
+    # Helper to parse matrix HTML tables (objectTemplate.html & geometryTemplate.html)
+    def parse_matrix(html_path: Path, target_type_map: Dict[str, Dict[str, object]], add_aliases: bool) -> None:
+        if not html_path.is_file():
+            return
+        raw = html_path.read_text(encoding="latin-1", errors="replace")
+        type_names = re.findall(r"<th[^>]*>\s*<div><span>([^<]+)</span></div>", raw)
+        if not type_names:
+            return
+        for tname in type_names:
+            target_type_map[tname.lower()] = {"name": tname, "props": []}
+
+        rows = re.findall(r"<tr><td>(.*?)</td>(.*?)</tr>", raw, flags=re.S)
+        for cell_html, boxes_html in rows:
+            parsed = parse_cmd_signature_html(cell_html)
+            if not parsed:
+                continue
+            key = f"{str(parsed['class']).lower()}.{str(parsed['name']).lower()}"
+            prop_lower = str(parsed["name"]).lower()
+            states = re.findall(r"class=['\"](\w+)['\"]", boxes_html)
+
+            valid_types: List[str] = []
+            noop_types: List[str] = []
+            for idx, st in enumerate(states):
+                if idx >= len(type_names):
+                    break
+                tname = type_names[idx]
+                if st in ("tbox", "ttbox"):
+                    valid_types.append(tname)
+                    target_type_map[tname.lower()]["props"].append(prop_lower)
+                elif st in ("fbox", "ffbox"):
+                    noop_types.append(tname)
+
+            # Merge into commands dict (matrix signature takes precedence for ObjectTemplate/GeometryTemplate)
+            merged = dict(commands.get(key, {}))
+            merged.update(parsed)
+            if valid_types:
+                merged["validTypes"] = "all" if len(valid_types) == len(type_names) else valid_types
+            if noop_types:
+                merged["noopTypes"] = noop_types
+            commands[key] = merged
+
+        # Deduplicate & sort props per type, and add short .con aliases where applicable
+        for tkey, tinfo in list(target_type_map.items()):
+            tinfo["props"] = sorted(set(tinfo["props"]))
+            if add_aliases and tkey in OBJECT_TYPE_ALIASES:
+                alias_name = OBJECT_TYPE_ALIASES[tkey]
+                target_type_map[alias_name.lower()] = {
+                    "name": alias_name,
+                    "props": list(tinfo["props"]),
+                }
+        result["loaded"] = True
+
+    parse_matrix(cmd_dir / "geometryTemplate.html", result["geometryTypes"], add_aliases=False)
+    parse_matrix(cmd_dir / "objectTemplate.html", result["objectTypes"], add_aliases=True)
+
+    result["commands"] = commands
+    return result
+
+
+def merge_engine_commands_into_properties(
+    properties: Dict[str, Dict[str, object]],
+    engine_data: Dict[str, object],
+) -> None:
+    """Merge engine-binary command signatures and type compatibility into MDT properties."""
+    engine_cmds: Dict[str, Dict[str, object]] = engine_data.get("commands", {})  # type: ignore[assignment]
+    for key, ecmd in engine_cmds.items():
+        cls_name = str(ecmd["class"])
+        fn_name = str(ecmd["name"])
+        cls_l = cls_name.lower()
+        fn_l = fn_name.lower()
+
+        existing = properties.get(key)
+        # Also locate set-prefix alias in MDT to borrow human description if exact key is absent
+        alias_doc = None
+        if not existing:
+            if fn_l.startswith("set") and len(fn_l) > 3:
+                alias_doc = properties.get(f"{cls_l}.{fn_l[3:]}")
+            else:
+                alias_doc = properties.get(f"{cls_l}.set{fn_l}")
+
+        if existing:
+            entry = existing
+        else:
+            # Build readable usage line from engine signature
+            arg_parts = list(ecmd.get("reqArgs", [])) + [f"[{a}]" for a in ecmd.get("optArgs", [])]  # type: ignore[arg-type]
+            usage = f"{cls_name}.{fn_name}" + ((" " + " ".join(arg_parts)) if arg_parts else "")
+            entry = {
+                "class": cls_name,
+                "name": fn_name,
+                "usage": usage,
+            }
+            if alias_doc:
+                if alias_doc.get("description"):
+                    entry["description"] = alias_doc["description"]
+                if alias_doc.get("args"):
+                    entry["args"] = alias_doc["args"]
+            properties[key] = entry
+
+        entry["sig"] = ecmd["sig"]
+        entry["engine"] = True
+        if ecmd.get("reqArgs"):
+            entry["reqArgs"] = ecmd["reqArgs"]
+        if ecmd.get("optArgs"):
+            entry["optArgs"] = ecmd["optArgs"]
+        if ecmd.get("ret"):
+            entry["ret"] = ecmd["ret"]
+        if "validTypes" in ecmd:
+            entry["validTypes"] = ecmd["validTypes"]
+        if "noopTypes" in ecmd:
+            entry["noopTypes"] = ecmd["noopTypes"]
+
+        # Propagate validTypes/sig onto MDT set-prefix alias too so both forms know valid types
+        if alias_doc is None:
+            alt_key = f"{cls_l}.{fn_l[3:]}" if (fn_l.startswith("set") and len(fn_l) > 3) else f"{cls_l}.set{fn_l}"
+            alt_entry = properties.get(alt_key)
+            if alt_entry and "validTypes" in ecmd and "validTypes" not in alt_entry:
+                alt_entry["validTypes"] = ecmd["validTypes"]
+            if alt_entry and "sig" not in alt_entry:
+                alt_entry["sig"] = ecmd["sig"]
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build data/mdt-docs.json from BF1942 MDT HTML backup.")
+    parser = argparse.ArgumentParser(description="Build data/mdt-docs.json from BF1942 MDT HTML backup + engine dumps.")
     parser.add_argument("--mdt-dir", help="Path to MDTDOC/Confiles directory")
+    parser.add_argument("--cmd-list-dir", default=str(DEFAULT_CMD_LIST_DIR), help="Path to reference/bf_cmd_list directory")
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="Output JSON path")
     args = parser.parse_args()
 
@@ -402,17 +631,42 @@ def main() -> None:
 
     constants = load_constants(DEFAULT_CONSTANTS)
     enums = build_enums(mdt_dir, properties, constants)
+    engine_data = parse_engine_cmd_dumps(Path(args.cmd_list_dir))
+    if engine_data["loaded"]:
+        merge_engine_commands_into_properties(properties, engine_data)
+        # Ensure all 43 ObjectTemplate + 7 GeometryTemplate engine types exist in types dict
+        for tkey, tinfo in engine_data["objectTypes"].items():  # type: ignore[union-attr]
+            if tkey not in types:
+                types[tkey] = {
+                    "class": "ObjectTemplate",
+                    "name": tinfo["name"],
+                    "description": f"BF1942 ObjectTemplate type ({len(tinfo['props'])} engine-verified properties).",
+                }
+        for tkey, tinfo in engine_data["geometryTypes"].items():  # type: ignore[union-attr]
+            if tkey not in types:
+                types[tkey] = {
+                    "class": "GeometryTemplate",
+                    "name": tinfo["name"],
+                    "description": f"BF1942 GeometryTemplate type ({len(tinfo['props'])} engine-verified properties).",
+                }
 
     payload = {
         "meta": {
-            "source": "BF1942 MDT Documentation + reference/constants.txt",
+            "source": "BF1942 MDT Documentation + BF1942_r.exe Command Matrix + reference/constants.txt",
             "propertyCount": len(properties),
+            "engineCommandCount": len(engine_data["commands"]),  # type: ignore[arg-type]
             "typeCount": len(types),
+            "objectTypeMatrixCount": len(engine_data["objectTypes"]),  # type: ignore[arg-type]
+            "geometryTypeMatrixCount": len(engine_data["geometryTypes"]),  # type: ignore[arg-type]
             "constantCount": len(constants),
             "enumCount": len(enums),
         },
         "properties": properties,
         "types": types,
+        "typeMatrices": {
+            "objectTemplate": engine_data["objectTypes"],
+            "geometryTemplate": engine_data["geometryTypes"],
+        },
         "constants": constants,
         "enums": enums,
         "prefixes": [
@@ -427,7 +681,8 @@ def main() -> None:
     size_kb = out_path.stat().st_size / 1024
     print(
         f"Wrote {out_path} ({size_kb:.1f} KB): "
-        f"{len(properties)} properties, {len(types)} types, {len(enums)} enums/constants."
+        f"{len(properties)} properties ({len(engine_data['commands'])} engine-verified), "
+        f"{len(types)} types, {len(enums)} enums/constants."
     )
 
 

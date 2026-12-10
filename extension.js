@@ -128,16 +128,24 @@ function findPropertyDoc(docs, className, propName) {
 }
 
 /**
- * Find the active ObjectTemplate.create <Type> above the given line index (if any).
+ * Find the active ObjectTemplate.create <Type> or GeometryTemplate.create <Type> above currentLine.
+ * Returns { kind: "objectTemplate" | "geometryTemplate", type: string } or null.
  */
-function findActiveObjectTemplateType(lines, currentLine) {
+function findActiveTemplateContext(lines, currentLine) {
     for (let i = currentLine; i >= 0; i--) {
         const line = lines[i];
         let m = /^\s*ObjectTemplate\.create\s+([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(line);
         if (m) {
-            return m[1];
+            return { kind: "objectTemplate", type: m[1] };
         }
         if (/^\s*ObjectTemplate\.active\b/i.test(line)) {
+            return null;
+        }
+        m = /^\s*GeometryTemplate\.create\s+([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(line);
+        if (m) {
+            return { kind: "geometryTemplate", type: m[1] };
+        }
+        if (/^\s*GeometryTemplate\.active\b/i.test(line)) {
             return null;
         }
     }
@@ -145,10 +153,45 @@ function findActiveObjectTemplateType(lines, currentLine) {
 }
 
 /**
+ * Find the active ObjectTemplate.create <Type> above the given line index (if any).
+ */
+function findActiveObjectTemplateType(lines, currentLine) {
+    const ctx = findActiveTemplateContext(lines, currentLine);
+    return ctx && ctx.kind === "objectTemplate" ? ctx.type : null;
+}
+
+/**
+ * Check whether a property name is valid on a given ObjectTemplate/GeometryTemplate type
+ * according to the BF1942_r.exe typeMatrices (with set-prefix equivalence).
+ * Returns true (supported), false (not supported), or null (unknown type/matrix).
+ */
+function isPropertyValidForType(docs, kind, typeName, propName) {
+    const matrix = docs && docs.typeMatrices && docs.typeMatrices[kind];
+    if (!matrix || !typeName) {
+        return null;
+    }
+    const tEntry = matrix[typeName.toLowerCase()];
+    if (!tEntry || !Array.isArray(tEntry.props)) {
+        return null;
+    }
+    const pLower = propName.toLowerCase();
+    if (tEntry.props.includes(pLower)) {
+        return true;
+    }
+    if (pLower.startsWith("set") && pLower.length > 3 && tEntry.props.includes(pLower.slice(3))) {
+        return true;
+    }
+    if (tEntry.props.includes(`set${pLower}`)) {
+        return true;
+    }
+    return false;
+}
+
+/**
  * Resolve hover markdown for a line and character offset in a .con/.inc file.
  * Returns { markdown: string, start: number, end: number } or null.
  */
-function resolveConHover(docs, lineText, charIndex) {
+function resolveConHover(docs, lineText, charIndex, activeTemplateCtx) {
     if (!docs || /^\s*rem\b/i.test(lineText)) {
         return null;
     }
@@ -161,14 +204,42 @@ function resolveConHover(docs, lineText, charIndex) {
         if (charIndex >= cmdStart && charIndex <= cmdEnd) {
             const propDoc = findPropertyDoc(docs, cmdMatch[2], cmdMatch[3]);
             if (propDoc) {
-                const parts = [`\`${propDoc.usage}\``];
+                const header = propDoc.sig
+                    ? `\`${propDoc.class}.${propDoc.name} ${propDoc.sig}\``
+                    : `\`${propDoc.usage}\``;
+                const parts = [header];
+
+                // Warn inline if hovering a property that doesn't belong to the active create <Type>
+                const clsLower = cmdMatch[2].toLowerCase();
+                if (activeTemplateCtx &&
+                    ((clsLower === "objecttemplate" && activeTemplateCtx.kind === "objectTemplate") ||
+                     (clsLower === "geometrytemplate" && activeTemplateCtx.kind === "geometryTemplate"))) {
+                    const ok = isPropertyValidForType(docs, activeTemplateCtx.kind, activeTemplateCtx.type, cmdMatch[3]);
+                    if (ok === false) {
+                        const validHint = Array.isArray(propDoc.validTypes) && propDoc.validTypes.length <= 8
+                            ? ` (valid on: ${propDoc.validTypes.join(", ")})`
+                            : "";
+                        parts.push(`> **Warning:** Not supported on \`${activeTemplateCtx.type}\` in BF1942_r.exe${validHint}.`);
+                    }
+                }
+
+                if (propDoc.usage && propDoc.sig && propDoc.usage.toLowerCase() !== `${propDoc.class}.${propDoc.name}`.toLowerCase()) {
+                    parts.push(`**MDT usage:** \`${propDoc.usage}\``);
+                }
                 if (propDoc.description) {
                     parts.push(propDoc.description);
                 }
                 if (Array.isArray(propDoc.args) && propDoc.args.length > 0) {
                     parts.push("**Arguments**\n" + propDoc.args.map((a) => `- ${a}`).join("\n"));
                 }
-                if (propDoc.types) {
+                if (propDoc.validTypes === "all") {
+                    parts.push(`**Engine types:** All ${propDoc.class} types`);
+                } else if (Array.isArray(propDoc.validTypes) && propDoc.validTypes.length > 0) {
+                    const summary = propDoc.validTypes.length <= 10
+                        ? propDoc.validTypes.join(", ")
+                        : `${propDoc.validTypes.slice(0, 8).join(", ")} (+${propDoc.validTypes.length - 8} more)`;
+                    parts.push(`**Engine types:** ${summary}`);
+                } else if (propDoc.types) {
                     parts.push(`**Used in:** ${propDoc.types}`);
                 }
                 return { markdown: parts.join("\n\n"), start: cmdStart, end: cmdEnd };
@@ -266,20 +337,29 @@ function resolveConHover(docs, lineText, charIndex) {
 }
 
 /**
- * Resolve MDT-driven completion items for a .con/.inc line prefix.
- * Returns array of { label, insertText, isSnippet, kind, detail, documentation, sortText }.
+ * Resolve MDT + engine-matrix-driven completion items for a .con/.inc line prefix.
+ * activeTemplateCtx can be { kind: "objectTemplate"|"geometryTemplate", type: string } or a string (legacy ObjectTemplate type).
  */
-function resolveConCompletions(docs, linePrefix, activeObjectType) {
+function resolveConCompletions(docs, linePrefix, activeTemplateCtx) {
     if (!docs || /^\s*rem\b/i.test(linePrefix)) {
         return [];
     }
 
-    // 1. After `<Class>.` -> suggest MDT properties for that class
+    const activeCtx = typeof activeTemplateCtx === "string"
+        ? { kind: "objectTemplate", type: activeTemplateCtx }
+        : (activeTemplateCtx || null);
+
+    // 1. After `<Class>.` -> suggest engine-verified & MDT properties for that class
     const dotMatch = /^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]*)$/.exec(linePrefix);
     if (dotMatch) {
         const clsLower = dotMatch[1].toLowerCase();
         const prefixLower = dotMatch[2].toLowerCase();
-        const activeLower = activeObjectType ? activeObjectType.toLowerCase() : null;
+        const matrixKind = clsLower === "objecttemplate"
+            ? "objectTemplate"
+            : (clsLower === "geometrytemplate" ? "geometryTemplate" : null);
+        const useMatrix = Boolean(matrixKind && activeCtx && activeCtx.kind === matrixKind);
+        const activeLower = useMatrix ? activeCtx.type.toLowerCase() : null;
+
         const items = [];
         for (const key of Object.keys(docs.properties || {})) {
             if (!key.startsWith(`${clsLower}.`)) {
@@ -289,28 +369,60 @@ function resolveConCompletions(docs, linePrefix, activeObjectType) {
             if (prefixLower && !pdoc.name.toLowerCase().startsWith(prefixLower)) {
                 continue;
             }
-            const matchesActiveType = Boolean(
-                activeLower && pdoc.types && new RegExp(`\\b${activeLower}\\b`, "i").test(pdoc.types)
-            );
+
+            let rank = "2";
+            let typeTag = "";
+            if (useMatrix) {
+                const validOnType = isPropertyValidForType(docs, matrixKind, activeCtx.type, pdoc.name);
+                const mdtMentioned = Boolean(activeLower && pdoc.types && new RegExp(`\\b${activeLower}\\b`, "i").test(pdoc.types));
+                if (validOnType === true) {
+                    rank = mdtMentioned ? "0" : "1";
+                    typeTag = ` [${activeCtx.type}]`;
+                } else if (validOnType === false) {
+                    rank = "9";
+                    typeTag = ` (not on ${activeCtx.type})`;
+                } else if (mdtMentioned) {
+                    rank = "1";
+                }
+            }
+
             const docParts = [];
+            if (pdoc.sig) {
+                docParts.push(`\`${pdoc.class}.${pdoc.name} ${pdoc.sig}\``);
+            }
             if (pdoc.description) {
                 docParts.push(pdoc.description);
             }
             if (Array.isArray(pdoc.args) && pdoc.args.length > 0) {
                 docParts.push("**Possible values / arguments**\n" + pdoc.args.map((a) => `- ${a}`).join("\n"));
             }
-            if (pdoc.types) {
+            if (pdoc.validTypes === "all") {
+                docParts.push(`**Engine types:** All ${pdoc.class} types`);
+            } else if (Array.isArray(pdoc.validTypes) && pdoc.validTypes.length > 0) {
+                const summary = pdoc.validTypes.length <= 10
+                    ? pdoc.validTypes.join(", ")
+                    : `${pdoc.validTypes.slice(0, 8).join(", ")} (+${pdoc.validTypes.length - 8} more)`;
+                docParts.push(`**Engine types:** ${summary}`);
+            } else if (pdoc.types) {
                 docParts.push(`**Used in:** ${pdoc.types}`);
             }
+
+            const takesNoArgs = Boolean(
+                pdoc.engine &&
+                (!pdoc.reqArgs || pdoc.reqArgs.length === 0) &&
+                (!pdoc.optArgs || pdoc.optArgs.length === 0)
+            );
+            const sigDetail = pdoc.sig ? `${pdoc.class}.${pdoc.name} ${pdoc.sig}${typeTag}` : `${pdoc.usage}${typeTag}`;
+
             items.push({
                 label: pdoc.name,
-                insertText: `${pdoc.name} `,
+                insertText: takesNoArgs ? pdoc.name : `${pdoc.name} `,
                 isSnippet: false,
                 kind: "Method",
-                detail: pdoc.usage,
+                detail: sigDetail,
                 documentation: docParts.join("\n\n"),
-                sortText: `${matchesActiveType ? "0" : "1"}_${pdoc.name.toLowerCase()}`,
-                retriggerSuggest: true
+                sortText: `${rank}_${pdoc.name.toLowerCase()}`,
+                retriggerSuggest: !takesNoArgs
             });
         }
         return items;
@@ -350,6 +462,8 @@ function resolveConCompletions(docs, linePrefix, activeObjectType) {
         }
 
         const usageArgs = (pdoc.usage || "").split(/\s+/).slice(1).join(" ");
+        const engineArgList = [].concat(pdoc.reqArgs || [], pdoc.optArgs || []);
+        const engineArgsJoined = engineArgList.join(" ");
         const items = [];
         const seen = new Set();
 
@@ -362,7 +476,7 @@ function resolveConCompletions(docs, linePrefix, activeObjectType) {
         };
 
         // 3a. CRD fourplets (Continuous Random Distribution)
-        if (/\bCRD\b/i.test(usageArgs)) {
+        if (/\bCRD\b/i.test(usageArgs) || /RandomDistribution/i.test(engineArgsJoined)) {
             pushItem({
                 label: "CRD_NONE/1/0/0",
                 insertText: "CRD_NONE/${1:1}/0/0",
@@ -435,8 +549,8 @@ function resolveConCompletions(docs, linePrefix, activeObjectType) {
             }
         }
 
-        // 3c. Vector triplets (x/y/z or r/g/b) and pairs (x/y)
-        if (/x\/y\/z/i.test(usageArgs)) {
+        // 3c. Vector triplets (x/y/z or r/g/b) and pairs (x/y) — from MDT or BF1942_r.exe types
+        if (/x\/y\/z/i.test(usageArgs) || /(?:Vec3|Pos3|BaseVector3)/i.test(engineArgsJoined)) {
             pushItem({
                 label: "0/0/0",
                 insertText: "${1:0}/${2:0}/${3:0}",
@@ -456,7 +570,7 @@ function resolveConCompletions(docs, linePrefix, activeObjectType) {
                 documentation: pdoc.args ? pdoc.args.join("\n") : "Slash-separated RGB color.",
                 sortText: "0_rgb"
             });
-        } else if (/\bx\/y\b/i.test(usageArgs)) {
+        } else if (/\bx\/y\b/i.test(usageArgs) || /(?:Vec2|BaseVector2)/i.test(engineArgsJoined)) {
             pushItem({
                 label: "0/0",
                 insertText: "${1:0}/${2:0}",
@@ -468,10 +582,26 @@ function resolveConCompletions(docs, linePrefix, activeObjectType) {
             });
         }
 
-        // 3d. Boolean values
-        if (/\bboolean\b/i.test(usageArgs)) {
+        // 3d. Boolean values (MDT or BF1942_r.exe bool)
+        if (/\bboolean\b/i.test(usageArgs) || /\bbool\b/i.test(engineArgsJoined)) {
             pushItem({ label: "1", insertText: "1", isSnippet: false, kind: "Value", detail: "True / Enabled", documentation: "", sortText: "1_bool_1" });
             pushItem({ label: "0", insertText: "0", isSnippet: false, kind: "Value", detail: "False / Disabled", documentation: "", sortText: "1_bool_0" });
+        }
+
+        // 3d-2. GamePlayMode enum from engine signature
+        if (/\bGamePlayMode\b/i.test(engineArgsJoined)) {
+            for (const gm of ["GPM_CQ", "GPM_COOP", "GPM_CTF", "GPM_TDM", "GPM_OBJ"]) {
+                const edoc = docs.enums && docs.enums[gm.toLowerCase()];
+                pushItem({
+                    label: gm,
+                    insertText: gm,
+                    isSnippet: false,
+                    kind: "EnumMember",
+                    detail: "Game Play Mode",
+                    documentation: (edoc && edoc.description) || "",
+                    sortText: `0_gm_${gm.toLowerCase()}`
+                });
+            }
         }
 
         // 3e. Property-specific enum values parsed from MDT Argument values (c_*, VC*, VT*, TT*, AB*, CHT*, BM*, PM*, GPM_*)
@@ -851,8 +981,15 @@ function resolveConSignatureHelp(docs, lineText, charIndex) {
     const tokens = beforeCursor.trim().length === 0 ? [] : beforeCursor.trim().split(/\s+/);
     const activeParameter = /\s$/.test(beforeCursor) ? tokens.length : Math.max(0, tokens.length - 1);
 
+    const engineParamLabels = []
+        .concat(pdoc.reqArgs || [])
+        .concat((pdoc.optArgs || []).map((a) => `[${a}]`));
     const usageParts = (pdoc.usage || `${pdoc.class}.${pdoc.name}`).split(/\s+/);
-    const paramLabels = usageParts.slice(1);
+    const paramLabels = engineParamLabels.length > 0 ? engineParamLabels : usageParts.slice(1);
+    const sigLabel = pdoc.sig
+        ? `${pdoc.class}.${pdoc.name} ${pdoc.sig}`
+        : (pdoc.usage || `${pdoc.class}.${pdoc.name}`);
+
     const parameters = paramLabels.map((lbl, idx) => ({
         label: lbl,
         documentation: Array.isArray(pdoc.args) && pdoc.args[idx] ? pdoc.args[idx] : ""
@@ -867,7 +1004,7 @@ function resolveConSignatureHelp(docs, lineText, charIndex) {
     }
 
     return {
-        label: pdoc.usage || `${pdoc.class}.${pdoc.name}`,
+        label: sigLabel,
         documentation: docLines.join("\n\n"),
         parameters,
         activeParameter: parameters.length > 0 ? Math.min(activeParameter, parameters.length - 1) : 0
@@ -1951,7 +2088,12 @@ function activate(context) {
     // --- .con / .inc providers ---
     const conHover = vscode.languages.registerHoverProvider("bf1942", {
         provideHover(document, position) {
-            const hit = resolveConHover(docs, document.lineAt(position.line).text, position.character);
+            const lines = [];
+            for (let i = 0; i <= position.line; i++) {
+                lines.push(document.lineAt(i).text);
+            }
+            const activeCtx = findActiveTemplateContext(lines, position.line);
+            const hit = resolveConHover(docs, document.lineAt(position.line).text, position.character, activeCtx);
             if (!hit) return null;
             return new vscode.Hover(
                 new vscode.MarkdownString(hit.markdown),
@@ -1970,8 +2112,8 @@ function activate(context) {
                 for (let i = 0; i <= position.line; i++) {
                     lines.push(document.lineAt(i).text);
                 }
-                const activeType = findActiveObjectTemplateType(lines, position.line);
-                const rawItems = resolveConCompletions(docs, linePrefix, activeType);
+                const activeCtx = findActiveTemplateContext(lines, position.line);
+                const rawItems = resolveConCompletions(docs, linePrefix, activeCtx);
                 const items = toVsCodeCompletionItems(vscode, rawItems);
 
                 // If completing a Class.property when a space already follows the word, avoid inserting a double space
@@ -2251,6 +2393,8 @@ module.exports = {
     loadDocs,
     findPropertyDoc,
     findActiveObjectTemplateType,
+    findActiveTemplateContext,
+    isPropertyValidForType,
     resolveConHover,
     resolveConCompletions,
     resolveConSignatureHelp,

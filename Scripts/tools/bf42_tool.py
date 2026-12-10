@@ -59,6 +59,7 @@ BFV_ONLY_OBJECT_TYPES: Set[str] = {
 VALID_BF1942_OBJECT_TYPES: Set[str] = {
     "activekitpart",
     "andcompositeobjective",
+    "andcompositeobjectivetemplate",
     "animatedbundle",
     "areaobject",
     "assault",
@@ -70,6 +71,8 @@ VALID_BF1942_OBJECT_TYPES: Set[str] = {
     "camera",
     "controlpoint",
     "destroytargetobjective",
+    "destroytargetobjectivetemplate",
+    "dummyobject",
     "effectbundle",
     "emitter",
     "engine",
@@ -84,10 +87,12 @@ VALID_BF1942_OBJECT_TYPES: Set[str] = {
     "floatingbundle",
     "freecamera",
     "handfirearms",
+    "item",
     "kit",
     "kitpart",
     "landinggear",
     "lensflare",
+    "light",
     "lodobject",
     "medic",
     "objectspawner",
@@ -107,6 +112,7 @@ VALID_BF1942_OBJECT_TYPES: Set[str] = {
     "spriteparticle",
     "supplydepot",
     "timerobjective",
+    "timerobjectivetemplate",
     "wing",
 }
 
@@ -156,6 +162,10 @@ class ReferenceData:
         self.mdt_properties: Set[str] = set()
         self.mdt_classes: Set[str] = set()
         self.object_types: Set[str] = set(VALID_BF1942_OBJECT_TYPES)
+        self.obj_type_props: Dict[str, Set[str]] = {}
+        self.geom_type_props: Dict[str, Set[str]] = {}
+        self.all_matrix_obj_props: Set[str] = set()
+        self.all_matrix_geom_props: Set[str] = set()
         self.loaded_constants = False
         self.loaded_mdt = False
         self._load()
@@ -183,9 +193,40 @@ class ReferenceData:
                     self.mdt_properties.add(key_l)
                     cls = (pdoc.get("class") or key_l.split(".", 1)[0]).lower()
                     self.mdt_classes.add(cls)
+                matrices = data.get("typeMatrices", {})
+                for tkey, tinfo in matrices.get("objectTemplate", {}).items():
+                    pset = {p.lower() for p in tinfo.get("props", [])}
+                    self.obj_type_props[tkey.lower()] = pset
+                    self.all_matrix_obj_props.update(pset)
+                    self.object_types.add(tkey.lower())
+                for tkey, tinfo in matrices.get("geometryTemplate", {}).items():
+                    pset = {p.lower() for p in tinfo.get("props", [])}
+                    self.geom_type_props[tkey.lower()] = pset
+                    self.all_matrix_geom_props.update(pset)
                 self.loaded_mdt = True
             except (OSError, json.JSONDecodeError):
                 pass
+
+    def is_property_valid_for_type(self, kind: str, type_name: Optional[str], method_lower: str) -> Optional[bool]:
+        """Check whether an engine-matrix property is supported on the given ObjectTemplate/GeometryTemplate type."""
+        if not type_name:
+            return None
+        matrix = self.obj_type_props if kind == "objectTemplate" else self.geom_type_props
+        known_all = self.all_matrix_obj_props if kind == "objectTemplate" else self.all_matrix_geom_props
+        allowed = matrix.get(type_name.lower())
+        if allowed is None or not known_all:
+            return None
+
+        candidates = [method_lower]
+        if method_lower.startswith("set") and len(method_lower) > 3:
+            candidates.append(method_lower[3:])
+        else:
+            candidates.append(f"set{method_lower}")
+
+        # Only judge properties present in the BF1942_r.exe type matrix
+        if not any(c in known_all for c in candidates):
+            return None
+        return any(c in allowed for c in candidates)
 
     def is_known_constant(self, token: str) -> bool:
         if not self.constants:
@@ -315,7 +356,7 @@ class VFSIndex:
                 pass
 
             walk_targets = asset_roots if asset_roots else [bdir]
-            prefix_as_objects = (not asset_roots and bdir.name.lower() == "objects")
+            prefix_as_objects = (not asset_roots and bdir.name.lower().startswith("objects"))
 
             for target in walk_targets:
                 for root, _, files in os.walk(target):
@@ -787,6 +828,20 @@ class BF42Analyzer:
                         active_block.lines.append(raw_line)
                         active_block.end_line = line_no
 
+                    if record_syntax_warnings and current_obj.template_type:
+                        ok = self.ref.is_property_valid_for_type("objectTemplate", current_obj.template_type, method_name)
+                        if ok is False:
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    "PROPERTY_TYPE_MISMATCH",
+                                    "WARN",
+                                    disp,
+                                    line_no,
+                                    f"Property 'ObjectTemplate.{method_orig}' is not supported on '{current_obj.template_type}' in BF1942_r.exe (likely a silent no-op).",
+                                    abs_str,
+                                )
+                            )
+
                     if method_name == "addtemplate" and len(args) >= 1:
                         current_obj.children.append((args[0].lower(), disp, line_no, "addTemplate", abs_str))
                     elif method_name == "removetemplate" and len(args) >= 1:
@@ -842,6 +897,20 @@ class BF42Analyzer:
                     if active_block:
                         active_block.lines.append(raw_line)
                         active_block.end_line = line_no
+
+                    if record_syntax_warnings and current_geom.template_type:
+                        ok = self.ref.is_property_valid_for_type("geometryTemplate", current_geom.template_type, method_name)
+                        if ok is False:
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    "PROPERTY_TYPE_MISMATCH",
+                                    "WARN",
+                                    disp,
+                                    line_no,
+                                    f"Property 'GeometryTemplate.{method_orig}' is not supported on '{current_geom.template_type}' in BF1942_r.exe (likely a silent no-op).",
+                                    abs_str,
+                                )
+                            )
 
                     if method_name == "file" and len(args) >= 1:
                         current_geom.mesh_files.append((args[0], disp, line_no, abs_str))
