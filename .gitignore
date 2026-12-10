@@ -1,4 +1,4 @@
 local-paths.json
 *.vsix
 docs/doc-urls.txt
-web-docs/
+reference/bf_cmd_list/*
