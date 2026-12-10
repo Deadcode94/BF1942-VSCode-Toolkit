@@ -74,6 +74,5 @@ ObjectTemplate.initRotation CRD_UNIFORM/0/180/1
 ObjectTemplate.XYSizeRatio CRD_NONE/1/2/0
 ObjectTemplate.srcBlendMode BMSourceAlpha
 ObjectTemplate.destBlendMode BMInvSourceAlpha
-ObjectTemplate
 ObjectTemplate.rotationSpeed CRD_UNIFORM/100/50/0
 ObjectTemplate.colorRGBAOverTime 0/255/194/0/25|35/255/194/0/70|70/255/194/0/70|100/0/0/0/0
