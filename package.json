@@ -13,7 +13,8 @@
         "onLanguage:bf1942",
         "onLanguage:bf1942-ssc",
         "onLanguage:bf1942-rs",
-        "onLanguage:rust"
+        "onLanguage:rust",
+        "onCommand:bf1942.scaffoldNew"
     ],
     "categories": [
         "Programming Languages",
@@ -23,6 +24,13 @@
         "package": "npx --yes @vscode/vsce package --allow-missing-repository --no-dependencies"
     },
     "contributes": {
+        "commands": [
+            {
+                "command": "bf1942.scaffoldNew",
+                "title": "New...",
+                "category": "BF1942"
+            }
+        ],
         "languages": [
             {
                 "id": "bf1942",

@@ -2,6 +2,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const scaffold = require("./scaffold");
 
 let cachedDocs = null;
 
@@ -1331,6 +1332,315 @@ function toVsCodeSymbols(vscode, document, entries) {
 }
 
 /**
+ * Interactive Command Palette wizard (`BF1942: New...`) for scaffolding verified
+ * BF1942 vehicle, static object, weapon, effect, and 3-tier .ssc sound blueprints.
+ */
+async function runScaffoldWizard(vscode) {
+    const activeEditor = vscode.window.activeTextEditor;
+    const activeFile = activeEditor && activeEditor.document && activeEditor.document.uri.scheme === "file"
+        ? activeEditor.document.uri.fsPath
+        : null;
+    const wsRoot = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
+        ? vscode.workspace.workspaceFolders[0].uri.fsPath
+        : null;
+
+    const initialCtx = scaffold.detectBfContext(activeFile || wsRoot);
+    const ctxBadge = initialCtx.kind === "level"
+        ? `Level detected: ${initialCtx.levelName}`
+        : initialCtx.kind === "mod"
+            ? "Mod Objects tree detected"
+            : "Standalone folder";
+
+    // Step 1: Blueprint type
+    const blueprintPick = await vscode.window.showQuickPick(
+        [
+            {
+                label: "Vehicle",
+                description: "PlayerControlObject + LodObject + Engine/Physics + Geometries + Network",
+                value: "vehicle"
+            },
+            {
+                label: "Static Object / Building",
+                description: "SimpleObject + StandardMesh (Objects.con, Geometries.con)",
+                value: "static"
+            },
+            {
+                label: "HandWeapon",
+                description: "HandFireArms + Projectile + Geometry (Objects.con, Geometries.con)",
+                value: "weapon"
+            },
+            {
+                label: "Visual / Particle Effect",
+                description: "EffectBundle + Emitter + SpriteParticle (Effects.con)",
+                value: "effect"
+            },
+            {
+                label: "Sound Script Set (.ssc)",
+                description: "4-file HIGH / MEDIUM / LOW .ssc LOD bundle",
+                value: "sound"
+            }
+        ],
+        {
+            title: `BF1942: New... (${ctxBadge})`,
+            placeHolder: "Choose a BF1942 blueprint to scaffold"
+        }
+    );
+    if (!blueprintPick) {
+        return;
+    }
+
+    // Step 2: Vehicle subtype (if Vehicle)
+    let vehicleSubtype = "land";
+    if (blueprintPick.value === "vehicle") {
+        const subtypePick = await vscode.window.showQuickPick(
+            [
+                { label: "Land Car / Jeep", description: "c_ETCar with steering RotationalBundles and wheel Springs", value: "land" },
+                { label: "Tank / Tracked", description: "c_ETTank with heavier armor and mass", value: "tank" },
+                { label: "Aircraft", description: "c_ETPlane with aerodynamic Wing", value: "air" },
+                { label: "Boat / Ship", description: "c_ETShip with FloatingBundle buoyancy points", value: "sea" },
+                { label: "Level Override (existing vehicle)", description: "Minimal ObjectTemplate.active override (no Geometries/Physics/Network)", value: "override" }
+            ],
+            {
+                title: "BF1942: New Vehicle — Subtype",
+                placeHolder: "Select vehicle category"
+            }
+        );
+        if (!subtypePick) {
+            return;
+        }
+        vehicleSubtype = subtypePick.value;
+    }
+
+    // Step 3: Name
+    const defaultPlaceholder = blueprintPick.value === "effect"
+        ? "e_MyEffect"
+        : blueprintPick.value === "sound"
+            ? "MyVehicleEngine"
+            : blueprintPick.value === "weapon"
+                ? "MyRifle"
+                : blueprintPick.value === "static"
+                    ? "MyBuilding"
+                    : "MyVehicle";
+
+    const rawName = await vscode.window.showInputBox({
+        title: `BF1942: New ${blueprintPick.label} — Name`,
+        prompt: "Enter the BF1942 template / folder name (letters, digits, underscores, hyphens; no spaces)",
+        placeHolder: defaultPlaceholder,
+        validateInput: (val) => scaffold.validateTemplateName(val)
+    });
+    if (!rawName) {
+        return;
+    }
+    const cleanName = rawName.trim();
+
+    // Step 4: Optional add-ons
+    const addons = { weapons: false, sounds: false, effects: false, ai: false };
+    const addonOptions = [];
+    if (blueprintPick.value === "vehicle") {
+        addonOptions.push(
+            { label: "Weapons.con", description: "Mounted FireArms + Projectile template", key: "weapons" },
+            { label: "Sounds/ (High/Mid/Low .ssc)", description: "4-file engine sound script LOD set", key: "sounds" },
+            { label: "Effects.con", description: "Wreck / debris EffectBundle + Emitter + SpriteParticle", key: "effects" },
+            { label: "AI/Objects.con", description: "Bot aiTemplate and Mobile/Physical/Unit plugins", key: "ai" }
+        );
+    } else if (blueprintPick.value === "static") {
+        addonOptions.push({ label: "AI/Objects.con", description: "Bot ITCover aiTemplate plugin", key: "ai" });
+    } else if (blueprintPick.value === "weapon") {
+        addonOptions.push(
+            { label: "Sounds/ (High/Mid/Low .ssc)", description: "4-file weapon sound script LOD set", key: "sounds" },
+            { label: "AI/Objects.con", description: "Bot Armament aiTemplate plugin", key: "ai" }
+        );
+    } else if (blueprintPick.value === "effect") {
+        addonOptions.push({ label: "Sounds/ (High/Mid/Low .ssc)", description: "4-file effect sound script LOD set", key: "sounds" });
+    }
+
+    if (addonOptions.length > 0) {
+        const pickedAddons = await vscode.window.showQuickPick(addonOptions, {
+            title: `BF1942: New ${cleanName} — Optional Files`,
+            placeHolder: "Select optional add-on files (press Enter to skip or confirm)",
+            canPickMany: true
+        });
+        if (!pickedAddons) {
+            return;
+        }
+        for (const item of pickedAddons) {
+            addons[item.key] = true;
+        }
+    }
+
+    // Step 5: Confirm destination parent folder
+    const suggestedParent = scaffold.resolveDefaultParentDir(initialCtx, blueprintPick.value, vehicleSubtype);
+    let parentDir = null;
+
+    if (suggestedParent) {
+        const previewDest = blueprintPick.value === "sound"
+            ? suggestedParent
+            : path.join(suggestedParent, cleanName);
+        const destPick = await vscode.window.showQuickPick(
+            [
+                {
+                    label: `Use detected folder`,
+                    description: previewDest,
+                    detail: ctxBadge,
+                    useSuggested: true
+                },
+                {
+                    label: "Choose another folder...",
+                    description: "Browse for a custom parent directory",
+                    useSuggested: false
+                }
+            ],
+            {
+                title: `BF1942: New ${cleanName} — Destination`,
+                placeHolder: "Confirm where the new files will be created"
+            }
+        );
+        if (!destPick) {
+            return;
+        }
+        if (destPick.useSuggested) {
+            parentDir = suggestedParent;
+        }
+    }
+
+    if (!parentDir) {
+        const pickedUris = await vscode.window.showOpenDialog({
+            canSelectFiles: false,
+            canSelectFolders: true,
+            canSelectMany: false,
+            defaultUri: suggestedParent && fs.existsSync(suggestedParent) ? vscode.Uri.file(suggestedParent) : undefined,
+            openLabel: "Select Parent Folder"
+        });
+        if (!pickedUris || pickedUris.length === 0) {
+            return;
+        }
+        parentDir = pickedUris[0].fsPath;
+    }
+
+    // Re-evaluate context against the chosen destination folder
+    const finalCtx = scaffold.detectBfContext(parentDir);
+    let levelEmbedded = false;
+    let loaderStyle = "dice";
+    let hubPath = null;
+    let initWired = true;
+
+    if (blueprintPick.value !== "sound") {
+        if (finalCtx.kind === "level") {
+            levelEmbedded = true;
+            loaderStyle = finalCtx.loaderStyle;
+            hubPath = finalCtx.hubPath;
+            initWired = finalCtx.initWired;
+        } else if (finalCtx.kind === "mod") {
+            levelEmbedded = false;
+        } else {
+            const targetModePick = await vscode.window.showQuickPick(
+                [
+                    {
+                        label: "Mod Object (Objects.rfa)",
+                        description: "Auto-loaded by engine — no loader .con file",
+                        levelEmbedded: false,
+                        loaderStyle: "dice"
+                    },
+                    {
+                        label: `Map-Embedded Object (DICE vanilla style: ${cleanName}.con)`,
+                        description: `Generates ${cleanName}.con calling subfiles`,
+                        levelEmbedded: true,
+                        loaderStyle: "dice"
+                    },
+                    {
+                        label: "Map-Embedded Object (Community style: run.con)",
+                        description: "Generates run.con calling subfiles",
+                        levelEmbedded: true,
+                        loaderStyle: "run"
+                    }
+                ],
+                {
+                    title: `BF1942: New ${cleanName} — Mod vs Map Target`,
+                    placeHolder: "No Level or Mod root detected — choose how BF1942 will load this object"
+                }
+            );
+            if (!targetModePick) {
+                return;
+            }
+            levelEmbedded = targetModePick.levelEmbedded;
+            loaderStyle = targetModePick.loaderStyle;
+        }
+    }
+
+    const plan = scaffold.buildScaffoldPlan({
+        blueprintKind: blueprintPick.value,
+        name: cleanName,
+        parentDir,
+        vehicleSubtype,
+        addons,
+        levelEmbedded,
+        loaderStyle,
+        hubPath,
+        initWired
+    });
+
+    // Optional hub wiring confirmation for levels
+    let wireHub = false;
+    if (plan.hubUpdate) {
+        const hubBase = path.basename(plan.hubUpdate.filePath);
+        const hubPick = await vscode.window.showQuickPick(
+            [
+                {
+                    label: `Create ${plan.files.length} file(s) & wire into ${hubBase}`,
+                    description: `Appends "${plan.hubUpdate.lineToAdd}" to ${plan.hubUpdate.filePath}`,
+                    wireHub: true
+                },
+                {
+                    label: `Create ${plan.files.length} file(s) only`,
+                    description: `Do not modify ${hubBase}`,
+                    wireHub: false
+                }
+            ],
+            {
+                title: `BF1942: New ${cleanName} — Level Wiring`,
+                placeHolder: `Register ${cleanName} in ${hubBase}?`
+            }
+        );
+        if (!hubPick) {
+            return;
+        }
+        wireHub = hubPick.wireHub;
+    }
+
+    const result = scaffold.applyScaffoldPlan(plan, { wireHub });
+    if (!result.ok) {
+        const firstConflict = path.relative(plan.targetDir, result.conflicts[0]) || result.conflicts[0];
+        vscode.window.showErrorMessage(
+            `BF1942 Scaffold aborted — file already exists: ${firstConflict} in ${plan.targetDir}. No files were overwritten.`
+        );
+        return;
+    }
+
+    // Open the primary generated file right away
+    try {
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(plan.primaryFile));
+        await vscode.window.showTextDocument(doc);
+    } catch (_err) {
+        // Non-fatal if editor fails to open
+    }
+
+    const hubNote = result.hubUpdated && plan.hubUpdate
+        ? ` and wired into ${path.basename(plan.hubUpdate.filePath)}`
+        : "";
+    vscode.window.showInformationMessage(
+        `BF1942: Created ${result.createdFiles.length} file(s) for '${cleanName}'${hubNote}.`
+    );
+
+    if (plan.warnings.length > 0 && finalCtx.initPath) {
+        const action = await vscode.window.showWarningMessage(plan.warnings[0], "Open Init.con");
+        if (action === "Open Init.con") {
+            const initDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(finalCtx.initPath));
+            await vscode.window.showTextDocument(initDoc);
+        }
+    }
+}
+
+/**
  * VS Code extension activation entrypoint.
  */
 function activate(context) {
@@ -1622,11 +1932,13 @@ function activate(context) {
         maybeSwitchToBf1942Shader(doc);
     }
 
+    const scaffoldCommand = vscode.commands.registerCommand("bf1942.scaffoldNew", () => runScaffoldWizard(vscode));
+
     context.subscriptions.push(
         conHover, conCompletion, conSignatureHelp, conFolding, conDefinition, conOutline, conColors, conLinks,
         sscHover, sscCompletion, sscFolding, sscOutline, sscLinks,
         rsHover, rsCompletion, rsOutline, rsColors,
-        openListener
+        openListener, scaffoldCommand
     );
 }
 
