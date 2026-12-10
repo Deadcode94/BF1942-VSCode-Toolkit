@@ -1331,9 +1331,131 @@ function toVsCodeSymbols(vscode, document, entries) {
     });
 }
 
+const WIZARD_BACK = Symbol("WIZARD_BACK");
+const WIZARD_CANCEL = Symbol("WIZARD_CANCEL");
+
 /**
- * Interactive Command Palette wizard (`BF1942: New...`) for scaffolding verified
- * BF1942 vehicle, static object, weapon, effect, and 3-tier .ssc sound blueprints.
+ * Show a QuickPick step with native VS Code Back button (`<-`) and step counter.
+ */
+function pickStep(vscode, opts) {
+    return new Promise((resolve) => {
+        const qp = vscode.window.createQuickPick();
+        qp.title = opts.title;
+        qp.placeholder = opts.placeholder || "";
+        qp.canSelectMany = Boolean(opts.canPickMany);
+        if (opts.step && opts.totalSteps) {
+            qp.step = opts.step;
+            qp.totalSteps = opts.totalSteps;
+        }
+        qp.buttons = opts.showBack ? [vscode.QuickInputButtons.Back] : [];
+        qp.items = opts.items;
+
+        if (opts.canPickMany && Array.isArray(opts.selectedKeys)) {
+            const keySet = new Set(opts.selectedKeys);
+            qp.selectedItems = opts.items.filter((it) => it.key && keySet.has(it.key));
+        } else if (!opts.canPickMany && opts.activePredicate) {
+            const active = opts.items.find(opts.activePredicate);
+            if (active) {
+                qp.activeItems = [active];
+            }
+        }
+
+        let settled = false;
+        const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            qp.hide();
+            resolve(val);
+        };
+
+        qp.onDidTriggerButton((btn) => {
+            if (btn === vscode.QuickInputButtons.Back) {
+                finish(WIZARD_BACK);
+            }
+        });
+
+        qp.onDidAccept(() => {
+            if (opts.canPickMany) {
+                finish(qp.selectedItems.slice());
+                return;
+            }
+            const picked = qp.selectedItems[0] || qp.activeItems[0];
+            if (!picked || picked.action === "preview") {
+                return;
+            }
+            finish(picked);
+        });
+
+        qp.onDidHide(() => {
+            if (!settled) {
+                settled = true;
+                resolve(WIZARD_CANCEL);
+            }
+            qp.dispose();
+        });
+
+        qp.show();
+    });
+}
+
+/**
+ * Show an InputBox step with native VS Code Back button (`<-`), preserved value, and live validation.
+ */
+function inputStep(vscode, opts) {
+    return new Promise((resolve) => {
+        const ib = vscode.window.createInputBox();
+        ib.title = opts.title;
+        ib.prompt = opts.prompt || "";
+        ib.placeholder = opts.placeholder || "";
+        ib.value = opts.value || "";
+        if (opts.step && opts.totalSteps) {
+            ib.step = opts.step;
+            ib.totalSteps = opts.totalSteps;
+        }
+        ib.buttons = opts.showBack ? [vscode.QuickInputButtons.Back] : [];
+
+        let settled = false;
+        const finish = (val) => {
+            if (settled) return;
+            settled = true;
+            ib.hide();
+            resolve(val);
+        };
+
+        ib.onDidChangeValue((val) => {
+            ib.validationMessage = opts.validate ? (opts.validate(val) || "") : "";
+        });
+
+        ib.onDidTriggerButton((btn) => {
+            if (btn === vscode.QuickInputButtons.Back) {
+                finish(WIZARD_BACK);
+            }
+        });
+
+        ib.onDidAccept(() => {
+            const err = opts.validate ? opts.validate(ib.value) : null;
+            if (err) {
+                ib.validationMessage = err;
+                return;
+            }
+            finish(ib.value);
+        });
+
+        ib.onDidHide(() => {
+            if (!settled) {
+                settled = true;
+                resolve(WIZARD_CANCEL);
+            }
+            ib.dispose();
+        });
+
+        ib.show();
+    });
+}
+
+/**
+ * Interactive multi-step Command Palette wizard (`BF1942: New...`) with Back/Forward navigation,
+ * preserved selections, and a full file preview before writing anything to disk.
  */
 async function runScaffoldWizard(vscode) {
     const activeEditor = vscode.window.activeTextEditor;
@@ -1351,261 +1473,440 @@ async function runScaffoldWizard(vscode) {
             ? "Mod Objects tree detected"
             : "Standalone folder";
 
-    // Step 1: Blueprint type
-    const blueprintPick = await vscode.window.showQuickPick(
-        [
-            {
-                label: "Vehicle",
-                description: "PlayerControlObject + LodObject + Engine/Physics + Geometries + Network",
-                value: "vehicle"
-            },
-            {
-                label: "Static Object / Building",
-                description: "SimpleObject + StandardMesh (Objects.con, Geometries.con)",
-                value: "static"
-            },
-            {
-                label: "HandWeapon",
-                description: "HandFireArms + Projectile + Geometry (Objects.con, Geometries.con)",
-                value: "weapon"
-            },
-            {
-                label: "Visual / Particle Effect",
-                description: "EffectBundle + Emitter + SpriteParticle (Effects.con)",
-                value: "effect"
-            },
-            {
-                label: "Sound Script Set (.ssc)",
-                description: "4-file HIGH / MEDIUM / LOW .ssc LOD bundle",
-                value: "sound"
-            }
-        ],
+    const blueprintItems = [
         {
-            title: `BF1942: New... (${ctxBadge})`,
-            placeHolder: "Choose a BF1942 blueprint to scaffold"
+            label: "Vehicle",
+            description: "PlayerControlObject + LodObject + Engine/Physics + Geometries + Network",
+            value: "vehicle"
+        },
+        {
+            label: "Static Object / Building",
+            description: "SimpleObject + StandardMesh (Objects.con, Geometries.con)",
+            value: "static"
+        },
+        {
+            label: "HandWeapon",
+            description: "HandFireArms + Projectile + Geometry (Objects.con, Geometries.con)",
+            value: "weapon"
+        },
+        {
+            label: "Visual / Particle Effect",
+            description: "EffectBundle + Emitter + SpriteParticle (Effects.con)",
+            value: "effect"
+        },
+        {
+            label: "Sound Script Set (.ssc)",
+            description: "4-file HIGH / MEDIUM / LOW .ssc LOD bundle",
+            value: "sound"
         }
-    );
-    if (!blueprintPick) {
-        return;
-    }
+    ];
 
-    // Step 2: Vehicle subtype (if Vehicle)
-    let vehicleSubtype = "land";
-    if (blueprintPick.value === "vehicle") {
-        const subtypePick = await vscode.window.showQuickPick(
-            [
-                { label: "Land Car / Jeep", description: "c_ETCar with steering RotationalBundles and wheel Springs", value: "land" },
-                { label: "Tank / Tracked", description: "c_ETTank with heavier armor and mass", value: "tank" },
-                { label: "Aircraft", description: "c_ETPlane with aerodynamic Wing", value: "air" },
-                { label: "Boat / Ship", description: "c_ETShip with FloatingBundle buoyancy points", value: "sea" },
-                { label: "Level Override (existing vehicle)", description: "Minimal ObjectTemplate.active override (no Geometries/Physics/Network)", value: "override" }
-            ],
-            {
-                title: "BF1942: New Vehicle — Subtype",
-                placeHolder: "Select vehicle category"
-            }
-        );
-        if (!subtypePick) {
-            return;
+    const subtypeItems = [
+        { label: "Land Car / Jeep", description: "c_ETCar with steering RotationalBundles and wheel Springs", value: "land" },
+        { label: "Tank / Tracked", description: "c_ETTank with heavier armor and mass", value: "tank" },
+        { label: "Aircraft", description: "c_ETPlane with aerodynamic Wing", value: "air" },
+        { label: "Boat / Ship", description: "c_ETShip with FloatingBundle buoyancy points", value: "sea" },
+        { label: "Level Override (existing vehicle)", description: "Minimal ObjectTemplate.active override (no Geometries/Physics/Network)", value: "override" }
+    ];
+
+    const state = {
+        blueprint: "vehicle",
+        blueprintLabel: "Vehicle",
+        vehicleSubtype: "land",
+        name: "",
+        addons: { weapons: false, sounds: false, effects: false, ai: false },
+        parentDir: null,
+        finalCtx: null,
+        levelEmbedded: false,
+        loaderStyle: "dice",
+        hubPath: null,
+        initWired: true
+    };
+
+    const getAddonOptions = (bp) => {
+        if (bp === "vehicle") {
+            return [
+                { label: "Weapons.con", description: "Mounted FireArms + Projectile template", key: "weapons" },
+                { label: "Sounds/ (High/Mid/Low .ssc)", description: "4-file engine sound script LOD set", key: "sounds" },
+                { label: "Effects.con", description: "Wreck / debris EffectBundle + Emitter + SpriteParticle", key: "effects" },
+                { label: "AI/Objects.con", description: "Bot aiTemplate and Mobile/Physical/Unit plugins", key: "ai" }
+            ];
         }
-        vehicleSubtype = subtypePick.value;
-    }
-
-    // Step 3: Name
-    const defaultPlaceholder = blueprintPick.value === "effect"
-        ? "e_MyEffect"
-        : blueprintPick.value === "sound"
-            ? "MyVehicleEngine"
-            : blueprintPick.value === "weapon"
-                ? "MyRifle"
-                : blueprintPick.value === "static"
-                    ? "MyBuilding"
-                    : "MyVehicle";
-
-    const rawName = await vscode.window.showInputBox({
-        title: `BF1942: New ${blueprintPick.label} — Name`,
-        prompt: "Enter the BF1942 template / folder name (letters, digits, underscores, hyphens; no spaces)",
-        placeHolder: defaultPlaceholder,
-        validateInput: (val) => scaffold.validateTemplateName(val)
-    });
-    if (!rawName) {
-        return;
-    }
-    const cleanName = rawName.trim();
-
-    // Step 4: Optional add-ons
-    const addons = { weapons: false, sounds: false, effects: false, ai: false };
-    const addonOptions = [];
-    if (blueprintPick.value === "vehicle") {
-        addonOptions.push(
-            { label: "Weapons.con", description: "Mounted FireArms + Projectile template", key: "weapons" },
-            { label: "Sounds/ (High/Mid/Low .ssc)", description: "4-file engine sound script LOD set", key: "sounds" },
-            { label: "Effects.con", description: "Wreck / debris EffectBundle + Emitter + SpriteParticle", key: "effects" },
-            { label: "AI/Objects.con", description: "Bot aiTemplate and Mobile/Physical/Unit plugins", key: "ai" }
-        );
-    } else if (blueprintPick.value === "static") {
-        addonOptions.push({ label: "AI/Objects.con", description: "Bot ITCover aiTemplate plugin", key: "ai" });
-    } else if (blueprintPick.value === "weapon") {
-        addonOptions.push(
-            { label: "Sounds/ (High/Mid/Low .ssc)", description: "4-file weapon sound script LOD set", key: "sounds" },
-            { label: "AI/Objects.con", description: "Bot Armament aiTemplate plugin", key: "ai" }
-        );
-    } else if (blueprintPick.value === "effect") {
-        addonOptions.push({ label: "Sounds/ (High/Mid/Low .ssc)", description: "4-file effect sound script LOD set", key: "sounds" });
-    }
-
-    if (addonOptions.length > 0) {
-        const pickedAddons = await vscode.window.showQuickPick(addonOptions, {
-            title: `BF1942: New ${cleanName} — Optional Files`,
-            placeHolder: "Select optional add-on files (press Enter to skip or confirm)",
-            canPickMany: true
-        });
-        if (!pickedAddons) {
-            return;
+        if (bp === "static") {
+            return [{ label: "AI/Objects.con", description: "Bot ITCover aiTemplate plugin", key: "ai" }];
         }
-        for (const item of pickedAddons) {
-            addons[item.key] = true;
+        if (bp === "weapon") {
+            return [
+                { label: "Sounds/ (High/Mid/Low .ssc)", description: "4-file weapon sound script LOD set", key: "sounds" },
+                { label: "AI/Objects.con", description: "Bot Armament aiTemplate plugin", key: "ai" }
+            ];
         }
-    }
-
-    // Step 5: Confirm destination parent folder
-    const suggestedParent = scaffold.resolveDefaultParentDir(initialCtx, blueprintPick.value, vehicleSubtype);
-    let parentDir = null;
-
-    if (suggestedParent) {
-        const previewDest = blueprintPick.value === "sound"
-            ? suggestedParent
-            : path.join(suggestedParent, cleanName);
-        const destPick = await vscode.window.showQuickPick(
-            [
-                {
-                    label: `Use detected folder`,
-                    description: previewDest,
-                    detail: ctxBadge,
-                    useSuggested: true
-                },
-                {
-                    label: "Choose another folder...",
-                    description: "Browse for a custom parent directory",
-                    useSuggested: false
-                }
-            ],
-            {
-                title: `BF1942: New ${cleanName} — Destination`,
-                placeHolder: "Confirm where the new files will be created"
-            }
-        );
-        if (!destPick) {
-            return;
+        if (bp === "effect") {
+            return [{ label: "Sounds/ (High/Mid/Low .ssc)", description: "4-file effect sound script LOD set", key: "sounds" }];
         }
-        if (destPick.useSuggested) {
-            parentDir = suggestedParent;
-        }
-    }
+        return [];
+    };
 
-    if (!parentDir) {
-        const pickedUris = await vscode.window.showOpenDialog({
-            canSelectFiles: false,
-            canSelectFolders: true,
-            canSelectMany: false,
-            defaultUri: suggestedParent && fs.existsSync(suggestedParent) ? vscode.Uri.file(suggestedParent) : undefined,
-            openLabel: "Select Parent Folder"
-        });
-        if (!pickedUris || pickedUris.length === 0) {
-            return;
-        }
-        parentDir = pickedUris[0].fsPath;
-    }
+    const computeTotalSteps = () => {
+        // blueprint + [subtype] + name + [addons] + destination + [targetMode] + review
+        let total = 4; // blueprint, name, destination, review
+        if (state.blueprint === "vehicle") total++;
+        if (getAddonOptions(state.blueprint).length > 0) total++;
+        const ctxKind = state.finalCtx ? state.finalCtx.kind : initialCtx.kind;
+        if (state.blueprint !== "sound" && ctxKind === "standalone") total++;
+        return total;
+    };
 
-    // Re-evaluate context against the chosen destination folder
-    const finalCtx = scaffold.detectBfContext(parentDir);
-    let levelEmbedded = false;
-    let loaderStyle = "dice";
-    let hubPath = null;
-    let initWired = true;
+    const stepStack = ["blueprint"];
+    let confirmedPlan = null;
+    let wireHub = false;
 
-    if (blueprintPick.value !== "sound") {
-        if (finalCtx.kind === "level") {
-            levelEmbedded = true;
-            loaderStyle = finalCtx.loaderStyle;
-            hubPath = finalCtx.hubPath;
-            initWired = finalCtx.initWired;
-        } else if (finalCtx.kind === "mod") {
-            levelEmbedded = false;
-        } else {
-            const targetModePick = await vscode.window.showQuickPick(
-                [
-                    {
-                        label: "Mod Object (Objects.rfa)",
-                        description: "Auto-loaded by engine — no loader .con file",
-                        levelEmbedded: false,
-                        loaderStyle: "dice"
-                    },
-                    {
-                        label: `Map-Embedded Object (DICE vanilla style: ${cleanName}.con)`,
-                        description: `Generates ${cleanName}.con calling subfiles`,
-                        levelEmbedded: true,
-                        loaderStyle: "dice"
-                    },
-                    {
-                        label: "Map-Embedded Object (Community style: run.con)",
-                        description: "Generates run.con calling subfiles",
-                        levelEmbedded: true,
-                        loaderStyle: "run"
-                    }
-                ],
-                {
-                    title: `BF1942: New ${cleanName} — Mod vs Map Target`,
-                    placeHolder: "No Level or Mod root detected — choose how BF1942 will load this object"
-                }
-            );
-            if (!targetModePick) {
+    while (stepStack.length > 0) {
+        const current = stepStack[stepStack.length - 1];
+        const stepNum = stepStack.length;
+        const totalSteps = Math.max(stepNum, computeTotalSteps());
+
+        if (current === "blueprint") {
+            const pick = await pickStep(vscode, {
+                title: `BF1942: New... (${ctxBadge})`,
+                placeholder: "Choose a BF1942 blueprint to scaffold",
+                items: blueprintItems,
+                showBack: false,
+                step: stepNum,
+                totalSteps,
+                activePredicate: (it) => it.value === state.blueprint
+            });
+            if (pick === WIZARD_CANCEL || pick === WIZARD_BACK) {
                 return;
             }
-            levelEmbedded = targetModePick.levelEmbedded;
-            loaderStyle = targetModePick.loaderStyle;
+            if (pick.value !== state.blueprint) {
+                state.blueprint = pick.value;
+                state.blueprintLabel = pick.label;
+                state.addons = { weapons: false, sounds: false, effects: false, ai: false };
+                state.parentDir = null;
+                state.finalCtx = null;
+            }
+            stepStack.push(state.blueprint === "vehicle" ? "subtype" : "name");
+            continue;
         }
-    }
 
-    const plan = scaffold.buildScaffoldPlan({
-        blueprintKind: blueprintPick.value,
-        name: cleanName,
-        parentDir,
-        vehicleSubtype,
-        addons,
-        levelEmbedded,
-        loaderStyle,
-        hubPath,
-        initWired
-    });
+        if (current === "subtype") {
+            const pick = await pickStep(vscode, {
+                title: "BF1942: New Vehicle — Subtype",
+                placeholder: "Select vehicle category (click <- to go back)",
+                items: subtypeItems,
+                showBack: true,
+                step: stepNum,
+                totalSteps,
+                activePredicate: (it) => it.value === state.vehicleSubtype
+            });
+            if (pick === WIZARD_CANCEL) return;
+            if (pick === WIZARD_BACK) {
+                stepStack.pop();
+                continue;
+            }
+            state.vehicleSubtype = pick.value;
+            stepStack.push("name");
+            continue;
+        }
 
-    // Optional hub wiring confirmation for levels
-    let wireHub = false;
-    if (plan.hubUpdate) {
-        const hubBase = path.basename(plan.hubUpdate.filePath);
-        const hubPick = await vscode.window.showQuickPick(
-            [
+        if (current === "name") {
+            const defaultPlaceholder = state.blueprint === "effect"
+                ? "e_MyEffect"
+                : state.blueprint === "sound"
+                    ? "MyVehicleEngine"
+                    : state.blueprint === "weapon"
+                        ? "MyRifle"
+                        : state.blueprint === "static"
+                            ? "MyBuilding"
+                            : "MyVehicle";
+
+            const val = await inputStep(vscode, {
+                title: `BF1942: New ${state.blueprintLabel} — Name`,
+                prompt: "Enter the BF1942 template / folder name (letters, digits, underscores, hyphens; no spaces)",
+                placeholder: defaultPlaceholder,
+                value: state.name,
+                showBack: true,
+                step: stepNum,
+                totalSteps,
+                validate: (v) => scaffold.validateTemplateName(v)
+            });
+            if (val === WIZARD_CANCEL) return;
+            if (val === WIZARD_BACK) {
+                stepStack.pop();
+                continue;
+            }
+            state.name = val.trim();
+            stepStack.push(getAddonOptions(state.blueprint).length > 0 ? "addons" : "destination");
+            continue;
+        }
+
+        if (current === "addons") {
+            const addonOptions = getAddonOptions(state.blueprint);
+            const selectedKeys = Object.keys(state.addons).filter((k) => state.addons[k]);
+            const picked = await pickStep(vscode, {
+                title: `BF1942: New ${state.name} — Optional Files`,
+                placeholder: "Check optional add-ons (click or Space), then press Enter or OK",
+                items: addonOptions,
+                canPickMany: true,
+                selectedKeys,
+                showBack: true,
+                step: stepNum,
+                totalSteps
+            });
+            if (picked === WIZARD_CANCEL) return;
+            if (picked === WIZARD_BACK) {
+                stepStack.pop();
+                continue;
+            }
+            state.addons = { weapons: false, sounds: false, effects: false, ai: false };
+            for (const item of picked) {
+                state.addons[item.key] = true;
+            }
+            stepStack.push("destination");
+            continue;
+        }
+
+        if (current === "destination") {
+            const suggestedParent = scaffold.resolveDefaultParentDir(initialCtx, state.blueprint, state.vehicleSubtype);
+            const destItems = [];
+            if (state.parentDir && state.parentDir !== suggestedParent) {
+                const customPreview = state.blueprint === "sound"
+                    ? state.parentDir
+                    : path.join(state.parentDir, state.name);
+                destItems.push({
+                    label: "$(folder-opened) Keep previously chosen folder",
+                    description: customPreview,
+                    choice: "keep"
+                });
+            }
+            if (suggestedParent) {
+                const previewDest = state.blueprint === "sound"
+                    ? suggestedParent
+                    : path.join(suggestedParent, state.name);
+                destItems.push({
+                    label: "$(folder) Use detected folder",
+                    description: previewDest,
+                    detail: ctxBadge,
+                    choice: "suggested"
+                });
+            }
+            destItems.push({
+                label: "$(folder-library) Choose another folder...",
+                description: "Browse for a custom parent directory",
+                choice: "browse"
+            });
+
+            const pick = await pickStep(vscode, {
+                title: `BF1942: New ${state.name} — Destination`,
+                placeholder: "Confirm where the new files will be created (click <- to go back)",
+                items: destItems,
+                showBack: true,
+                step: stepNum,
+                totalSteps
+            });
+            if (pick === WIZARD_CANCEL) return;
+            if (pick === WIZARD_BACK) {
+                stepStack.pop();
+                continue;
+            }
+
+            if (pick.choice === "suggested") {
+                state.parentDir = suggestedParent;
+            } else if (pick.choice === "browse") {
+                const defaultDir = state.parentDir || suggestedParent;
+                const pickedUris = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    defaultUri: defaultDir && fs.existsSync(defaultDir) ? vscode.Uri.file(defaultDir) : undefined,
+                    openLabel: "Select Parent Folder"
+                });
+                if (!pickedUris || pickedUris.length === 0) {
+                    // Stay on Destination step if user closed the folder picker
+                    continue;
+                }
+                state.parentDir = pickedUris[0].fsPath;
+            }
+
+            const finalCtx = scaffold.detectBfContext(state.parentDir);
+            state.finalCtx = finalCtx;
+
+            if (state.blueprint === "sound") {
+                state.levelEmbedded = false;
+                state.hubPath = null;
+                state.initWired = true;
+                stepStack.push("review");
+            } else if (finalCtx.kind === "level") {
+                state.levelEmbedded = true;
+                state.loaderStyle = finalCtx.loaderStyle;
+                state.hubPath = finalCtx.hubPath;
+                state.initWired = finalCtx.initWired;
+                stepStack.push("review");
+            } else if (finalCtx.kind === "mod") {
+                state.levelEmbedded = false;
+                state.hubPath = null;
+                state.initWired = true;
+                stepStack.push("review");
+            } else {
+                state.hubPath = null;
+                state.initWired = true;
+                stepStack.push("targetMode");
+            }
+            continue;
+        }
+
+        if (current === "targetMode") {
+            const targetItems = [
                 {
-                    label: `Create ${plan.files.length} file(s) & wire into ${hubBase}`,
-                    description: `Appends "${plan.hubUpdate.lineToAdd}" to ${plan.hubUpdate.filePath}`,
-                    wireHub: true
+                    label: "Mod Object (Objects.rfa)",
+                    description: "Auto-loaded by engine — no loader .con file",
+                    key: "mod",
+                    levelEmbedded: false,
+                    loaderStyle: "dice"
                 },
                 {
-                    label: `Create ${plan.files.length} file(s) only`,
-                    description: `Do not modify ${hubBase}`,
-                    wireHub: false
+                    label: `Map-Embedded Object (DICE vanilla style: ${state.name}.con)`,
+                    description: `Generates ${state.name}.con calling subfiles`,
+                    key: "dice",
+                    levelEmbedded: true,
+                    loaderStyle: "dice"
+                },
+                {
+                    label: "Map-Embedded Object (Community style: run.con)",
+                    description: "Generates run.con calling subfiles",
+                    key: "run",
+                    levelEmbedded: true,
+                    loaderStyle: "run"
                 }
-            ],
-            {
-                title: `BF1942: New ${cleanName} — Level Wiring`,
-                placeHolder: `Register ${cleanName} in ${hubBase}?`
+            ];
+            const prevKey = !state.levelEmbedded ? "mod" : state.loaderStyle;
+            const pick = await pickStep(vscode, {
+                title: `BF1942: New ${state.name} — Mod vs Map Target`,
+                placeholder: "No Level or Mod root detected — choose how BF1942 will load this object",
+                items: targetItems,
+                showBack: true,
+                step: stepNum,
+                totalSteps,
+                activePredicate: (it) => it.key === prevKey
+            });
+            if (pick === WIZARD_CANCEL) return;
+            if (pick === WIZARD_BACK) {
+                stepStack.pop();
+                continue;
             }
-        );
-        if (!hubPick) {
-            return;
+            state.levelEmbedded = pick.levelEmbedded;
+            state.loaderStyle = pick.loaderStyle;
+            stepStack.push("review");
+            continue;
         }
-        wireHub = hubPick.wireHub;
+
+        if (current === "review") {
+            const plan = scaffold.buildScaffoldPlan({
+                blueprintKind: state.blueprint,
+                name: state.name,
+                parentDir: state.parentDir,
+                vehicleSubtype: state.vehicleSubtype,
+                addons: state.addons,
+                levelEmbedded: state.levelEmbedded,
+                loaderStyle: state.loaderStyle,
+                hubPath: state.hubPath,
+                initWired: state.initWired
+            });
+
+            const filePreviewItems = plan.files.map((f) => {
+                const dest = path.join(plan.targetDir, f.relPath);
+                const exists = fs.existsSync(dest);
+                return {
+                    label: `${exists ? "$(warning)" : "$(file)"} ${f.relPath}`,
+                    description: exists ? "ALREADY EXISTS (will abort)" : "new file",
+                    action: "preview"
+                };
+            });
+
+            const reviewItems = [];
+            if (plan.hubUpdate) {
+                const hubBase = path.basename(plan.hubUpdate.filePath);
+                reviewItems.push(
+                    {
+                        label: `$(check) Create ${plan.files.length} file(s) & wire into ${hubBase}`,
+                        description: `Appends "${plan.hubUpdate.lineToAdd}"`,
+                        detail: plan.targetDir,
+                        action: "create",
+                        wireHub: true
+                    },
+                    {
+                        label: `$(new-file) Create ${plan.files.length} file(s) only`,
+                        description: `Do not modify ${hubBase}`,
+                        detail: plan.targetDir,
+                        action: "create",
+                        wireHub: false
+                    }
+                );
+            } else {
+                reviewItems.push({
+                    label: `$(check) Create ${plan.files.length} file(s)`,
+                    description: "Confirm and write files",
+                    detail: plan.targetDir,
+                    action: "create",
+                    wireHub: false
+                });
+            }
+            reviewItems.push({
+                label: "$(arrow-left) Back",
+                description: "Go back to edit previous choices",
+                action: "back"
+            });
+            reviewItems.push({
+                label: "$(close) Cancel",
+                description: "Exit without writing any files",
+                action: "cancel"
+            });
+            reviewItems.push({
+                label: "Files to be created",
+                kind: vscode.QuickPickItemKind.Separator
+            });
+            reviewItems.push(...filePreviewItems);
+            if (plan.hubUpdate) {
+                reviewItems.push({
+                    label: "Optional level hub edit",
+                    kind: vscode.QuickPickItemKind.Separator
+                });
+                reviewItems.push({
+                    label: `$(edit) ${path.basename(plan.hubUpdate.filePath)}`,
+                    description: `+ ${plan.hubUpdate.lineToAdd} (${plan.hubUpdate.exists ? "append" : "new file"})`,
+                    action: "preview"
+                });
+            }
+
+            const pick = await pickStep(vscode, {
+                title: `BF1942: Review — ${plan.files.length} file(s) for ${state.name}`,
+                placeholder: "Review the exact files below, click <- to change earlier steps, or confirm",
+                items: reviewItems,
+                showBack: true,
+                step: stepNum,
+                totalSteps
+            });
+            if (pick === WIZARD_CANCEL || pick.action === "cancel") {
+                return;
+            }
+            if (pick === WIZARD_BACK || pick.action === "back") {
+                stepStack.pop();
+                continue;
+            }
+            confirmedPlan = plan;
+            wireHub = Boolean(pick.wireHub);
+            break;
+        }
     }
+
+    if (!confirmedPlan) {
+        return;
+    }
+
+    const plan = confirmedPlan;
+    const cleanName = state.name;
+    const finalCtx = state.finalCtx || initialCtx;
 
     const result = scaffold.applyScaffoldPlan(plan, { wireHub });
     if (!result.ok) {
@@ -1969,5 +2270,6 @@ module.exports = {
     extractConFileLinks,
     extractSscFileLinks,
     findConSameFileDefinition,
-    isBf1942ShaderText
+    isBf1942ShaderText,
+    runScaffoldWizard
 };
