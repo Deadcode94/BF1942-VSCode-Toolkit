@@ -56,7 +56,8 @@ def resolve_mdt_dir(cli_dir: Optional[str]) -> Path:
 def html_to_text(fragment: str) -> str:
     """Convert a small MDT HTML fragment into clean plain/Markdown-friendly text."""
     # Preserve emphasis as Markdown italics and line/paragraph breaks
-    s = re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", fragment)
+    s = re.sub(r"(?i)(?:<\s*br\s*/?\s*>\s*){2,}", "\n\n", fragment)
+    s = re.sub(r"(?i)<\s*br\s*/?\s*>", "\n", s)
     s = re.sub(r"(?i)</?\s*p\b[^>]*>", "\n\n", s)
     s = re.sub(r"(?i)<\s*li\b[^>]*>", "\n- ", s)
     s = re.sub(r"(?i)<\s*(?:em|i)\b[^>]*>(.*?)</\s*(?:em|i)\s*>", r"*\1*", s, flags=re.S)
@@ -85,6 +86,7 @@ def html_to_text(fragment: str) -> str:
     # Clean artifacts around punctuation and Class.Property links
     text = re.sub(r" +([.,;:])", r"\1", text)
     text = re.sub(r"\b([A-Za-z0-9_]+)\.\s+([A-Za-z0-9_]+)\b", r"\1.\2", text)
+    text = re.sub(r"([a-z0-9])\.([A-Z][a-z]{2,}\b)", r"\1. \2", text)
     return text
 
 
@@ -173,6 +175,42 @@ def parse_property_page(cls_name: str, prop_file: Path) -> Optional[Dict[str, ob
         types_str = re.sub(r"\s+", " ", html_to_text(types_html)).strip()
         types_str = re.sub(r"(?i)\s*Used in a total of.*$", "", types_str).strip()
         types_str = re.sub(r"(?i)\s*Go to the All Properties list.*$", "", types_str).strip()
+
+    # Fallback for PlanetBattlefield/DICE Dreamweaver template pages (<!-- InstanceBeginEditable name="PROPDESC" -->)
+    if not desc:
+        dw_desc_m = re.search(
+            r'(?is)<!--\s*InstanceBeginEditable\s+name="PROPDESC"\s*-->(.*?)<!--\s*InstanceEndEditable\s*-->',
+            raw,
+        )
+        if dw_desc_m:
+            dw_text = html_to_text(dw_desc_m.group(1))
+            # Split off trailing Example: / raw script snippet dumps so tooltips stay crisp
+            dw_main = re.split(
+                r"(?i)(?:\n\s*|\.\s+)(?:Example\s*:|rem\s+\*\*\*|ObjectTemplate\.create\b|GeometryTemplate\.create\b)",
+                dw_text,
+                maxsplit=1,
+            )[0].strip()
+            dw_main = re.sub(r"(?i)\s*Example\s*:?\s*$", "", dw_main).strip()
+            if dw_main and dw_main[-1] not in ".!?:":
+                dw_main += "."
+            dw_paras = [p.strip() for p in dw_main.split("\n\n") if p.strip()]
+            if dw_paras:
+                # If the first short paragraph is a usage syntax line (e.g. "addEmitterSpeed <0 or 1>"), drop it when we have more prose
+                if len(dw_paras) > 1 and ("<" in dw_paras[0] or len(dw_paras[0]) < 45) and not dw_paras[0].endswith("."):
+                    if usage == f"{cls_name}.{prop_name}":
+                        first_clean = re.sub(r"\s+", " ", dw_paras[0]).strip()
+                        if first_clean.lower().startswith(prop_name.lower()):
+                            usage = f"{cls_name}.{first_clean}"
+                    dw_paras = dw_paras[1:]
+                desc = trim_description("\n\n".join(dw_paras))
+
+    if not types_str:
+        dw_types_m = re.search(
+            r'(?is)<!--\s*InstanceBeginEditable\s+name="ValidType"\s*-->(.*?)<!--\s*InstanceEndEditable\s*-->',
+            raw,
+        )
+        if dw_types_m:
+            types_str = re.sub(r"\s+", " ", html_to_text(dw_types_m.group(1))).strip()
 
     entry: Dict[str, object] = {
         "class": cls_name,
