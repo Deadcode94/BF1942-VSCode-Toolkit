@@ -5,6 +5,82 @@ const path = require("path");
 
 let cachedDocs = null;
 
+// Grounded in MDT Reference/SSC Editor & scanned BF1942 .ssc files
+const SSC_DOCS = {
+    newpatch: { usage: "newPatch", desc: "Starts a new sound patch container (each patch holds one or more .wav layers and effects)." },
+    load: { usage: "load @ROOT/Sound/@RTD/<file.wav>", desc: "Loads a .wav sample into the current patch. Usually prefixed with `@ROOT/Sound/@RTD/`." },
+    mindistance: { usage: "minDistance <meters>", desc: "Minimum distance (meters) from the sound source before distance attenuation begins." },
+    priority: { usage: "priority <integer>", desc: "Playback priority relative to other active sounds (higher values take precedence when channels are full)." },
+    volume: { usage: "volume <0.0..1.0>", desc: "Base playback volume multiplier for the current .wav layer." },
+    doppleroff: { usage: "dopplerOff", desc: "Disables Doppler pitch shift caused by relative velocity between source and listener." },
+    randomstartpitch: { usage: "randomStartPitch <left> / <right>", desc: "Randomizes the starting pitch of the sample across the specified range." },
+    relativeposition: { usage: "relativePosition <x/y/z>", desc: "3D offset (X/Y/Z in meters) of the sound origin relative to the parent object." },
+    loop: { usage: "loop", desc: "Enables continuous looping playback for the current .wav sample." },
+    stereo: { usage: "stereo", desc: "Flags the .wav sample for stereo playback (typically used on close/1P layers)." },
+    randomplay: { usage: "randomPlay <1|0>", desc: "Adds this .wav file to a random-selection pool so one sample is chosen at random each trigger." },
+    trigger: { usage: "trigger <Volume|Release>", desc: "Sets the method used to trigger playback of this .wav sample." },
+    stop: { usage: "stop <FinishSample|Immediate>", desc: "Controls how playback stops: `FinishSample` lets the sample finish naturally; `Immediate` cuts it short." },
+    begineffect: { usage: "beginEffect", desc: "Starts a dynamic sound modulation effect block (ended by `endEffect`)." },
+    endeffect: { usage: "endEffect", desc: "Ends the current `beginEffect` modulation block." },
+    beginskip: { usage: "beginSkip", desc: "Starts a skipped/disabled section in a sound script (ended by `endSkip`)." },
+    endskip: { usage: "endSkip", desc: "Ends a `beginSkip` section." },
+    controldestination: { usage: "controlDestination <Volume|Pitch>", desc: "Target audio parameter controlled by this effect (`Volume` or `Pitch`)." },
+    controlsource: { usage: "controlSource <Distance|Time|Default|TimeRelease|Extern|Speed|Acceleration|Rpm|Angle|DiveAngle>", desc: "Engine input signal driving this effect's envelope." },
+    envelope: { usage: "envelope <Ramp|Linear>", desc: "Curve shape mapping `controlSource` to `controlDestination` using the following `param` values." },
+    param: { usage: "param <number>", desc: "Numeric parameter for the current `envelope` (e.g. Ramp start distance, end distance, start value, slope/delta)." },
+    "#include": { usage: "#include <path.ssc>", desc: "Includes another `.ssc` sound script file at this location." },
+    "#templatelevel": { usage: "#templateLevel <LOW|MEDIUM|HIGH>", desc: "Marks the audio detail/quality tier for this sound script." },
+    "#beginmap": { usage: "#beginMap", desc: "Starts a conditional map/sound mapping section." },
+    "#endmap": { usage: "#endMap", desc: "Ends a `#beginMap` section." },
+    "@root": { usage: "@ROOT", desc: "Sound path macro expanding to the game/mod root Sound directory." },
+    "@rtd": { usage: "@RTD", desc: "Sound path macro expanding to the active sample-rate folder (e.g., `11kHz`, `22kHz`, `44kHz`)." },
+    "@language": { usage: "@Language", desc: "Sound path macro expanding to the localized language audio subfolder." },
+    volume_enum: { usage: "Volume", desc: "Audio loudness destination/trigger in `.ssc` effects." },
+    pitch: { usage: "Pitch", desc: "Audio frequency/pitch destination in `.ssc` effects." },
+    distance: { usage: "Distance", desc: "Control source: 3D distance between sound emitter and listener." },
+    time: { usage: "Time", desc: "Control source: elapsed playback time." },
+    timerelease: { usage: "TimeRelease", desc: "Control source: elapsed time since the trigger/key was released." },
+    default: { usage: "Default", desc: "Control source: default constant/object trigger input." },
+    extern: { usage: "Extern", desc: "Control source: external parameter driven by engine/template state." },
+    speed: { usage: "Speed", desc: "Control source: object movement speed." },
+    acceleration: { usage: "Acceleration", desc: "Control source: object acceleration." },
+    rpm: { usage: "Rpm", desc: "Control source: vehicle engine RPM." },
+    angle: { usage: "Angle", desc: "Control source: rotation/steering angle." },
+    diveangle: { usage: "DiveAngle", desc: "Control source: aircraft dive angle." },
+    ramp: { usage: "Ramp", desc: "Envelope type: ramped attenuation/curve between two control thresholds." },
+    linear: { usage: "Linear", desc: "Envelope type: linear scaling (`value = param1 * source + param2`)." },
+    release: { usage: "Release", desc: "Trigger mode: plays when the control/weapon input is released." },
+    finishsample: { usage: "FinishSample", desc: "Stop mode: allows the currently playing sample to finish before stopping." },
+    immediate: { usage: "Immediate", desc: "Stop mode: cuts off playback immediately." }
+};
+
+// Grounded in scanned BF1942 .rs shader/material files (StandardMesh/*.rs, Watershader.rs)
+const RS_DOCS = {
+    subshader: { usage: 'subshader "<MaterialName>" "<BaseShader>" { ... }', desc: "Defines a named material subshader for a StandardMesh or terrain water (commonly `StandardMesh/Default` or `PatchTerrain/Water`)." },
+    shader: { usage: 'shader "<MaterialName>" { ... }', desc: "Defines a custom multi-technique/pass Refractor shader block." },
+    technique: { usage: "technique { ... }", desc: "Defines a rendering technique inside a `shader` block." },
+    pass: { usage: "pass { ... }", desc: "Defines a single rendering pass inside a `technique` block." },
+    stage: { usage: "stage { ... }", desc: "Defines a texture/blending stage inside a `pass` block." },
+    lighting: { usage: "lighting <true|false>;", desc: "Enables or disables dynamic/directional vertex lighting on this material." },
+    lightingspecular: { usage: "lightingSpecular <true|false>;", desc: "Enables or disables specular highlight reflection on this material." },
+    texture: { usage: 'texture "<path>";', desc: "Path to the diffuse texture (without extension, e.g. `\"texture/britt1_sleeve_T\"`)." },
+    texturefade: { usage: "textureFade <true|false>;", desc: "Enables distance-based texture alpha fading." },
+    materialdiffuse: { usage: "materialDiffuse <r> <g> <b>;", desc: "Base diffuse RGB color multiplier (0.0 to 1.0 per channel)." },
+    materialspecular: { usage: "materialSpecular <r> <g> <b>;", desc: "Specular highlight RGB color (0.0 to 1.0 per channel)." },
+    materialspecularpower: { usage: "materialSpecularPower <number>;", desc: "Specular shininess exponent (higher values produce tighter, sharper highlights)." },
+    materialambient: { usage: "materialAmbient <r> <g> <b>;", desc: "Ambient light RGB color multiplier (0.0 to 1.0 per channel)." },
+    envmap: { usage: "envmap <true|false>;", desc: "Enables cube/environment map reflection on this material." },
+    transparent: { usage: "transparent <true|false>;", desc: "Enables alpha transparency blending for this material." },
+    twosided: { usage: "twosided <true|false>;", desc: "Renders both front and back faces (disables backface culling; common on foliage/glass/thin metal)." },
+    combine: { usage: "combine <color|alpha> <mul|add> <texture|diffuse> <texture|diffuse>;", desc: "Specifies texture stage color/alpha combine operation." },
+    alphatest: { usage: "alphaTest <greater|less|equal> <threshold>;", desc: "Enables alpha testing to discard pixels failing the threshold comparison." },
+    alphatestref: { usage: "alphaTestRef <0.0..1.0>;", desc: "Alpha reference cutoff value for alpha-tested transparency (e.g. fences, leaves)." },
+    depthwrite: { usage: "depthWrite <true|false>;", desc: "Controls whether pixels from this material write to the depth (Z) buffer." },
+    cullmode: { usage: "cullMode <none|cw|ccw>;", desc: "Face culling mode (`none` renders both sides)." },
+    blendsrc: { usage: "blendSrc <sourceAlpha|one|zero|invSourceAlpha|...>;", desc: "Source blend factor for transparent rendering." },
+    blenddest: { usage: "blendDest <invSourceAlpha|one|zero|sourceAlpha|...>;", desc: "Destination blend factor for transparent rendering." }
+};
+
 /**
  * Load bundled MDT documentation index (data/mdt-docs.json) once.
  * @param {string} extensionPath
@@ -17,7 +93,7 @@ function loadDocs(extensionPath) {
     try {
         cachedDocs = JSON.parse(fs.readFileSync(docsPath, "utf8"));
     } catch (_err) {
-        cachedDocs = { properties: {}, types: {}, constants: {} };
+        cachedDocs = { properties: {}, types: {}, constants: {}, enums: {}, prefixes: [] };
     }
     return cachedDocs;
 }
@@ -45,6 +121,23 @@ function findPropertyDoc(docs, className, propName) {
         const withSet = docs.properties[`${cls}.set${prop}`];
         if (withSet) {
             return withSet;
+        }
+    }
+    return null;
+}
+
+/**
+ * Find the active ObjectTemplate.create <Type> above the given line index (if any).
+ */
+function findActiveObjectTemplateType(lines, currentLine) {
+    for (let i = currentLine; i >= 0; i--) {
+        const line = lines[i];
+        let m = /^\s*ObjectTemplate\.create\s+([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(line);
+        if (m) {
+            return m[1];
+        }
+        if (/^\s*ObjectTemplate\.active\b/i.test(line)) {
+            return null;
         }
     }
     return null;
@@ -109,7 +202,7 @@ function resolveConHover(docs, lineText, charIndex) {
         }
     }
 
-    // 4. Hovering on any engine constant, CRD_* distribution, or named enum (VC*, VT*, TT*, AB*, CHT*, BM*, PM*, GPM_*, c_*)
+    // 4. Hovering on any engine constant, CRD_* distribution, or named enum
     const wordRegex = /\b[A-Za-z][A-Za-z0-9_]+\b/g;
     let m;
     while ((m = wordRegex.exec(lineText)) !== null) {
@@ -138,10 +231,13 @@ function resolveConHover(docs, lineText, charIndex) {
             return { markdown: parts.join("\n\n"), start: wStart, end: wEnd };
         }
 
-        // Context-safe prefix fallback for custom/mod-specific enum names (e.g., VTStratos on setVehicleType)
+        // Context-safe prefix fallback for custom/mod-specific enum names
         if (Array.isArray(docs.prefixes)) {
             const cmdLower = cmdMatch ? `${cmdMatch[2]}.${cmdMatch[3]}`.toLowerCase() : "";
-            const alwaysSafe = new Set(["CRD_", "c_PGF", "c_ET", "c_PI", "c_GI", "c_CG", "c_Seat", "c_Asm", "c_Sst", "c_BfSoldier", "c_DT", "c_NI", "c_CM", "c_EM_", "GPM_", "CHT"]);
+            const alwaysSafe = new Set([
+                "CRD_", "c_PGF", "c_ET", "c_PI", "c_GI", "c_CG", "c_Seat",
+                "c_Asm", "c_Sst", "c_BfSoldier", "c_DT", "c_NI", "c_CM", "c_EM_", "GPM_", "CHT"
+            ]);
             const contextPropByPrefix = {
                 VC: "objecttemplate.setvehiclecategory",
                 VT: "objecttemplate.setvehicletype",
@@ -169,8 +265,442 @@ function resolveConHover(docs, lineText, charIndex) {
 }
 
 /**
- * Extract outline entries from .con/.inc text lines (skipping comments and beginrem blocks).
- * Returns an array of { name, detail, kindKey, startLine, endLine }.
+ * Resolve MDT-driven completion items for a .con/.inc line prefix.
+ * Returns array of { label, insertText, isSnippet, kind, detail, documentation, sortText }.
+ */
+function resolveConCompletions(docs, linePrefix, activeObjectType) {
+    if (!docs || /^\s*rem\b/i.test(linePrefix)) {
+        return [];
+    }
+
+    // 1. After `<Class>.` -> suggest MDT properties for that class
+    const dotMatch = /^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]*)$/.exec(linePrefix);
+    if (dotMatch) {
+        const clsLower = dotMatch[1].toLowerCase();
+        const prefixLower = dotMatch[2].toLowerCase();
+        const activeLower = activeObjectType ? activeObjectType.toLowerCase() : null;
+        const items = [];
+        for (const key of Object.keys(docs.properties || {})) {
+            if (!key.startsWith(`${clsLower}.`)) {
+                continue;
+            }
+            const pdoc = docs.properties[key];
+            if (prefixLower && !pdoc.name.toLowerCase().startsWith(prefixLower)) {
+                continue;
+            }
+            const matchesActiveType = Boolean(
+                activeLower && pdoc.types && new RegExp(`\\b${activeLower}\\b`, "i").test(pdoc.types)
+            );
+            items.push({
+                label: pdoc.name,
+                insertText: pdoc.name,
+                isSnippet: false,
+                kind: "Method",
+                detail: pdoc.usage,
+                documentation: pdoc.description || (pdoc.args ? pdoc.args.join("\n") : ""),
+                sortText: `${matchesActiveType ? "0" : "1"}_${pdoc.name.toLowerCase()}`
+            });
+        }
+        return items;
+    }
+
+    // 2. After `<TemplateClass>.create ` -> suggest valid <Type> names for that class
+    const createMatch = /^\s*(ObjectTemplate|GeometryTemplate|LodSelectorTemplate|aiTemplatePlugin)\.create\s+([A-Za-z0-9_]*)$/i.exec(linePrefix);
+    if (createMatch) {
+        const clsLower = createMatch[1].toLowerCase();
+        const items = [];
+        for (const tdoc of Object.values(docs.types || {})) {
+            if (tdoc.class.toLowerCase() !== clsLower) {
+                continue;
+            }
+            items.push({
+                label: tdoc.name,
+                insertText: tdoc.name,
+                isSnippet: false,
+                kind: "Class",
+                detail: `${tdoc.class} Type`,
+                documentation: tdoc.description || "",
+                sortText: `0_${tdoc.name.toLowerCase()}`
+            });
+        }
+        return items;
+    }
+
+    // 3. After `<Class>.<property> <argPrefix>` -> suggest CRD fourplets, vectors, curves, booleans, or enums
+    const argMatch = /^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s+([^\s]*)$/.exec(linePrefix);
+    if (argMatch) {
+        const clsName = argMatch[1];
+        const propName = argMatch[2];
+        const propLower = propName.toLowerCase();
+        const pdoc = findPropertyDoc(docs, clsName, propName);
+        if (!pdoc) {
+            return [];
+        }
+
+        const usageArgs = (pdoc.usage || "").split(/\s+/).slice(1).join(" ");
+        const items = [];
+        const seen = new Set();
+
+        const pushItem = (item) => {
+            const k = item.label.toLowerCase();
+            if (!seen.has(k)) {
+                seen.add(k);
+                items.push(item);
+            }
+        };
+
+        // 3a. CRD fourplets (Continuous Random Distribution)
+        if (/\bCRD\b/i.test(usageArgs)) {
+            pushItem({
+                label: "CRD_NONE/1/0/0",
+                insertText: "CRD_NONE/${1:1}/0/0",
+                isSnippet: true,
+                kind: "Constant",
+                detail: "CRD — fixed value (no random variation)",
+                documentation: (docs.enums && docs.enums.crd_none && docs.enums.crd_none.description) || "",
+                sortText: "0_crd_1"
+            });
+            pushItem({
+                label: "CRD_UNIFORM/0/1/0",
+                insertText: "CRD_UNIFORM/${1:0}/${2:1}/${3|0,1|}",
+                isSnippet: true,
+                kind: "Constant",
+                detail: "CRD — uniform random range [val1, val2] + symmetry",
+                documentation: (docs.enums && docs.enums.crd_uniform && docs.enums.crd_uniform.description) || "",
+                sortText: "0_crd_2"
+            });
+            pushItem({
+                label: "CRD_EXPONENTIAL/1/0/0",
+                insertText: "CRD_EXPONENTIAL/${1:1}/0/${2|0,1|}",
+                isSnippet: true,
+                kind: "Constant",
+                detail: "CRD — exponential distribution (mean = val1) + symmetry",
+                documentation: (docs.enums && docs.enums.crd_exponential && docs.enums.crd_exponential.description) || "",
+                sortText: "0_crd_3"
+            });
+            pushItem({
+                label: "CRD_NORMAL/1/0.5/0",
+                insertText: "CRD_NORMAL/${1:1}/${2:0.5}/${3|0,1|}",
+                isSnippet: true,
+                kind: "Constant",
+                detail: "CRD — normal bell curve (mean = val1, variance = val2)",
+                documentation: (docs.enums && docs.enums.crd_normal && docs.enums.crd_normal.description) || "",
+                sortText: "0_crd_4"
+            });
+        }
+
+        // 3b. Percentage Series (*OverTime curves)
+        if (/time\//i.test(usageArgs) || propLower.endsWith("overtime")) {
+            if (propLower.includes("colorrgba")) {
+                pushItem({
+                    label: "0/255/255/255/255|100/255/255/255/0",
+                    insertText: "0/${1:255}/${2:255}/${3:255}/${4:255}|100/${5:255}/${6:255}/${7:255}/${8:0}",
+                    isSnippet: true,
+                    kind: "Value",
+                    detail: "Percentage Series RGBA (time%/R/G/B/A)",
+                    documentation: "Fade RGBA color/alpha from 0% to 100% of TimeToLive.",
+                    sortText: "0_series_1"
+                });
+            } else {
+                pushItem({
+                    label: "0/0.2|100/1",
+                    insertText: "0/${1:0.2}|100/${2:1}",
+                    isSnippet: true,
+                    kind: "Value",
+                    detail: "Percentage Series (2 keyframes: 0% -> 100%)",
+                    documentation: "Linearly interpolates value from 0% to 100% of TimeToLive.",
+                    sortText: "0_series_1"
+                });
+                pushItem({
+                    label: "0/0.2|50/1|100/0",
+                    insertText: "0/${1:0.2}|50/${2:1}|100/${3:0}",
+                    isSnippet: true,
+                    kind: "Value",
+                    detail: "Percentage Series (3 keyframes: 0% -> 50% -> 100%)",
+                    documentation: "3-point lifetime curve separated by `|`.",
+                    sortText: "0_series_2"
+                });
+            }
+        }
+
+        // 3c. Vector triplets (x/y/z or r/g/b) and pairs (x/y)
+        if (/x\/y\/z/i.test(usageArgs)) {
+            pushItem({
+                label: "0/0/0",
+                insertText: "${1:0}/${2:0}/${3:0}",
+                isSnippet: true,
+                kind: "Value",
+                detail: "3D Vector (X/Y/Z)",
+                documentation: pdoc.args ? pdoc.args.join("\n") : "Slash-separated 3D vector.",
+                sortText: "0_vec3"
+            });
+        } else if (/r\/g\/b/i.test(usageArgs)) {
+            pushItem({
+                label: "1/1/1",
+                insertText: "${1:1}/${2:1}/${3:1}",
+                isSnippet: true,
+                kind: "Value",
+                detail: "RGB Color (R/G/B)",
+                documentation: pdoc.args ? pdoc.args.join("\n") : "Slash-separated RGB color.",
+                sortText: "0_rgb"
+            });
+        } else if (/\bx\/y\b/i.test(usageArgs)) {
+            pushItem({
+                label: "0/0",
+                insertText: "${1:0}/${2:0}",
+                isSnippet: true,
+                kind: "Value",
+                detail: "2D Vector (X/Y)",
+                documentation: pdoc.args ? pdoc.args.join("\n") : "Slash-separated 2D pair.",
+                sortText: "0_vec2"
+            });
+        }
+
+        // 3d. Boolean values
+        if (/\bboolean\b/i.test(usageArgs)) {
+            pushItem({ label: "1", insertText: "1", isSnippet: false, kind: "Value", detail: "True / Enabled", documentation: "", sortText: "1_bool_1" });
+            pushItem({ label: "0", insertText: "0", isSnippet: false, kind: "Value", detail: "False / Disabled", documentation: "", sortText: "1_bool_0" });
+        }
+
+        // 3e. Property-specific enum values parsed from MDT Argument values (c_*, VC*, VT*, TT*, AB*, CHT*, BM*, PM*, GPM_*)
+        if (Array.isArray(pdoc.args) && pdoc.args.length > 0) {
+            const firstArg = pdoc.args[0];
+            const enumMatches = firstArg.match(/\b(?:c_[A-Za-z0-9_]+|(?:VC|VT|TT|AB|CHT|BM|PM|GPM_)[A-Za-z0-9_]+)\b/g) || [];
+            for (const tok of enumMatches) {
+                const edoc = (docs.enums && docs.enums[tok.toLowerCase()]) || (docs.constants && docs.constants[tok.toLowerCase()]);
+                const detail = edoc
+                    ? (edoc.value !== undefined ? `${edoc.acronym || "Constant"} (= ${edoc.value})` : (edoc.acronym || "Engine Enum"))
+                    : "MDT Argument Value";
+                pushItem({
+                    label: tok,
+                    insertText: tok,
+                    isSnippet: false,
+                    kind: "EnumMember",
+                    detail,
+                    documentation: (edoc && edoc.description) || "",
+                    sortText: `0_enum_${tok.toLowerCase()}`
+                });
+            }
+        }
+
+        return items;
+    }
+
+    return [];
+}
+
+/**
+ * Resolve hover markdown for a .ssc sound script line.
+ */
+function resolveSscHover(lineText, charIndex) {
+    if (/^\s*(?:##|\*{2,}|;)/.test(lineText)) {
+        return null;
+    }
+    const tokRegex = /[#@]?[A-Za-z][A-Za-z0-9_]*/g;
+    let m;
+    while ((m = tokRegex.exec(lineText)) !== null) {
+        const start = m.index;
+        const end = m.index + m[0].length;
+        if (charIndex < start || charIndex > end) {
+            continue;
+        }
+        const raw = m[0];
+        const lower = raw.toLowerCase();
+        // Disambiguate `volume` command at line start vs `Volume` enum after controlDestination/trigger
+        let entry = null;
+        if (lower === "volume" && !/^\s*volume\b/i.test(lineText)) {
+            entry = SSC_DOCS.volume_enum;
+        } else {
+            entry = SSC_DOCS[lower];
+        }
+        if (entry) {
+            return { markdown: `\`${entry.usage}\`\n\n${entry.desc}`, start, end };
+        }
+        break;
+    }
+    return null;
+}
+
+/**
+ * Resolve context-aware completions for a .ssc sound script line.
+ */
+function resolveSscCompletions(linePrefix) {
+    if (/^\s*(?:##|\*{2,}|;)/.test(linePrefix)) {
+        return [];
+    }
+    const argRules = [
+        [/^\s*controlDestination\s+\S*$/i, ["Volume", "Pitch"]],
+        [/^\s*controlSource\s+\S*$/i, ["Distance", "Time", "Default", "TimeRelease", "Extern", "Speed", "Acceleration", "Rpm", "Angle", "DiveAngle"]],
+        [/^\s*envelope\s+\S*$/i, ["Ramp", "Linear"]],
+        [/^\s*trigger\s+\S*$/i, ["Volume", "Release"]],
+        [/^\s*stop\s+\S*$/i, ["FinishSample", "Immediate"]],
+        [/^\s*#templateLevel\s+\S*$/i, ["LOW", "MEDIUM", "HIGH"]]
+    ];
+    for (const [pat, values] of argRules) {
+        if (pat.test(linePrefix)) {
+            return values.map((v) => {
+                const key = v.toLowerCase() === "volume" ? "volume_enum" : v.toLowerCase();
+                const doc = SSC_DOCS[key];
+                return {
+                    label: v,
+                    insertText: v,
+                    isSnippet: false,
+                    kind: "EnumMember",
+                    detail: "SSC Value",
+                    documentation: doc ? doc.desc : "",
+                    sortText: `0_${v.toLowerCase()}`
+                };
+            });
+        }
+    }
+    if (/^\s*relativePosition\s+\S*$/i.test(linePrefix)) {
+        return [{
+            label: "0/0/0",
+            insertText: "${1:0}/${2:0}/${3:0}",
+            isSnippet: true,
+            kind: "Value",
+            detail: "3D Sound Offset (X/Y/Z)",
+            documentation: SSC_DOCS.relativeposition.desc,
+            sortText: "0_vec3"
+        }];
+    }
+    if (/^\s*load\s+\S*$/i.test(linePrefix)) {
+        return [{
+            label: "@ROOT/Sound/@RTD/",
+            insertText: "@ROOT/Sound/@RTD/${1:Sound.wav}",
+            isSnippet: true,
+            kind: "Value",
+            detail: "Standard BF1942 WAV path",
+            documentation: SSC_DOCS.load.desc,
+            sortText: "0_load"
+        }];
+    }
+    // Line-start SSC commands
+    if (/^\s*[#A-Za-z]*$/.test(linePrefix)) {
+        const cmds = [
+            ["newPatch", "newPatch", false],
+            ["load", "load @ROOT/Sound/@RTD/${1:Sound.wav}", true],
+            ["minDistance", "minDistance ${1:10}", true],
+            ["priority", "priority ${1:5}", true],
+            ["volume", "volume ${1:1}", true],
+            ["relativePosition", "relativePosition ${1:0}/${2:0}/${3:0}", true],
+            ["randomStartPitch", "randomStartPitch ${1:0.0} / ${2:0.0}", true],
+            ["loop", "loop", false],
+            ["stereo", "stereo", false],
+            ["dopplerOff", "dopplerOff", false],
+            ["randomPlay", "randomPlay ${1:1}", true],
+            ["trigger", "trigger ${1|Volume,Release|}", true],
+            ["stop", "stop ${1|FinishSample,Immediate|}", true],
+            ["beginEffect", "beginEffect", false],
+            ["endEffect", "endEffect", false],
+            ["controlDestination", "controlDestination ${1|Volume,Pitch|}", true],
+            ["controlSource", "controlSource ${1|Distance,Time,Default,TimeRelease,Extern,Speed,Acceleration,Rpm,Angle,DiveAngle|}", true],
+            ["envelope", "envelope ${1|Ramp,Linear|}", true],
+            ["param", "param ${1:0}", true],
+            ["#include", "#include ${1:Sounds/Common.ssc}", true],
+            ["#templateLevel", "#templateLevel ${1|HIGH,MEDIUM,LOW|}", true]
+        ];
+        return cmds.map(([label, insertText, isSnippet]) => {
+            const doc = SSC_DOCS[label.toLowerCase()];
+            return {
+                label,
+                insertText,
+                isSnippet,
+                kind: "Keyword",
+                detail: doc ? doc.usage : label,
+                documentation: doc ? doc.desc : "",
+                sortText: `0_${label.toLowerCase()}`
+            };
+        });
+    }
+    return [];
+}
+
+/**
+ * Resolve hover markdown for a .rs shader/material line.
+ */
+function resolveRsHover(lineText, charIndex) {
+    if (/^\s*\/\//.test(lineText)) {
+        return null;
+    }
+    const tokRegex = /\b[A-Za-z][A-Za-z0-9_]*\b/g;
+    let m;
+    while ((m = tokRegex.exec(lineText)) !== null) {
+        const start = m.index;
+        const end = m.index + m[0].length;
+        if (charIndex < start || charIndex > end) {
+            continue;
+        }
+        const entry = RS_DOCS[m[0].toLowerCase()];
+        if (entry) {
+            return { markdown: `\`${entry.usage}\`\n\n${entry.desc}`, start, end };
+        }
+        break;
+    }
+    return null;
+}
+
+/**
+ * Resolve completions for a .rs shader/material line.
+ */
+function resolveRsCompletions(linePrefix) {
+    if (/^\s*\/\//.test(linePrefix)) {
+        return [];
+    }
+    const boolProps = /^\s*(?:lighting|lightingSpecular|envmap|transparent|twosided|depthWrite|textureFade)\s+\S*$/i;
+    if (boolProps.test(linePrefix)) {
+        return [
+            { label: "true", insertText: "true;", isSnippet: false, kind: "Value", detail: "Boolean", documentation: "", sortText: "0_true" },
+            { label: "false", insertText: "false;", isSnippet: false, kind: "Value", detail: "Boolean", documentation: "", sortText: "0_false" }
+        ];
+    }
+    if (/^\s*cullMode\s+\S*$/i.test(linePrefix)) {
+        return ["none", "cw", "ccw"].map((v) => ({ label: v, insertText: `${v};`, isSnippet: false, kind: "EnumMember", detail: "Cull Mode", documentation: "", sortText: `0_${v}` }));
+    }
+    if (/^\s*(?:blendSrc|blendDest)\s+\S*$/i.test(linePrefix)) {
+        return ["sourceAlpha", "invSourceAlpha", "one", "zero", "destAlpha", "invDestAlpha"].map((v) => ({
+            label: v, insertText: `${v};`, isSnippet: false, kind: "EnumMember", detail: "Blend Factor", documentation: "", sortText: `0_${v}`
+        }));
+    }
+    if (/^\s*[A-Za-z]*$/.test(linePrefix)) {
+        const props = [
+            ["subshader", 'subshader "${1:Material0}" "${2|StandardMesh/Default,PatchTerrain/Water|}"\n{\n\t$0\n}', true],
+            ["lighting", "lighting ${1|true,false|};", true],
+            ["lightingSpecular", "lightingSpecular ${1|false,true|};", true],
+            ["materialDiffuse", "materialDiffuse ${1:1} ${2:1} ${3:1};", true],
+            ["materialSpecular", "materialSpecular ${1:0.5} ${2:0.5} ${3:0.5};", true],
+            ["materialSpecularPower", "materialSpecularPower ${1:12.5};", true],
+            ["materialAmbient", "materialAmbient ${1:1} ${2:1} ${3:1};", true],
+            ["texture", 'texture "${1:texture/MyTexture}";', true],
+            ["envmap", "envmap ${1|true,false|};", true],
+            ["transparent", "transparent ${1|true,false|};", true],
+            ["twosided", "twosided ${1|true,false|};", true],
+            ["depthWrite", "depthWrite ${1|false,true|};", true],
+            ["alphaTest", "alphaTest ${1|greater,less,equal|} ${2:0.8};", true],
+            ["alphaTestRef", "alphaTestRef ${1:0.7};", true],
+            ["cullMode", "cullMode ${1|none,cw,ccw|};", true],
+            ["blendSrc", "blendSrc ${1|sourceAlpha,one,zero,invSourceAlpha|};", true],
+            ["blendDest", "blendDest ${1|invSourceAlpha,one,zero,sourceAlpha|};", true],
+            ["textureFade", "textureFade ${1|true,false|};", true]
+        ];
+        return props.map(([label, insertText, isSnippet]) => {
+            const doc = RS_DOCS[label.toLowerCase()];
+            return {
+                label,
+                insertText,
+                isSnippet,
+                kind: "Property",
+                detail: doc ? doc.usage : label,
+                documentation: doc ? doc.desc : "",
+                sortText: `0_${label.toLowerCase()}`
+            };
+        });
+    }
+    return [];
+}
+
+/**
+ * Extract outline entries from .con/.inc text lines.
  */
 function extractConOutline(lines) {
     const rawEntries = [];
@@ -217,13 +747,75 @@ function extractConOutline(lines) {
         }
     }
 
-    // Compute endLine for each block so breadcrumbs and Outline selection stay accurate
     for (let idx = 0; idx < rawEntries.length; idx++) {
         const nextStart = idx + 1 < rawEntries.length ? rawEntries[idx + 1].startLine - 1 : lines.length - 1;
         rawEntries[idx].endLine = Math.max(rawEntries[idx].startLine, nextStart);
     }
-
     return rawEntries;
+}
+
+/**
+ * Extract outline entries from .ssc sound script lines.
+ */
+function extractSscOutline(lines) {
+    const entries = [];
+    let patchIdx = 0;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        let m;
+        if (/^\s*newPatch\b/i.test(line)) {
+            patchIdx++;
+            entries.push({ name: `Patch #${patchIdx}`, detail: "newPatch", kindKey: "Module", startLine: i });
+        } else if ((m = /^\s*load\s+(\S+)/i.exec(line))) {
+            const base = m[1].split(/[\\/]/).pop();
+            entries.push({ name: base, detail: "load", kindKey: "File", startLine: i });
+        } else if (/^\s*beginEffect\b/i.test(line)) {
+            let dest = "";
+            let src = "";
+            let endLine = i;
+            for (let j = i + 1; j < Math.min(lines.length, i + 25); j++) {
+                const lm = lines[j];
+                const dm = /^\s*controlDestination\s+(\S+)/i.exec(lm);
+                const sm = /^\s*controlSource\s+(\S+)/i.exec(lm);
+                if (dm) dest = dm[1];
+                if (sm) src = sm[1];
+                if (/^\s*endEffect\b/i.test(lm)) {
+                    endLine = j;
+                    break;
+                }
+            }
+            const label = src && dest ? `${src} -> ${dest}` : "Effect";
+            entries.push({ name: label, detail: "beginEffect", kindKey: "Function", startLine: i, endLine });
+        }
+    }
+    for (let idx = 0; idx < entries.length; idx++) {
+        if (entries[idx].endLine === undefined) {
+            const nextStart = idx + 1 < entries.length ? entries[idx + 1].startLine - 1 : lines.length - 1;
+            entries[idx].endLine = Math.max(entries[idx].startLine, nextStart);
+        }
+    }
+    return entries;
+}
+
+/**
+ * Extract outline entries from .rs shader/material lines.
+ */
+function extractRsOutline(lines) {
+    const entries = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        let m;
+        if ((m = /^\s*(subshader|shader)\s+"([^"]+)"(?:\s+"([^"]+)")?/i.exec(line))) {
+            entries.push({ name: m[2], detail: m[3] || m[1], kindKey: "Class", startLine: i });
+        } else if ((m = /^\s*(technique|pass|stage)\b/i.exec(line))) {
+            entries.push({ name: m[1], detail: "shader block", kindKey: "Struct", startLine: i });
+        }
+    }
+    for (let idx = 0; idx < entries.length; idx++) {
+        const nextStart = idx + 1 < entries.length ? entries[idx + 1].startLine - 1 : lines.length - 1;
+        entries[idx].endLine = Math.max(entries[idx].startLine, nextStart);
+    }
+    return entries;
 }
 
 /**
@@ -243,53 +835,143 @@ function isBf1942ShaderText(text) {
 }
 
 /**
+ * Convert plain completion descriptors into vscode.CompletionItem instances.
+ */
+function toVsCodeCompletionItems(vscode, rawItems) {
+    return rawItems.map((it) => {
+        const kind = vscode.CompletionItemKind[it.kind] ?? vscode.CompletionItemKind.Text;
+        const ci = new vscode.CompletionItem(it.label, kind);
+        ci.insertText = it.isSnippet ? new vscode.SnippetString(it.insertText) : it.insertText;
+        if (it.detail) {
+            ci.detail = it.detail;
+        }
+        if (it.documentation) {
+            ci.documentation = new vscode.MarkdownString(it.documentation);
+        }
+        if (it.sortText) {
+            ci.sortText = it.sortText;
+        }
+        return ci;
+    });
+}
+
+function toVsCodeSymbols(vscode, document, entries) {
+    return entries.map((e) => {
+        const kind = vscode.SymbolKind[e.kindKey] ?? vscode.SymbolKind.Class;
+        const endLine = Math.min(e.endLine, document.lineCount - 1);
+        const fullRange = new vscode.Range(e.startLine, 0, endLine, document.lineAt(endLine).text.length);
+        const selRange = new vscode.Range(e.startLine, 0, e.startLine, document.lineAt(e.startLine).text.length);
+        return new vscode.DocumentSymbol(e.name, e.detail, kind, fullRange, selRange);
+    });
+}
+
+/**
  * VS Code extension activation entrypoint.
  */
 function activate(context) {
     const vscode = require("vscode");
     const docs = loadDocs(context.extensionPath);
 
-    // 1. MDT Hover Documentation for .con / .inc
-    const hoverProvider = vscode.languages.registerHoverProvider("bf1942", {
+    // --- .con / .inc providers ---
+    const conHover = vscode.languages.registerHoverProvider("bf1942", {
         provideHover(document, position) {
-            const lineText = document.lineAt(position.line).text;
-            const hit = resolveConHover(docs, lineText, position.character);
-            if (!hit) {
-                return null;
-            }
-            const range = new vscode.Range(position.line, hit.start, position.line, hit.end);
-            return new vscode.Hover(new vscode.MarkdownString(hit.markdown), range);
+            const hit = resolveConHover(docs, document.lineAt(position.line).text, position.character);
+            if (!hit) return null;
+            return new vscode.Hover(
+                new vscode.MarkdownString(hit.markdown),
+                new vscode.Range(position.line, hit.start, position.line, hit.end)
+            );
         }
     });
 
-    // 2. Document Outline & Ctrl+Shift+O Go-to-Symbol for .con / .inc
-    const symbolProvider = vscode.languages.registerDocumentSymbolProvider("bf1942", {
+    const conCompletion = vscode.languages.registerCompletionItemProvider(
+        "bf1942",
+        {
+            provideCompletionItems(document, position) {
+                const linePrefix = document.lineAt(position.line).text.slice(0, position.character);
+                const lines = [];
+                for (let i = 0; i <= position.line; i++) {
+                    lines.push(document.lineAt(i).text);
+                }
+                const activeType = findActiveObjectTemplateType(lines, position.line);
+                const rawItems = resolveConCompletions(docs, linePrefix, activeType);
+                return toVsCodeCompletionItems(vscode, rawItems);
+            }
+        },
+        ".", " ", "/"
+    );
+
+    const conOutline = vscode.languages.registerDocumentSymbolProvider("bf1942", {
         provideDocumentSymbols(document) {
             const lines = [];
-            for (let i = 0; i < document.lineCount; i++) {
-                lines.push(document.lineAt(i).text);
-            }
-            const entries = extractConOutline(lines);
-            return entries.map((e) => {
-                const kind = vscode.SymbolKind[e.kindKey] ?? vscode.SymbolKind.Class;
-                const fullRange = new vscode.Range(
-                    e.startLine,
-                    0,
-                    e.endLine,
-                    document.lineAt(e.endLine).text.length
-                );
-                const selRange = new vscode.Range(
-                    e.startLine,
-                    0,
-                    e.startLine,
-                    document.lineAt(e.startLine).text.length
-                );
-                return new vscode.DocumentSymbol(e.name, e.detail, kind, fullRange, selRange);
-            });
+            for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+            return toVsCodeSymbols(vscode, document, extractConOutline(lines));
         }
     });
 
-    // 3. Smart .rs BF1942 Shader Auto-Detection (leaves real Rust .rs files untouched)
+    // --- .ssc providers ---
+    const sscHover = vscode.languages.registerHoverProvider("bf1942-ssc", {
+        provideHover(document, position) {
+            const hit = resolveSscHover(document.lineAt(position.line).text, position.character);
+            if (!hit) return null;
+            return new vscode.Hover(
+                new vscode.MarkdownString(hit.markdown),
+                new vscode.Range(position.line, hit.start, position.line, hit.end)
+            );
+        }
+    });
+
+    const sscCompletion = vscode.languages.registerCompletionItemProvider(
+        "bf1942-ssc",
+        {
+            provideCompletionItems(document, position) {
+                const linePrefix = document.lineAt(position.line).text.slice(0, position.character);
+                return toVsCodeCompletionItems(vscode, resolveSscCompletions(linePrefix));
+            }
+        },
+        " ", "#", "@"
+    );
+
+    const sscOutline = vscode.languages.registerDocumentSymbolProvider("bf1942-ssc", {
+        provideDocumentSymbols(document) {
+            const lines = [];
+            for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+            return toVsCodeSymbols(vscode, document, extractSscOutline(lines));
+        }
+    });
+
+    // --- .rs providers ---
+    const rsHover = vscode.languages.registerHoverProvider("bf1942-rs", {
+        provideHover(document, position) {
+            const hit = resolveRsHover(document.lineAt(position.line).text, position.character);
+            if (!hit) return null;
+            return new vscode.Hover(
+                new vscode.MarkdownString(hit.markdown),
+                new vscode.Range(position.line, hit.start, position.line, hit.end)
+            );
+        }
+    });
+
+    const rsCompletion = vscode.languages.registerCompletionItemProvider(
+        "bf1942-rs",
+        {
+            provideCompletionItems(document, position) {
+                const linePrefix = document.lineAt(position.line).text.slice(0, position.character);
+                return toVsCodeCompletionItems(vscode, resolveRsCompletions(linePrefix));
+            }
+        },
+        " "
+    );
+
+    const rsOutline = vscode.languages.registerDocumentSymbolProvider("bf1942-rs", {
+        provideDocumentSymbols(document) {
+            const lines = [];
+            for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+            return toVsCodeSymbols(vscode, document, extractRsOutline(lines));
+        }
+    });
+
+    // --- Smart .rs BF1942 Shader Auto-Detection ---
     function maybeSwitchToBf1942Shader(document) {
         if (!document || document.languageId === "bf1942-rs") {
             return;
@@ -312,7 +994,12 @@ function activate(context) {
         maybeSwitchToBf1942Shader(doc);
     }
 
-    context.subscriptions.push(hoverProvider, symbolProvider, openListener);
+    context.subscriptions.push(
+        conHover, conCompletion, conOutline,
+        sscHover, sscCompletion, sscOutline,
+        rsHover, rsCompletion, rsOutline,
+        openListener
+    );
 }
 
 function deactivate() {}
@@ -322,7 +1009,15 @@ module.exports = {
     deactivate,
     loadDocs,
     findPropertyDoc,
+    findActiveObjectTemplateType,
     resolveConHover,
+    resolveConCompletions,
+    resolveSscHover,
+    resolveSscCompletions,
+    resolveRsHover,
+    resolveRsCompletions,
     extractConOutline,
+    extractSscOutline,
+    extractRsOutline,
     isBf1942ShaderText
 };
