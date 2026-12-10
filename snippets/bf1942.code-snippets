@@ -248,5 +248,219 @@
             "ObjectTemplate.setFlapLift ${4:0}",
             "$0"
         ]
+    },
+    "[Map] Place Object Instance": {
+        "prefix": [
+            "bf-map-place",
+            "bf-place"
+        ],
+        "description": "[Map] Place a static object, spawner, or control point instance with world position (X/Y/Z) and rotation",
+        "body": [
+            "Object.create ${1:TemplateName}",
+            "Object.absolutePosition ${2:0/0/0}",
+            "Object.rotation ${3:0/0/0}",
+            "$0"
+        ]
+    },
+    "[Map] Object Spawner": {
+        "prefix": [
+            "bf-map-spawner",
+            "bf-spawner"
+        ],
+        "description": "[Map] Create an ObjectSpawner template in ObjectSpawnTemplates.con (team 1/2 vehicles, delays, TTL, distance)",
+        "body": [
+            "rem *** ${1:MyVehicleSpawner} ***",
+            "ObjectTemplate.create ObjectSpawner ${1:MyVehicleSpawner}",
+            "ObjectTemplate.setObjectTemplate 1 ${2:Team1Vehicle}",
+            "ObjectTemplate.setObjectTemplate 2 ${3:Team2Vehicle}",
+            "ObjectTemplate.MinSpawnDelay ${4:5}",
+            "ObjectTemplate.MaxSpawnDelay ${5:10}",
+            "ObjectTemplate.SpawnDelayAtStart ${6|0,1|}",
+            "ObjectTemplate.TimeToLive ${7:45}",
+            "ObjectTemplate.Distance ${8:40}",
+            "ObjectTemplate.DamageWhenLost ${9:10}",
+            "$0"
+        ]
+    },
+    "[Map] Soldier Spawn Point": {
+        "prefix": [
+            "bf-map-spawn",
+            "bf-spawn"
+        ],
+        "description": "[Map] Create a SpawnPoint template in SoldierSpawnTemplates.con linked to a ControlPoint group",
+        "body": [
+            "ObjectTemplate.create SpawnPoint ${1:BaseSpawn1}",
+            "ObjectTemplate.setSpawnId ${2:1}",
+            "ObjectTemplate.setGroup ${3:1}",
+            "ObjectTemplate.setSpawnRotation ${4:0/0/0}",
+            "ObjectTemplate.setSpawnPositionOffset ${5:0/0/0}",
+            "$0"
+        ]
+    },
+    "[Map] Control Point": {
+        "prefix": [
+            "bf-map-cp",
+            "bf-cp"
+        ],
+        "description": "[Map] Create a ControlPoint template in ControlPointTemplates.con — pair with NetworkableInfo (PMNone + c_NIGhostAlways)",
+        "body": [
+            "rem *** ${1:MyControlPoint} ***",
+            "ObjectTemplate.create ControlPoint ${1:MyControlPoint}",
+            "ObjectTemplate.networkableInfo ${2:ControlPointInfo}",
+            "ObjectTemplate.setControlPointName ${3:My_Base}",
+            "ObjectTemplate.radius ${4:10}",
+            "ObjectTemplate.team ${5|1,2,0|}",
+            "ObjectTemplate.spawnGroupId ${6:1}",
+            "ObjectTemplate.objectSpawnerId ${7:1}",
+            "ObjectTemplate.timeToGetControl ${8:10}",
+            "ObjectTemplate.timeToLoseControl ${9:10}",
+            "ObjectTemplate.geometry ${10:flagbase_m1}",
+            "ObjectTemplate.hasCollisionPhysics 1",
+            "ObjectTemplate.setTeamGeometry 1 ${11:flagge_m1}",
+            "ObjectTemplate.setTeamGeometry 2 ${12:flagus_m1}",
+            "$0"
+        ]
+    },
+    "[Map] Level Init.con Boilerplate": {
+        "prefix": [
+            "bf-map-init",
+            "bf-init"
+        ],
+        "description": "[Map] Standard level Init.con boilerplate (view distance, combat area, Sky/Terrain/Objects run includes, cameras)",
+        "body": [
+            "rem *** ${1:MyLevel} Init.con ***",
+            "Game.setViewDistance ${2:800}",
+            "renderer.fogstart ${3:100}",
+            "renderer.fogend ${4:700}",
+            "Game.spawnPlayers 1",
+            "",
+            "game.setActiveCombatArea 0 0 ${5:1024} ${5:1024}",
+            "",
+            "run Init/SkyAndSun",
+            "run Init/Terrain",
+            "run objects/run",
+            "run Sounds/Environment",
+            "",
+            "game.setBeforeSpawnCameraPosition 1 ${6:512/100/512}",
+            "game.setBeforeSpawnCameraRotation 1 0/0/0",
+            "game.setBeforeSpawnCameraPosition 2 ${6:512/100/512}",
+            "game.setBeforeSpawnCameraRotation 2 0/0/0",
+            "",
+            "if v_arg1 == host",
+            "\t$0",
+            "endif"
+        ]
+    },
+    "[Effects] EffectBundle": {
+        "prefix": [
+            "bf-fx-bundle",
+            "bf-effect"
+        ],
+        "description": "[Effects] Create an EffectBundle root template attaching one or more Emitters and an optional .ssc sound",
+        "body": [
+            "rem *** ${1:e_MyEffect} ***",
+            "ObjectTemplate.create EffectBundle ${1:e_MyEffect}",
+            "ObjectTemplate.saveInSeparateFile 1",
+            "ObjectTemplate.timeToLive CRD_NONE/${2:2}/0/0",
+            "ObjectTemplate.loadSoundScript ${3:Sounds/MyEffect.ssc}",
+            "rem -------------------------------------",
+            "ObjectTemplate.addTemplate ${4:Em_MyEffect}",
+            "ObjectTemplate.setPosition 0/0/0",
+            "rem -------------------------------------",
+            "$0"
+        ]
+    },
+    "[Effects] Particle Emitter": {
+        "prefix": [
+            "bf-fx-emitter",
+            "bf-emitter"
+        ],
+        "description": "[Effects] Create an Emitter template with CRD_* distributions pointing to a SpriteParticle or Particle blueprint",
+        "body": [
+            "rem *** ${1:Em_MyEffect} ***",
+            "ObjectTemplate.create Emitter ${1:Em_MyEffect}",
+            "ObjectTemplate.template ${2:Fx_MyParticle}",
+            "ObjectTemplate.looping ${3|0,1|}",
+            "ObjectTemplate.startAtCreation 1",
+            "ObjectTemplate.addEmitterSpeed 1",
+            "ObjectTemplate.emitterSpeedScale 1",
+            "ObjectTemplate.lodDistance ${4:400}",
+            "ObjectTemplate.timeToLive ${5|CRD_NONE,CRD_UNIFORM,CRD_EXPONENTIAL,CRD_NORMAL|}/${6:1}/0/0",
+            "ObjectTemplate.intensity ${7|CRD_NONE,CRD_UNIFORM,CRD_EXPONENTIAL,CRD_NORMAL|}/${8:15}/0/0",
+            "ObjectTemplate.positionalSpeedInUp ${9|CRD_UNIFORM,CRD_NONE,CRD_EXPONENTIAL,CRD_NORMAL|}/${10:1}/${11:0}/${12|0,1|}",
+            "ObjectTemplate.startRotation CRD_NONE/1/0/0",
+            "$0"
+        ]
+    },
+    "[Effects] SpriteParticle": {
+        "prefix": [
+            "bf-fx-particle",
+            "bf-particle"
+        ],
+        "description": "[Effects] Create a 2D SpriteParticle with CRD_* settings, | Percentage Series curves, and BM* blend modes",
+        "body": [
+            "rem *** ${1:Fx_MyParticle} ***",
+            "ObjectTemplate.create SpriteParticle ${1:Fx_MyParticle}",
+            "ObjectTemplate.timeToLive ${2|CRD_NONE,CRD_UNIFORM,CRD_EXPONENTIAL,CRD_NORMAL|}/${3:1}/0/0",
+            "ObjectTemplate.size ${4|CRD_NONE,CRD_UNIFORM,CRD_EXPONENTIAL,CRD_NORMAL|}/${5:0.5}/0/0",
+            "ObjectTemplate.gravityModifier CRD_NONE/${6:0}/0/0",
+            "ObjectTemplate.sizeOverTime 0/${7:0.2}|100/${8:1.5}",
+            "ObjectTemplate.texture ${9:e_smoke_I}",
+            "ObjectTemplate.initRotation CRD_UNIFORM/0/180/1",
+            "ObjectTemplate.srcBlendMode ${10|BMSourceAlpha,BMOne,BMDestAlpha,BMInvSourceAlpha,BMSourceColor|}",
+            "ObjectTemplate.destBlendMode ${11|BMInvSourceAlpha,BMOne,BMDestAlpha,BMSourceAlpha,BMSourceColor|}",
+            "ObjectTemplate.rotationSpeed CRD_UNIFORM/0/40/1",
+            "ObjectTemplate.colorRGBAOverTime 0/255/255/255/255|100/255/255/255/0",
+            "$0"
+        ]
+    },
+    "[Weapons] Mounted FireArms": {
+        "prefix": [
+            "bf-wpn-firearm",
+            "bf-firearm"
+        ],
+        "description": "[Weapons] Create a mounted FireArms template in Weapons.con — pair with a Projectile and NetworkableInfo",
+        "body": [
+            "rem *** ${1:MyWeapon} ***",
+            "ObjectTemplate.create FireArms ${1:MyWeapon}",
+            "ObjectTemplate.setNetworkableInfo ${2:TankFireArmInfo}",
+            "ObjectTemplate.loadSoundScript ${3:Sounds/MyWeapon.ssc}",
+            "ObjectTemplate.geometry ${4:WeaponMesh_M1}",
+            "rem -------------------------------------",
+            "ObjectTemplate.addTemplate ${5:e_MuzzPanz}",
+            "ObjectTemplate.setPosition 0/0/0.5",
+            "rem -------------------------------------",
+            "ObjectTemplate.projectileTemplate ${6:MyProjectile}",
+            "ObjectTemplate.projectilePosition 0/0/0",
+            "ObjectTemplate.magSize ${7:30}",
+            "ObjectTemplate.numOfMag ${8:4}",
+            "ObjectTemplate.velocity ${9:100}",
+            "ObjectTemplate.autoReload 1",
+            "ObjectTemplate.reloadtime ${10:2.5}",
+            "ObjectTemplate.roundOfFire ${11:1}",
+            "$0"
+        ]
+    },
+    "[Weapons] Projectile": {
+        "prefix": [
+            "bf-wpn-projectile",
+            "bf-projectile"
+        ],
+        "description": "[Weapons] Create a Projectile template in Weapons.con referenced by FireArms.projectileTemplate",
+        "body": [
+            "rem *** ${1:MyProjectile} ***",
+            "ObjectTemplate.create Projectile ${1:MyProjectile}",
+            "ObjectTemplate.createNotInGrid 1",
+            "ObjectTemplate.geometry ${2:projectile_m1}",
+            "ObjectTemplate.hasMobilePhysics 1",
+            "ObjectTemplate.hasCollisionPhysics 1",
+            "ObjectTemplate.hasResponsePhysics 1",
+            "ObjectTemplate.timeToLive CRD_NONE/${3:10}/0/0",
+            "ObjectTemplate.damageType ${4:1}",
+            "ObjectTemplate.material ${5:236}",
+            "ObjectTemplate.material2 ${6:206}",
+            "ObjectTemplate.hasCollisionEffect 1",
+            "$0"
+        ]
     }
 }

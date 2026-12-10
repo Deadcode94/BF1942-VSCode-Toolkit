@@ -1,0 +1,19 @@
+{
+    "[Shader] StandardMesh Subshader": {
+        "prefix": [
+            "rs-subshader",
+            "bf-rs-subshader"
+        ],
+        "description": "[Shader] Create a StandardMesh/Default subshader block in a .rs material file",
+        "body": [
+            "subshader \"${1:MyMesh_Material0}\" \"${2|StandardMesh/Default,PatchTerrain/Water|}\"",
+            "{",
+            "\tlighting ${3|true,false|};",
+            "\tlightingSpecular ${4|false,true|};",
+            "\tmaterialDiffuse ${5:1 1 1};",
+            "\ttexture \"${6:texture/MyTexture}\";",
+            "}",
+            "$0"
+        ]
+    }
+}

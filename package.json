@@ -84,6 +84,14 @@
             {
                 "language": "bf1942",
                 "path": "./snippets/bf1942.code-snippets"
+            },
+            {
+                "language": "bf1942-ssc",
+                "path": "./snippets/bf1942-ssc.code-snippets"
+            },
+            {
+                "language": "bf1942-rs",
+                "path": "./snippets/bf1942-rs.code-snippets"
             }
         ]
     }

@@ -1,0 +1,40 @@
+{
+    "[Sound] New Sound Patch": {
+        "prefix": [
+            "ssc-patch",
+            "bf-ssc-patch"
+        ],
+        "description": "[Sound] Create a newPatch sound block with @ROOT/@RTD .wav path, distance, and priority",
+        "body": [
+            "newPatch",
+            "",
+            "### ${1:Sound Layer} ###",
+            "load @ROOT/Sound/@RTD/${2:MySound.wav}",
+            "minDistance ${3:10}",
+            "relativePosition ${4:0/0/0}",
+            "priority ${5:5}",
+            "volume ${6:1}",
+            "$0"
+        ]
+    },
+    "[Sound] Sound Effect Envelope": {
+        "prefix": [
+            "ssc-effect",
+            "bf-ssc-effect"
+        ],
+        "description": "[Sound] Insert a beginEffect..endEffect modulation block (Volume/Pitch driven by Distance/Time/Speed/Rpm)",
+        "body": [
+            "*** ${1:Distance Volume} ***",
+            "beginEffect",
+            "\tcontrolDestination ${2|Volume,Pitch|}",
+            "\tcontrolSource ${3|Distance,Time,Default,TimeRelease,Extern,Speed,Acceleration,Rpm,Angle,DiveAngle|}",
+            "\tenvelope ${4|Ramp,Linear|}",
+            "\tparam ${5:10}",
+            "\tparam ${6:50}",
+            "\tparam ${7:1}",
+            "\tparam ${8:-1}",
+            "endEffect",
+            "$0"
+        ]
+    }
+}
