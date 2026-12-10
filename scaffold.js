@@ -112,10 +112,95 @@ function isModObjectsDir(dir) {
     return false;
 }
 
+const STANDARD_NON_OBJECT_LEVEL_DIRS = new Set([
+    "init",
+    "sounds",
+    "sound",
+    "menu",
+    "conquest",
+    "coop",
+    "ctf",
+    "tdm",
+    "objectivemode",
+    "singleplayer",
+    "ai",
+    "gametypes"
+]);
+
 /**
- * Detect how a level's Init.con and Objects/ folder wire custom objects.
- * Supports both DICE vanilla style (`run objects/objects` -> `Objects/objects.con` -> `<Name>/<Name>.con`)
- * and community mod style (`run objects/run` -> `objects/run.con` -> `<Name>/run.con`).
+ * Resolve a relative path under rootDir case-insensitively segment by segment.
+ */
+function resolvePathCI(rootDir, relPosix) {
+    const parts = relPosix.split("/").filter(Boolean);
+    let cur = rootDir;
+    for (const part of parts) {
+        const hit = findEntryCI(cur, part);
+        cur = path.join(cur, hit || part);
+    }
+    return cur;
+}
+
+/**
+ * Extract active (non-commented) `run` targets from a .con script.
+ */
+function extractInitRunTargets(text) {
+    const targets = [];
+    let inBlock = false;
+    for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (inBlock) {
+            if (/^endrem\b/i.test(line)) inBlock = false;
+            continue;
+        }
+        if (!line || /^rem\b/i.test(line)) continue;
+        if (/^beginrem\b/i.test(line)) {
+            inBlock = true;
+            continue;
+        }
+        const m = /^run\s+("[^"]+"|\S+)/i.exec(line);
+        if (m) {
+            const target = m[1].replace(/^"|"$/g, "").replace(/\\/g, "/").replace(/^\/+/, "");
+            if (target) {
+                targets.push(target);
+            }
+        }
+    }
+    return targets;
+}
+
+/**
+ * Infer whether an existing hub script uses community `<Name>/run` or DICE `<Name>/<Name>` loaders.
+ */
+function inferLoaderStyleFromHub(hubPath) {
+    const hubBase = path.basename(hubPath).toLowerCase();
+    if (fs.existsSync(hubPath)) {
+        try {
+            const runs = extractInitRunTargets(fs.readFileSync(hubPath, "utf8"));
+            let runStyleCount = 0;
+            let diceStyleCount = 0;
+            for (const r of runs) {
+                const noExt = r.replace(/\.con$/i, "");
+                const segs = noExt.split("/").filter(Boolean);
+                if (segs.length >= 2) {
+                    const last = segs[segs.length - 1].toLowerCase();
+                    const prev = segs[segs.length - 2].toLowerCase();
+                    if (last === "run") runStyleCount++;
+                    else if (last === prev) diceStyleCount++;
+                }
+            }
+            if (runStyleCount > diceStyleCount) return "run";
+            if (diceStyleCount > runStyleCount) return "dice";
+        } catch (_err) {
+            // Fall back to filename heuristic
+        }
+    }
+    return hubBase === "run.con" ? "run" : "dice";
+}
+
+/**
+ * Detect how a level's Init.con wires custom objects dynamically (instead of assuming only
+ * `objects/objects` or `objects/run`). Supports custom hub names like `run objects/my_loader`
+ * or `run custom_objects/loader`, and infers the `<Name>/<Name>.con` vs `<Name>/run.con` style.
  */
 function inspectLevelWiring(levelRoot) {
     const initFileName = findEntryCI(levelRoot, "Init.con");
@@ -129,36 +214,56 @@ function inspectLevelWiring(levelRoot) {
         }
     }
 
-    const objectsDirName = findEntryCI(levelRoot, "Objects");
-    const objectsDir = path.join(levelRoot, objectsDirName || "Objects");
+    const defaultObjectsDirName = findEntryCI(levelRoot, "Objects");
+    let objectsDir = path.join(levelRoot, defaultObjectsDirName || "Objects");
 
-    const hasInitRunRun = /^\s*run\s+objects[\\/]run(?:\.con)?\b/im.test(initText);
-    const hasInitRunObjects = /^\s*run\s+objects[\\/]objects(?:\.con)?\b/im.test(initText);
+    const runTargets = extractInitRunTargets(initText);
+    let matchedTarget = null;
 
-    const existingRunHub = findEntryCI(objectsDir, "run.con");
-    const existingObjHub = findEntryCI(objectsDir, "objects.con");
-
-    let loaderStyle = "dice";
-    let hubFileName = "objects.con";
-    let initWired = false;
-
-    if (hasInitRunRun) {
-        loaderStyle = "run";
-        hubFileName = existingRunHub || "run.con";
-        initWired = true;
-    } else if (hasInitRunObjects) {
-        loaderStyle = "dice";
-        hubFileName = existingObjHub || "objects.con";
-        initWired = true;
-    } else if (existingRunHub && !existingObjHub) {
-        loaderStyle = "run";
-        hubFileName = existingRunHub;
-    } else if (existingObjHub) {
-        loaderStyle = "dice";
-        hubFileName = existingObjHub;
+    // 1. Prefer any `run objects/<anything>` declared in Init.con
+    for (const t of runTargets) {
+        const segs = t.split("/").filter(Boolean);
+        if (segs.length >= 2 && segs[0].toLowerCase() === "objects") {
+            matchedTarget = t;
+            break;
+        }
     }
 
-    const hubPath = path.join(objectsDir, hubFileName);
+    // 2. Otherwise check any custom non-standard `run <customDir>/<hub>` pointing to an existing .con
+    if (!matchedTarget) {
+        for (const t of runTargets) {
+            const segs = t.split("/").filter(Boolean);
+            if (segs.length >= 2 && !STANDARD_NON_OBJECT_LEVEL_DIRS.has(segs[0].toLowerCase())) {
+                const withExt = /\.con$/i.test(t) ? t : `${t}.con`;
+                const candidate = resolvePathCI(levelRoot, withExt);
+                if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                    matchedTarget = t;
+                    break;
+                }
+            }
+        }
+    }
+
+    let hubPath;
+    let initWired = false;
+    let loaderStyle = "dice";
+
+    if (matchedTarget) {
+        const withExt = /\.con$/i.test(matchedTarget) ? matchedTarget : `${matchedTarget}.con`;
+        hubPath = resolvePathCI(levelRoot, withExt);
+        objectsDir = path.dirname(hubPath);
+        initWired = true;
+        loaderStyle = inferLoaderStyleFromHub(hubPath);
+    } else {
+        const existingRunHub = findEntryCI(objectsDir, "run.con");
+        const existingObjHub = findEntryCI(objectsDir, "objects.con");
+        const hubFileName = (existingRunHub && !existingObjHub)
+            ? existingRunHub
+            : (existingObjHub || "objects.con");
+        hubPath = path.join(objectsDir, hubFileName);
+        loaderStyle = inferLoaderStyleFromHub(hubPath);
+    }
+
     return {
         objectsDir,
         loaderStyle,
