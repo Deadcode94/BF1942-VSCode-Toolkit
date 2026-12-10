@@ -186,7 +186,7 @@ def parse_property_page(cls_name: str, prop_file: Path) -> Optional[Dict[str, ob
             dw_text = html_to_text(dw_desc_m.group(1))
             # Split off trailing Example: / raw script snippet dumps so tooltips stay crisp
             dw_main = re.split(
-                r"(?i)(?:\n\s*|\.\s+)(?:Example\s*:|rem\s+\*\*\*|ObjectTemplate\.create\b|GeometryTemplate\.create\b)",
+                r"(?i)(?:\n\s*|\.\s*)(?:Example\s*:|rem\s+\*\*\*|ObjectTemplate\.\s*create\b|GeometryTemplate\.\s*create\b)",
                 dw_text,
                 maxsplit=1,
             )[0].strip()
@@ -202,7 +202,9 @@ def parse_property_page(cls_name: str, prop_file: Path) -> Optional[Dict[str, ob
                         if first_clean.lower().startswith(prop_name.lower()):
                             usage = f"{cls_name}.{first_clean}"
                     dw_paras = dw_paras[1:]
-                desc = trim_description("\n\n".join(dw_paras))
+                desc_cand = trim_description("\n\n".join(dw_paras))
+                if desc_cand.strip().rstrip(".").upper() not in ("PROPDESC", "TBD", "N/A", "NONE"):
+                    desc = desc_cand
 
     if not types_str:
         dw_types_m = re.search(
@@ -210,7 +212,9 @@ def parse_property_page(cls_name: str, prop_file: Path) -> Optional[Dict[str, ob
             raw,
         )
         if dw_types_m:
-            types_str = re.sub(r"\s+", " ", html_to_text(dw_types_m.group(1))).strip()
+            t_cand = re.sub(r"\s+", " ", html_to_text(dw_types_m.group(1))).strip()
+            if t_cand.upper() not in ("VALIDTYPE", "NONE", "N/A"):
+                types_str = t_cand
 
     entry: Dict[str, object] = {
         "class": cls_name,
@@ -647,17 +651,32 @@ def main() -> None:
         cls_name = cls_dir.name
         prop_dir = cls_dir / "Properties"
         if prop_dir.is_dir():
-            for hf in sorted(prop_dir.glob("*.htm")):
+            # Process canonical (non-%20) Eric Haines pages before older %20 Dreamweaver duplicates
+            for hf in sorted(prop_dir.glob("*.htm"), key=lambda p: ("%20" in p.name, p.name.lower())):
                 stem = clean_stem(hf.stem)
                 if stem.lower() in ("index", "intro"):
                     continue
                 entry = parse_property_page(cls_name, hf)
                 if entry:
                     key = f"{cls_name.lower()}.{stem.lower()}"
+                    is_dw_dupe = "%20" in hf.name
                     existing = properties.get(key)
-                    # Keep the richer entry if duplicate files existed (e.g. intensity%20.htm vs Intensity.htm)
-                    if not existing or len(json.dumps(entry)) > len(json.dumps(existing)):
+                    if not existing:
                         properties[key] = entry
+                    elif is_dw_dupe:
+                        # Only fill missing fields from %20 Dreamweaver duplicates; never overwrite Haines prose
+                        for field in ("args", "description", "types"):
+                            if entry.get(field) and not existing.get(field):
+                                existing[field] = entry[field]
+                    else:
+                        if entry.get("args") and (not existing.get("args") or len(str(entry["args"])) > len(str(existing["args"]))):
+                            existing["args"] = entry["args"]
+                        if entry.get("description") and len(str(entry["description"])) > len(str(existing.get("description", ""))):
+                            existing["description"] = entry["description"]
+                        if entry.get("types") and len(str(entry["types"])) > len(str(existing.get("types", ""))):
+                            existing["types"] = entry["types"]
+                        if entry.get("usage") and len(str(entry["usage"])) > len(str(existing.get("usage", ""))):
+                            existing["usage"] = entry["usage"]
 
         type_dir = cls_dir / "Types"
         if type_dir.is_dir():
