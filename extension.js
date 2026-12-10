@@ -5,6 +5,7 @@ const path = require("path");
 const scaffold = require("./scaffold");
 
 let cachedDocs = null;
+let cachedConSnippets = null;
 
 // Grounded in MDT Reference/SSC Editor & scanned BF1942 .ssc files
 const SSC_DOCS = {
@@ -128,25 +129,75 @@ function findPropertyDoc(docs, className, propName) {
 }
 
 /**
+ * Load .con/.inc snippets (snippets/bf1942.code-snippets) once so they can be
+ * served dynamically only on fresh lines (never cluttering `Class.` or argument menus).
+ * @param {string} extensionPath
+ */
+function loadConSnippets(extensionPath) {
+    if (cachedConSnippets) {
+        return cachedConSnippets;
+    }
+    const snipPath = path.join(extensionPath, "snippets", "bf1942.code-snippets");
+    const parsed = [];
+    try {
+        const raw = JSON.parse(fs.readFileSync(snipPath, "utf8"));
+        for (const [title, entry] of Object.entries(raw)) {
+            const prefixes = Array.isArray(entry.prefix) ? entry.prefix : [entry.prefix];
+            const body = Array.isArray(entry.body) ? entry.body.join("\n") : String(entry.body || "");
+            const description = entry.description || title;
+            for (const pfx of prefixes) {
+                if (!pfx) continue;
+                parsed.push({
+                    prefix: pfx,
+                    title,
+                    body,
+                    description
+                });
+            }
+        }
+    } catch (_err) {
+        // Fallback to empty list if snippets file is unavailable
+    }
+    cachedConSnippets = parsed;
+    return cachedConSnippets;
+}
+
+/**
  * Find the active ObjectTemplate.create <Type> or GeometryTemplate.create <Type> above currentLine.
+ * Also resolves same-file `ObjectTemplate.active <Name>` / `GeometryTemplate.active <Name>` back to its create <Type>.
  * Returns { kind: "objectTemplate" | "geometryTemplate", type: string } or null.
  */
 function findActiveTemplateContext(lines, currentLine) {
+    const resolveSameFileActive = (kind, nameLower, upToLine) => {
+        const re = kind === "objectTemplate"
+            ? /^\s*ObjectTemplate\.create\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i
+            : /^\s*GeometryTemplate\.create\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i;
+        for (let j = upToLine; j >= 0; j--) {
+            const cm = re.exec(lines[j]);
+            if (cm && cm[2].toLowerCase() === nameLower) {
+                return { kind, type: cm[1] };
+            }
+        }
+        return null;
+    };
+
     for (let i = currentLine; i >= 0; i--) {
         const line = lines[i];
         let m = /^\s*ObjectTemplate\.create\s+([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(line);
         if (m) {
             return { kind: "objectTemplate", type: m[1] };
         }
-        if (/^\s*ObjectTemplate\.active\b/i.test(line)) {
-            return null;
+        m = /^\s*ObjectTemplate\.active\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i.exec(line);
+        if (m) {
+            return resolveSameFileActive("objectTemplate", m[1].toLowerCase(), i - 1);
         }
         m = /^\s*GeometryTemplate\.create\s+([A-Za-z_][A-Za-z0-9_]*)\b/i.exec(line);
         if (m) {
             return { kind: "geometryTemplate", type: m[1] };
         }
-        if (/^\s*GeometryTemplate\.active\b/i.test(line)) {
-            return null;
+        m = /^\s*GeometryTemplate\.active\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i.exec(line);
+        if (m) {
+            return resolveSameFileActive("geometryTemplate", m[1].toLowerCase(), i - 1);
         }
     }
     return null;
@@ -340,7 +391,7 @@ function resolveConHover(docs, lineText, charIndex, activeTemplateCtx) {
  * Resolve MDT + engine-matrix-driven completion items for a .con/.inc line prefix.
  * activeTemplateCtx can be { kind: "objectTemplate"|"geometryTemplate", type: string } or a string (legacy ObjectTemplate type).
  */
-function resolveConCompletions(docs, linePrefix, activeTemplateCtx) {
+function resolveConCompletions(docs, linePrefix, activeTemplateCtx, conSnippets) {
     if (!docs || /^\s*rem\b/i.test(linePrefix)) {
         return [];
     }
@@ -348,6 +399,29 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx) {
     const activeCtx = typeof activeTemplateCtx === "string"
         ? { kind: "objectTemplate", type: activeTemplateCtx }
         : (activeTemplateCtx || null);
+
+    // 0. Fresh line (no dot, no completed command yet) -> serve bf-* snippets cleanly
+    const freshLineMatch = /^\s*([A-Za-z0-9_-]*)$/.exec(linePrefix);
+    if (freshLineMatch && Array.isArray(conSnippets) && conSnippets.length > 0) {
+        const typedLower = freshLineMatch[1].toLowerCase();
+        const items = [];
+        for (const s of conSnippets) {
+            if (typedLower && !s.prefix.toLowerCase().includes(typedLower)) {
+                continue;
+            }
+            items.push({
+                label: s.prefix,
+                labelDescription: s.title,
+                insertText: s.body,
+                isSnippet: true,
+                kind: "Snippet",
+                detail: s.title,
+                documentation: s.description,
+                sortText: `1_snip_${s.prefix.toLowerCase()}`
+            });
+        }
+        return items;
+    }
 
     // 1. After `<Class>.` -> suggest engine-verified & MDT properties for that class
     const dotMatch = /^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]*)$/.exec(linePrefix);
@@ -359,6 +433,7 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx) {
             : (clsLower === "geometrytemplate" ? "geometryTemplate" : null);
         const useMatrix = Boolean(matrixKind && activeCtx && activeCtx.kind === matrixKind);
         const activeLower = useMatrix ? activeCtx.type.toLowerCase() : null;
+        const specificCutoff = matrixKind === "geometryTemplate" ? 3 : 12;
 
         const items = [];
         for (const key of Object.keys(docs.properties || {})) {
@@ -371,18 +446,29 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx) {
             }
 
             let rank = "2";
-            let typeTag = "";
+            let itemKind = "Method";
+            let labelDescription = "";
+
             if (useMatrix) {
                 const validOnType = isPropertyValidForType(docs, matrixKind, activeCtx.type, pdoc.name);
+                if (validOnType === false) {
+                    // Strictly hide properties not supported on this template type
+                    continue;
+                }
                 const mdtMentioned = Boolean(activeLower && pdoc.types && new RegExp(`\\b${activeLower}\\b`, "i").test(pdoc.types));
-                if (validOnType === true) {
-                    rank = mdtMentioned ? "0" : "1";
-                    typeTag = ` [${activeCtx.type}]`;
-                } else if (validOnType === false) {
-                    rank = "9";
-                    typeTag = ` (not on ${activeCtx.type})`;
+                const isSpecific = Array.isArray(pdoc.validTypes) && pdoc.validTypes.length > 0 && pdoc.validTypes.length <= specificCutoff;
+                if (isSpecific) {
+                    rank = "0";
+                    itemKind = "Property";
+                    labelDescription = activeCtx.type;
                 } else if (mdtMentioned) {
                     rank = "1";
+                    itemKind = "Property";
+                    labelDescription = activeCtx.type;
+                } else if (validOnType === true) {
+                    rank = "2";
+                    itemKind = "Method";
+                    labelDescription = "common";
                 }
             }
 
@@ -412,13 +498,14 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx) {
                 (!pdoc.reqArgs || pdoc.reqArgs.length === 0) &&
                 (!pdoc.optArgs || pdoc.optArgs.length === 0)
             );
-            const sigDetail = pdoc.sig ? `${pdoc.class}.${pdoc.name} ${pdoc.sig}${typeTag}` : `${pdoc.usage}${typeTag}`;
+            const sigDetail = pdoc.sig ? `${pdoc.class}.${pdoc.name} ${pdoc.sig}` : pdoc.usage;
 
             items.push({
                 label: pdoc.name,
+                labelDescription,
                 insertText: takesNoArgs ? pdoc.name : `${pdoc.name} `,
                 isSnippet: false,
-                kind: "Method",
+                kind: itemKind,
                 detail: sigDetail,
                 documentation: docParts.join("\n\n"),
                 sortText: `${rank}_${pdoc.name.toLowerCase()}`,
@@ -1440,8 +1527,14 @@ function isBf1942ShaderText(text) {
 function toVsCodeCompletionItems(vscode, rawItems) {
     return rawItems.map((it) => {
         const kind = vscode.CompletionItemKind[it.kind] ?? vscode.CompletionItemKind.Text;
-        const ci = new vscode.CompletionItem(it.label, kind);
+        const labelObj = it.labelDescription
+            ? { label: it.label, description: it.labelDescription }
+            : it.label;
+        const ci = new vscode.CompletionItem(labelObj, kind);
         ci.insertText = it.isSnippet ? new vscode.SnippetString(it.insertText) : it.insertText;
+        if (it.labelDescription) {
+            ci.filterText = it.label;
+        }
         if (it.detail) {
             ci.detail = it.detail;
         }
@@ -2084,6 +2177,7 @@ async function runScaffoldWizard(vscode) {
 function activate(context) {
     const vscode = require("vscode");
     const docs = loadDocs(context.extensionPath);
+    const conSnippets = loadConSnippets(context.extensionPath);
 
     // --- .con / .inc providers ---
     const conHover = vscode.languages.registerHoverProvider("bf1942", {
@@ -2113,7 +2207,7 @@ function activate(context) {
                     lines.push(document.lineAt(i).text);
                 }
                 const activeCtx = findActiveTemplateContext(lines, position.line);
-                const rawItems = resolveConCompletions(docs, linePrefix, activeCtx);
+                const rawItems = resolveConCompletions(docs, linePrefix, activeCtx, conSnippets);
                 const items = toVsCodeCompletionItems(vscode, rawItems);
 
                 // If completing a Class.property when a space already follows the word, avoid inserting a double space
@@ -2391,6 +2485,7 @@ module.exports = {
     activate,
     deactivate,
     loadDocs,
+    loadConSnippets,
     findPropertyDoc,
     findActiveObjectTemplateType,
     findActiveTemplateContext,
