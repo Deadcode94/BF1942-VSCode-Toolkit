@@ -34,10 +34,12 @@ BF1942 uses **three main textual scripting formats** (everything else — `.rfa`
 - **Units:** MKS (meters, kilograms, seconds); some engine timers use 1/30 s ticks.
 - **Method `set`-prefix equivalence:** Many commands work with or without `set` (e.g., `geometry` / `setGeometry`, `Grip` / `setGrip`).
 - **Control flow & arguments:** `run <path> [args...]` binds `v_arg1`, `v_arg2`, ... (commonly `if v_arg1 == host` for server-only setup). Commands return values with `-> v_*` (e.g., `game.gameMode -> v_mode`, `echo True -> v_is_coop`).
-- **Vectors & tuples:** 2D (`29/90`) and 3D (`-0.38/0.95/-1.25`) slash-separated floats; engine/editor exports can emit scientific notation for tiny values (e.g., `6.1e-005`, `8.96462e-006`).
+- **Vectors & tuples:** 2D (`29/90`) and 3D (`-0.38/0.95/-1.25`) slash-separated floats; leading-dot floats (`.2/.2/.2`) and scientific notation from editor exports (`6.1e-005`, `8.96462e-006`) are valid.
+- **Colors:** `0–255` integer channels for `colorRGBAOverTime`, `setCoronaColor`, `setFlareColor`, and `Terrain.shadowAmbient`; `0.0–1.0` floats for `Renderer.*Color`, `Water.*Color`, `Game.*Color`, `GeometryTemplate.lightcolor`/`shadowColor`, and `.rs` materials. Some `Init.con` lighting commands also accept a single scalar grayscale shorthand (e.g., `renderer.ambientColor 0.11`, `shadow.shadowColor 0.5`).
 - **Random distributions (`CRD_*`):** `CRD_NONE`, `CRD_UNIFORM`, `CRD_EXPONENTIAL`, `CRD_NORMAL` written as `CRD_TYPE/val1/val2/val3` (common in `Emitter` / `SpriteParticle`).
 - **Particle `*OverTime` curves (`|`):** Pipe-separated lifetime keyframes from `0%` to `100%`, either `time%/value` (`sizeOverTime 0/0.2|30/0.66|100/0`) or `time%/R/G/B/A` (`colorRGBAOverTime 0/255/255/255/255|100/128/128/0/0`).
 - **Constants:** Verified `c_*` engine enums live in `reference/constants.txt` (e.g., `c_ETCar`, `c_PGFEngineGrip`, `c_PIThrottle`, `c_PIMouseLookX`, `c_SeatShowFullBodySoldier`).
+- **Sound script quality tiers (`.ssc`):** Most vehicle/weapon sound scripts use a 4-file LOD pattern — a root `Sounds/<Name>.ssc` containing `#templateLevel HIGH` / `MEDIUM` / `LOW` blocks that `#include` `High/<Name>.ssc`, `Mid/<Name>.ssc`, and `Low/<Name>.ssc` (with `.wav` files organized under `Sound/11khz/`, `22khz/`, `44Khz/`).
 
 ---
 
@@ -113,18 +115,39 @@ ControlPoint (capture radius, team, spawnGroupId)
 
 ---
 
-## 4. Standard File Roles & Common Pitfalls
+## 4. Standard File Roles, Loading Rules & `.rfa` VFS Layering
 
-- **Per-object folder (`objects/<Category>/<Name>/`):**
+### Mod Objects (`Objects.rfa`) vs Map-Embedded Objects (`levels/<Level>/Objects/`)
+- **Per-object folder (`Objects/<Category>/<Name>/`):**
   - `Objects.con` — Root templates, PCOs, LODs, seats, cameras, entry points.
   - `Physics.con` — `Engine`, `Spring`, `RotationalBundle` (steering), `Wing`, `FloatingBundle`, `LandingGear`.
   - `Geometries.con` — `GeometryTemplate` mesh definitions.
   - `Network.con` — `NetworkableInfo.createNewInfo` entries.
   - `Weapons.con` — `FireArms` / `Projectile` definitions.
+  - `Effects.con` — `EffectBundle` / `Emitter` / particle definitions (also used for vehicle wreck debris effects).
   - `AI/Objects.con` & `AI/Weapons.con` — Bot `aiTemplate` and plugin wiring.
-- **Per-level folder (`bf1942/levels/<Level>/`):**
-  - `Init.con` (global entry point), `Terrain.con`, `SkyAndSun.con`, `StaticObjects.con`, plus per-gamemode entry scripts (`Conquest.con`, `Coop.con`, `Ctf.con`, `Tdm.con`) calling `ControlPoints*`, `ObjectSpawns*`, and `SoldierSpawns*`.
-- **Common silent pitfalls:**
-  - Referencing `setNetworkableInfo FooInfo` without defining `NetworkableInfo.createNewInfo FooInfo` in `Network.con` breaks multiplayer sync.
-  - Adding a second `Camera` to the same `PlayerControlObject` seat conflicts with the existing driver camera; move/override the existing one or remove its child slot first (`setActiveTemplate` / `removeTemplate`).
-  - Map-level overrides that reuse a base template name silently shadow the base mod's template in VFS order.
+  - `Sounds/` — `.ssc` root + `High/` / `Mid/` / `Low/` LOD scripts.
+- **Mod vs Level loading difference:**
+  - **Inside a Mod (`Objects.rfa`):** The engine automatically discovers and loads object subfolders — **no `run` loader chain is needed**.
+  - **Inside a Level (`bf1942/levels/<Level>/Objects/`):** The engine does **not** auto-scan `Objects/`. Every map-embedded object must be wired through an explicit `run` chain from `Init.con`:
+    - **Vanilla DICE convention** *(e.g. Battle of Britain)*: `Init.con` → `run objects/objects` → `Objects/objects.con` → `run <Name>/<Name>` (where `<Name>/<Name>.con` runs `objects`, `geometries`, `network`, `weapons`, `physics`, `effects`) — or `run <Name>/objects` directly for single-file objects.
+    - **Community mod convention** *(e.g. IS82)*: `Init.con` → `run objects/run` → `objects/run.con` → `run <Name>/run` (where `<Name>/run.con` runs the subfiles).
+  - **Partial level overrides:** A level can override an existing base/mod vehicle by including only the modified subfiles (e.g. `Willy.con` calling only `run objects` + `run weapons` + `Sounds/`), inheriting unchanged `Geometries.con`/`Physics.con`/`Network.con` from the base archive.
+
+### Per-Level Folder (`bf1942/levels/<Level>/`)
+- **Core entry & environment:** `Init.con` (supports multiple `textureManager.alternativePath` entries), `Init/SkyAndSun.con`, `Init/Terrain.con`, `StaticObjects.con`, `Menu/Init.con`, `Sounds/Environment.con` + `.ssc`, `cullRadius.con`, `Watershader.rs`, and optional `PreCache.con` (`Object.active __BF_NONE__` + `Object.create` / `Object.delete` to pre-load weapons and kits).
+- **Game modes:** `Conquest.con`, `Coop.con`, `Ctf.con`, `Tdm.con`, `ObjectiveMode.con` (adds `ObjectiveSpawnerTemplates.con`, `ObjectiveSpawners.con`, `ObjectiveCommon.con`), and `SinglePlayerAllied.con` / `SinglePlayerAxis.con` (`SinglePlayer/`), paired with `GameTypes/<Mode>.con` descriptors and per-mode folders (`ControlPoints*`, `ObjectSpawns*`, `SoldierSpawns*`, `spawnPointManagerSettings.con`).
+- **Bot support:** `AI.con`, `AIpathFinding.con`, `AI/` (`StrategicAreas.con`, `Strategies.con`, `conditions.con`, `prerequisites.con`), `AIMeshes/` (`.sm`/`.rs`), and `Pathfinding/` (`.raw` maps).
+
+### Refractor 1 `.rfa` Archive & Patch VFS Layering
+BF1942 merges archives into a single Virtual File System (VFS) where **later/higher layers override earlier ones** on matching paths:
+1. **Base `bf1942` archives** (`Objects.rfa`, `StandardMesh.rfa`, `bf1942/levels/<Level>.rfa`, etc.).
+2. **Numbered patch archives** stacked in ascending order (`<Archive>_001.rfa`, `<Archive>_002.rfa`, ...) — higher patch numbers override lower numbers and the base `.rfa` (used for both official game patches and level patches like `<Level>_001.rfa`).
+3. **Active Mod archives** (`Mods/<ModName>/Archives/...` + their `_00x.rfa` patches) override base `bf1942`.
+4. **Map-embedded files & unpacked dev overrides** take highest priority when active for that level.
+
+### Common Silent Pitfalls
+- **Unwired map object:** Dropping a vehicle folder into `levels/<Level>/Objects/` without chaining it from `Init.con` → `Objects/objects.con` (or `objects/run.con`) → `<Name>/<Name>.con` causes the engine to silently ignore it.
+- **Missing `NetworkableInfo`:** Referencing `setNetworkableInfo FooInfo` without defining `NetworkableInfo.createNewInfo FooInfo` in `Network.con` breaks multiplayer sync.
+- **Duplicate `Camera` on a seat:** Adding a second `Camera` to the same `PlayerControlObject` seat conflicts with the existing driver camera; move/override the existing one or remove its child slot first (`setActiveTemplate` / `removeTemplate`).
+- **Accidental VFS shadowing:** Map-level objects or overrides that reuse a base template name silently shadow the base mod's template in VFS order.
