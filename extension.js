@@ -291,14 +291,25 @@ function resolveConCompletions(docs, linePrefix, activeObjectType) {
             const matchesActiveType = Boolean(
                 activeLower && pdoc.types && new RegExp(`\\b${activeLower}\\b`, "i").test(pdoc.types)
             );
+            const docParts = [];
+            if (pdoc.description) {
+                docParts.push(pdoc.description);
+            }
+            if (Array.isArray(pdoc.args) && pdoc.args.length > 0) {
+                docParts.push("**Possible values / arguments**\n" + pdoc.args.map((a) => `- ${a}`).join("\n"));
+            }
+            if (pdoc.types) {
+                docParts.push(`**Used in:** ${pdoc.types}`);
+            }
             items.push({
                 label: pdoc.name,
-                insertText: pdoc.name,
+                insertText: `${pdoc.name} `,
                 isSnippet: false,
                 kind: "Method",
                 detail: pdoc.usage,
-                documentation: pdoc.description || (pdoc.args ? pdoc.args.join("\n") : ""),
-                sortText: `${matchesActiveType ? "0" : "1"}_${pdoc.name.toLowerCase()}`
+                documentation: docParts.join("\n\n"),
+                sortText: `${matchesActiveType ? "0" : "1"}_${pdoc.name.toLowerCase()}`,
+                retriggerSuggest: true
             });
         }
         return items;
@@ -327,10 +338,10 @@ function resolveConCompletions(docs, linePrefix, activeObjectType) {
     }
 
     // 3. After `<Class>.<property> <argPrefix>` -> suggest CRD fourplets, vectors, curves, booleans, or enums
-    const argMatch = /^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s+([^\s]*)$/.exec(linePrefix);
+    const argMatch = /^(\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s+)([^\s]*)$/.exec(linePrefix);
     if (argMatch) {
-        const clsName = argMatch[1];
-        const propName = argMatch[2];
+        const clsName = argMatch[2];
+        const propName = argMatch[3];
         const propLower = propName.toLowerCase();
         const pdoc = findPropertyDoc(docs, clsName, propName);
         if (!pdoc) {
@@ -819,6 +830,342 @@ function extractRsOutline(lines) {
 }
 
 /**
+ * Resolve floating Signature Help (Ctrl+Shift+Space or after space) for a .con/.inc command line.
+ * Shows the MDT usage signature, possible argument values/ranges, and description even after a value is typed.
+ */
+function resolveConSignatureHelp(docs, lineText, charIndex) {
+    if (!docs || /^\s*rem\b/i.test(lineText)) {
+        return null;
+    }
+    const cmdMatch = /^(\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s+)/.exec(lineText);
+    if (!cmdMatch || charIndex < cmdMatch[1].length) {
+        return null;
+    }
+    const pdoc = findPropertyDoc(docs, cmdMatch[2], cmdMatch[3]);
+    if (!pdoc) {
+        return null;
+    }
+
+    const beforeCursor = lineText.slice(cmdMatch[1].length, charIndex);
+    const tokens = beforeCursor.trim().length === 0 ? [] : beforeCursor.trim().split(/\s+/);
+    const activeParameter = /\s$/.test(beforeCursor) ? tokens.length : Math.max(0, tokens.length - 1);
+
+    const usageParts = (pdoc.usage || `${pdoc.class}.${pdoc.name}`).split(/\s+/);
+    const paramLabels = usageParts.slice(1);
+    const parameters = paramLabels.map((lbl, idx) => ({
+        label: lbl,
+        documentation: Array.isArray(pdoc.args) && pdoc.args[idx] ? pdoc.args[idx] : ""
+    }));
+
+    const docLines = [];
+    if (pdoc.description) {
+        docLines.push(pdoc.description);
+    }
+    if (Array.isArray(pdoc.args) && pdoc.args.length > 0 && parameters.length === 0) {
+        docLines.push(pdoc.args.map((a) => `- ${a}`).join("\n"));
+    }
+
+    return {
+        label: pdoc.usage || `${pdoc.class}.${pdoc.name}`,
+        documentation: docLines.join("\n\n"),
+        parameters,
+        activeParameter: parameters.length > 0 ? Math.min(activeParameter, parameters.length - 1) : 0
+    };
+}
+
+/**
+ * Extract template/control/comment folding ranges for .con/.inc files.
+ * Returns array of { start, end, kind } where kind is "Region" | "Comment".
+ */
+function extractConFoldingRanges(lines) {
+    const ranges = [];
+    const blockStarts = [];
+    const ifStack = [];
+    let remStart = -1;
+
+    const headerRe = /^\s*(?:ObjectTemplate\.(?:create|active)|GeometryTemplate\.(?:create|active)|LodSelectorTemplate\.create|NetworkableInfo\.createNewInfo|aiTemplate\.create|aiTemplatePlugIn\.create)\b/i;
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (remStart >= 0) {
+            if (/^\s*endrem\b/i.test(line)) {
+                if (i > remStart) {
+                    ranges.push({ start: remStart, end: i, kind: "Comment" });
+                }
+                remStart = -1;
+            }
+            continue;
+        }
+        if (/^\s*beginrem\b/i.test(line)) {
+            remStart = i;
+            continue;
+        }
+        if (/^\s*rem\b/i.test(line)) {
+            continue;
+        }
+        if (/^\s*if\b/i.test(line)) {
+            ifStack.push(i);
+            continue;
+        }
+        if (/^\s*endif\b/i.test(line)) {
+            if (ifStack.length > 0) {
+                const s = ifStack.pop();
+                if (i > s) {
+                    ranges.push({ start: s, end: i, kind: "Region" });
+                }
+            }
+            continue;
+        }
+        if (headerRe.test(line)) {
+            blockStarts.push(i);
+        }
+    }
+
+    for (let idx = 0; idx < blockStarts.length; idx++) {
+        const start = blockStarts[idx];
+        let end = idx + 1 < blockStarts.length ? blockStarts[idx + 1] - 1 : lines.length - 1;
+        // Trim trailing blank lines and decorative separator comments before next header
+        while (end > start && (lines[end].trim() === "" || /^\s*rem\s+\*{3}/i.test(lines[end]))) {
+            end--;
+        }
+        if (end > start) {
+            ranges.push({ start, end, kind: "Region" });
+        }
+    }
+
+    return ranges;
+}
+
+/**
+ * Extract folding ranges for .ssc sound script files (newPatch, beginEffect..endEffect, beginSkip..endSkip).
+ */
+function extractSscFoldingRanges(lines) {
+    const ranges = [];
+    const patchStarts = [];
+    let effectStart = -1;
+    let skipStart = -1;
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/^\s*newPatch\b/i.test(line)) {
+            patchStarts.push(i);
+        } else if (/^\s*beginEffect\b/i.test(line)) {
+            effectStart = i;
+        } else if (/^\s*endEffect\b/i.test(line) && effectStart >= 0) {
+            if (i > effectStart) ranges.push({ start: effectStart, end: i, kind: "Region" });
+            effectStart = -1;
+        } else if (/^\s*beginSkip\b/i.test(line)) {
+            skipStart = i;
+        } else if (/^\s*endSkip\b/i.test(line) && skipStart >= 0) {
+            if (i > skipStart) ranges.push({ start: skipStart, end: i, kind: "Region" });
+            skipStart = -1;
+        }
+    }
+
+    for (let idx = 0; idx < patchStarts.length; idx++) {
+        const start = patchStarts[idx];
+        let end = idx + 1 < patchStarts.length ? patchStarts[idx + 1] - 1 : lines.length - 1;
+        while (end > start && lines[end].trim() === "") {
+            end--;
+        }
+        if (end > start) {
+            ranges.push({ start, end, kind: "Region" });
+        }
+    }
+
+    return ranges;
+}
+
+/**
+ * Resolve a same-file Go-to-Definition jump (Ctrl+Click / F12) in a .con/.inc file.
+ * Maps references like addTemplate / template / projectileTemplate / lodSelector / geometry /
+ * setNetworkableInfo / setObjectTemplate / active to their definition line in the same file.
+ * Returns { line, start, end } or null.
+ */
+function findConSameFileDefinition(lines, lineIndex, charIndex) {
+    if (lineIndex < 0 || lineIndex >= lines.length) {
+        return null;
+    }
+    const lineText = lines[lineIndex];
+    if (/^\s*rem\b/i.test(lineText)) {
+        return null;
+    }
+
+    // Check if cursor is on the referenced template name of a known reference command
+    let targetName = null;
+    let m;
+    const singleArgRef = /^(\s*(?:ObjectTemplate\.(?:addTemplate|template|projectileTemplate|lodSelector|(?:set)?geometry|(?:set)?networkableInfo|aiTemplate|active)|Object\.create)\s+)([A-Za-z0-9_\-&]+)/i.exec(lineText);
+    const teamArgRef = /^(\s*ObjectTemplate\.setObjectTemplate\s+\d+\s+)([A-Za-z0-9_\-&]+)/i.exec(lineText);
+
+    if (singleArgRef) {
+        const s = singleArgRef[1].length;
+        const e = s + singleArgRef[2].length;
+        if (charIndex >= s && charIndex <= e) {
+            targetName = singleArgRef[2];
+        }
+    } else if (teamArgRef) {
+        const s = teamArgRef[1].length;
+        const e = s + teamArgRef[2].length;
+        if (charIndex >= s && charIndex <= e) {
+            targetName = teamArgRef[2];
+        }
+    }
+
+    if (!targetName) {
+        return null;
+    }
+
+    const want = targetName.toLowerCase();
+    let inBlock = false;
+    for (let i = 0; i < lines.length; i++) {
+        const l = lines[i];
+        if (inBlock) {
+            if (/^\s*endrem\b/i.test(l)) inBlock = false;
+            continue;
+        }
+        if (/^\s*beginrem\b/i.test(l)) {
+            inBlock = true;
+            continue;
+        }
+        if (/^\s*rem\b/i.test(l)) {
+            continue;
+        }
+        // Match ObjectTemplate/GeometryTemplate/LodSelectorTemplate/aiTemplatePlugin .create <Type> <Name>
+        if ((m = /^(\s*(?:ObjectTemplate|GeometryTemplate|LodSelectorTemplate|aiTemplatePlugin)\.create\s+\S+\s+)([A-Za-z0-9_\-&]+)/i.exec(l))) {
+            if (m[2].toLowerCase() === want) {
+                return { line: i, start: m[1].length, end: m[1].length + m[2].length };
+            }
+        }
+        // Match NetworkableInfo.createNewInfo <Name> or aiTemplate.create <Name>
+        if ((m = /^(\s*(?:NetworkableInfo\.createNewInfo|aiTemplate\.create)\s+)([A-Za-z0-9_\-&]+)/i.exec(l))) {
+            if (m[2].toLowerCase() === want) {
+                return { line: i, start: m[1].length, end: m[1].length + m[2].length };
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * Format a float channel (0..1) cleanly without ugly floating-point noise (e.g. 0.6, 1, 0.7686).
+ */
+function fmtColorFloat(n) {
+    const clamped = Math.max(0, Math.min(1, n));
+    const rounded = Math.round(clamped * 10000) / 10000;
+    return String(rounded);
+}
+
+/**
+ * Extract color swatches from .con/.inc lines:
+ *  - `colorRGBAOverTime` keyframes: `time/R/G/B/A` (0..255) -> swatch covers `R/G/B/A`
+ *  - Float RGB `r/g/b` commands (e.g. fogColorVec, ambientColor, water.color) -> swatch covers `R/G/B`
+ * Returns array of { line, start, end, r, g, b, a, format: "rgba255" | "rgbSlash" }.
+ */
+function extractConColors(docs, lines) {
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/^\s*rem\b/i.test(line)) {
+            continue;
+        }
+        // 1. ObjectTemplate.colorRGBAOverTime 0/255/194/0/25|35/255/194/0/70|...
+        if (/^\s*ObjectTemplate\.colorRGBAOverTime\s+/i.test(line)) {
+            const kfRe = /(?:^|[\s|])\d+(?:\.\d+)?\/(\d{1,3})\/(\d{1,3})\/(\d{1,3})\/(\d{1,3})(?=\s|\||$)/g;
+            let m;
+            while ((m = kfRe.exec(line)) !== null) {
+                const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]), a = Number(m[4]);
+                if (r <= 255 && g <= 255 && b <= 255 && a <= 255) {
+                    const rgbaStr = `${m[1]}/${m[2]}/${m[3]}/${m[4]}`;
+                    const end = m.index + m[0].length;
+                    const start = end - rgbaStr.length;
+                    out.push({ line: i, start, end, r: r / 255, g: g / 255, b: b / 255, a: a / 255, format: "rgba255" });
+                }
+            }
+            continue;
+        }
+        // 2. 0-255 RGBA commands: ObjectTemplate.setCoronaColor / setFlareColor
+        const rgba255Match = /^(\s*ObjectTemplate\.(?:set)?(?:CoronaColor|FlareColor)\s+)(\d{1,3}\/\d{1,3}\/\d{1,3}\/\d{1,3})(?=\s|$)/i.exec(line);
+        if (rgba255Match) {
+            const parts = rgba255Match[2].split("/").map(Number);
+            if (parts.every((v) => v >= 0 && v <= 255)) {
+                const start = rgba255Match[1].length;
+                out.push({ line: i, start, end: start + rgba255Match[2].length, r: parts[0] / 255, g: parts[1] / 255, b: parts[2] / 255, a: parts[3] / 255, format: "rgba255" });
+            }
+            continue;
+        }
+        // 3. 0-255 RGB command: Terrain.shadowAmbient (e.g. 120/120/120)
+        const rgb255Match = /^(\s*Terrain\.shadowAmbient\s+)(\d{1,3}\/\d{1,3}\/\d{1,3})(?=\s|$)/i.exec(line);
+        if (rgb255Match) {
+            const parts = rgb255Match[2].split("/").map(Number);
+            if (parts.every((v) => v >= 0 && v <= 255)) {
+                const start = rgb255Match[1].length;
+                out.push({ line: i, start, end: start + rgb255Match[2].length, r: parts[0] / 255, g: parts[1] / 255, b: parts[2] / 255, a: 1, format: "rgb255" });
+            }
+            continue;
+        }
+        // 4. Float RGB slash commands (0.0-1.0, excluding direction vectors mis-tagged r/g/b in MDT)
+        const cmdMatch = /^(\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s+)((?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)\/(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)\/(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+))(?=\s|$)/.exec(line);
+        if (cmdMatch) {
+            const cls = cmdMatch[2], prop = cmdMatch[3];
+            if (/direction/i.test(prop)) {
+                continue;
+            }
+            const pdoc = findPropertyDoc(docs, cls, prop);
+            const isRgbProp = Boolean(
+                (pdoc && pdoc.usage && /r\/g\/b/i.test(pdoc.usage)) ||
+                /color/i.test(prop)
+            );
+            if (isRgbProp) {
+                const parts = cmdMatch[4].split("/").map(Number);
+                if (parts.every((v) => !Number.isNaN(v) && v >= 0 && v <= 1)) {
+                    const start = cmdMatch[1].length;
+                    const end = start + cmdMatch[4].length;
+                    out.push({ line: i, start, end, r: parts[0], g: parts[1], b: parts[2], a: 1, format: "rgbSlash" });
+                }
+            }
+        }
+    }
+    return out;
+}
+
+/**
+ * Extract color swatches from .rs shader lines (`materialDiffuse`, `materialSpecular`, `materialAmbient`).
+ * Returns array of { line, start, end, r, g, b, a, format: "rgbSpace" }.
+ */
+function extractRsColors(lines) {
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/^\s*\/\//.test(line)) {
+            continue;
+        }
+        const m = /^(\s*(?:materialDiffuse|materialSpecular|materialAmbient)\s+)((?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)\s+(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+)\s+(?:0(?:\.\d+)?|1(?:\.0+)?|\.\d+))(?=\s*;|\s*$)/i.exec(line);
+        if (m) {
+            const parts = m[2].trim().split(/\s+/).map(Number);
+            if (parts.every((v) => !Number.isNaN(v) && v >= 0 && v <= 1)) {
+                const start = m[1].length;
+                const end = start + m[2].length;
+                out.push({ line: i, start, end, r: parts[0], g: parts[1], b: parts[2], a: 1, format: "rgbSpace" });
+            }
+        }
+    }
+    return out;
+}
+
+function formatColorValue(format, r, g, b, a) {
+    if (format === "rgba255") {
+        return `${Math.round(r * 255)}/${Math.round(g * 255)}/${Math.round(b * 255)}/${Math.round(a * 255)}`;
+    }
+    if (format === "rgb255") {
+        return `${Math.round(r * 255)}/${Math.round(g * 255)}/${Math.round(b * 255)}`;
+    }
+    if (format === "rgbSpace") {
+        return `${fmtColorFloat(r)} ${fmtColorFloat(g)} ${fmtColorFloat(b)}`;
+    }
+    return `${fmtColorFloat(r)}/${fmtColorFloat(g)}/${fmtColorFloat(b)}`;
+}
+
+/**
  * Return true if the leading non-blank lines of a .rs file match BF1942 shader syntax
  * (`subshader "..."` or `shader "..."`) rather than Rust source code.
  */
@@ -850,6 +1197,9 @@ function toVsCodeCompletionItems(vscode, rawItems) {
         }
         if (it.sortText) {
             ci.sortText = it.sortText;
+        }
+        if (it.retriggerSuggest) {
+            ci.command = { command: "editor.action.triggerSuggest", title: "Trigger Value Suggestions" };
         }
         return ci;
     });
@@ -888,24 +1238,124 @@ function activate(context) {
         "bf1942",
         {
             provideCompletionItems(document, position) {
-                const linePrefix = document.lineAt(position.line).text.slice(0, position.character);
+                const fullLine = document.lineAt(position.line).text;
+                const linePrefix = fullLine.slice(0, position.character);
                 const lines = [];
                 for (let i = 0; i <= position.line; i++) {
                     lines.push(document.lineAt(i).text);
                 }
                 const activeType = findActiveObjectTemplateType(lines, position.line);
                 const rawItems = resolveConCompletions(docs, linePrefix, activeType);
-                return toVsCodeCompletionItems(vscode, rawItems);
+                const items = toVsCodeCompletionItems(vscode, rawItems);
+
+                // If completing a Class.property when a space already follows the word, avoid inserting a double space
+                const dotPrefix = /^\s*[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_]*$/.exec(linePrefix);
+                if (dotPrefix) {
+                    let wordEnd = position.character;
+                    while (wordEnd < fullLine.length && /[A-Za-z0-9_]/.test(fullLine[wordEnd])) {
+                        wordEnd++;
+                    }
+                    if (fullLine[wordEnd] === " ") {
+                        for (const ci of items) {
+                            if (typeof ci.insertText === "string" && ci.insertText.endsWith(" ")) {
+                                ci.insertText = ci.insertText.slice(0, -1);
+                            }
+                        }
+                    }
+                }
+
+                // If completing an argument value in place (e.g. cursor inside BMInvSourceAlpha),
+                // replace the full existing token cleanly on selection.
+                const argPrefix = /^(\s*[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*\s+)([^\s]*)$/.exec(linePrefix);
+                if (argPrefix) {
+                    const tokStart = argPrefix[1].length;
+                    let tokEnd = position.character;
+                    while (tokEnd < fullLine.length && !/\s/.test(fullLine[tokEnd])) {
+                        tokEnd++;
+                    }
+                    const replaceRange = new vscode.Range(position.line, tokStart, position.line, tokEnd);
+                    for (const ci of items) {
+                        ci.range = replaceRange;
+                    }
+                }
+                return items;
             }
         },
         ".", " ", "/"
     );
+
+    const conSignatureHelp = vscode.languages.registerSignatureHelpProvider(
+        "bf1942",
+        {
+            provideSignatureHelp(document, position) {
+                const res = resolveConSignatureHelp(docs, document.lineAt(position.line).text, position.character);
+                if (!res) return null;
+                const sig = new vscode.SignatureInformation(res.label, new vscode.MarkdownString(res.documentation));
+                sig.parameters = res.parameters.map(
+                    (p) => new vscode.ParameterInformation(p.label, new vscode.MarkdownString(p.documentation))
+                );
+                const help = new vscode.SignatureHelp();
+                help.signatures = [sig];
+                help.activeSignature = 0;
+                help.activeParameter = res.activeParameter;
+                return help;
+            }
+        },
+        " "
+    );
+
+    const conFolding = vscode.languages.registerFoldingRangeProvider("bf1942", {
+        provideFoldingRanges(document) {
+            const lines = [];
+            for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+            return extractConFoldingRanges(lines).map((r) => new vscode.FoldingRange(
+                r.start,
+                r.end,
+                r.kind === "Comment" ? vscode.FoldingRangeKind.Comment : vscode.FoldingRangeKind.Region
+            ));
+        }
+    });
+
+    const conDefinition = vscode.languages.registerDefinitionProvider("bf1942", {
+        provideDefinition(document, position) {
+            const lines = [];
+            for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+            const hit = findConSameFileDefinition(lines, position.line, position.character);
+            if (!hit) return null;
+            return new vscode.Location(
+                document.uri,
+                new vscode.Range(hit.line, hit.start, hit.line, hit.end)
+            );
+        }
+    });
 
     const conOutline = vscode.languages.registerDocumentSymbolProvider("bf1942", {
         provideDocumentSymbols(document) {
             const lines = [];
             for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
             return toVsCodeSymbols(vscode, document, extractConOutline(lines));
+        }
+    });
+
+    const conColors = vscode.languages.registerColorProvider("bf1942", {
+        provideDocumentColors(document) {
+            const lines = [];
+            for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+            return extractConColors(docs, lines).map((c) => new vscode.ColorInformation(
+                new vscode.Range(c.line, c.start, c.line, c.end),
+                new vscode.Color(c.r, c.g, c.b, c.a)
+            ));
+        },
+        provideColorPresentations(color, context) {
+            const lineText = context.document.lineAt(context.range.start.line).text;
+            let format = "rgbSlash";
+            if (/^\s*ObjectTemplate\.(?:colorRGBAOverTime|(?:set)?(?:CoronaColor|FlareColor))\b/i.test(lineText)) {
+                format = "rgba255";
+            } else if (/^\s*Terrain\.shadowAmbient\b/i.test(lineText)) {
+                format = "rgb255";
+            }
+            const label = formatColorValue(format, color.red, color.green, color.blue, color.alpha);
+            return [new vscode.ColorPresentation(label)];
         }
     });
 
@@ -940,6 +1390,18 @@ function activate(context) {
         }
     });
 
+    const sscFolding = vscode.languages.registerFoldingRangeProvider("bf1942-ssc", {
+        provideFoldingRanges(document) {
+            const lines = [];
+            for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+            return extractSscFoldingRanges(lines).map((r) => new vscode.FoldingRange(
+                r.start,
+                r.end,
+                vscode.FoldingRangeKind.Region
+            ));
+        }
+    });
+
     // --- .rs providers ---
     const rsHover = vscode.languages.registerHoverProvider("bf1942-rs", {
         provideHover(document, position) {
@@ -971,6 +1433,21 @@ function activate(context) {
         }
     });
 
+    const rsColors = vscode.languages.registerColorProvider("bf1942-rs", {
+        provideDocumentColors(document) {
+            const lines = [];
+            for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+            return extractRsColors(lines).map((c) => new vscode.ColorInformation(
+                new vscode.Range(c.line, c.start, c.line, c.end),
+                new vscode.Color(c.r, c.g, c.b, c.a)
+            ));
+        },
+        provideColorPresentations(color) {
+            const label = formatColorValue("rgbSpace", color.red, color.green, color.blue, color.alpha);
+            return [new vscode.ColorPresentation(label)];
+        }
+    });
+
     // --- Smart .rs BF1942 Shader Auto-Detection ---
     function maybeSwitchToBf1942Shader(document) {
         if (!document || document.languageId === "bf1942-rs") {
@@ -995,9 +1472,9 @@ function activate(context) {
     }
 
     context.subscriptions.push(
-        conHover, conCompletion, conOutline,
-        sscHover, sscCompletion, sscOutline,
-        rsHover, rsCompletion, rsOutline,
+        conHover, conCompletion, conSignatureHelp, conFolding, conDefinition, conOutline, conColors,
+        sscHover, sscCompletion, sscFolding, sscOutline,
+        rsHover, rsCompletion, rsOutline, rsColors,
         openListener
     );
 }
@@ -1012,12 +1489,19 @@ module.exports = {
     findActiveObjectTemplateType,
     resolveConHover,
     resolveConCompletions,
+    resolveConSignatureHelp,
     resolveSscHover,
     resolveSscCompletions,
     resolveRsHover,
     resolveRsCompletions,
     extractConOutline,
+    extractConFoldingRanges,
     extractSscOutline,
+    extractSscFoldingRanges,
     extractRsOutline,
+    extractConColors,
+    extractRsColors,
+    formatColorValue,
+    findConSameFileDefinition,
     isBf1942ShaderText
 };

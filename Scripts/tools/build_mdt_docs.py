@@ -15,6 +15,7 @@ import json
 import re
 from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import unquote
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -97,9 +98,16 @@ def extract_section(raw_html: str, label_pattern: str, stop_labels: List[str]) -
     return m.group(1) if m else ""
 
 
+def clean_stem(stem: str) -> str:
+    """Decode URL-encoded filename artifacts (e.g. 'intensity%20') and strip whitespace."""
+    return unquote(stem).strip()
+
+
 def parse_property_page(cls_name: str, prop_file: Path) -> Optional[Dict[str, object]]:
     raw = prop_file.read_text(encoding="latin-1", errors="replace")
-    prop_name = prop_file.stem
+    prop_name = clean_stem(prop_file.stem)
+    if not prop_name or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", prop_name):
+        return None
 
     stop_labels = [
         "Usage",
@@ -169,8 +177,8 @@ def parse_property_page(cls_name: str, prop_file: Path) -> Optional[Dict[str, ob
 
 def parse_type_page(cls_name: str, type_file: Path) -> Optional[Dict[str, object]]:
     raw = type_file.read_text(encoding="latin-1", errors="replace")
-    type_name = type_file.stem
-    if type_name.lower() in ("index", "intro"):
+    type_name = clean_stem(type_file.stem)
+    if type_name.lower() in ("index", "intro") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", type_name):
         return None
 
     # Cut before property lists or page navigation footer
@@ -373,19 +381,24 @@ def main() -> None:
         prop_dir = cls_dir / "Properties"
         if prop_dir.is_dir():
             for hf in sorted(prop_dir.glob("*.htm")):
-                if hf.stem.lower() in ("index", "intro"):
+                stem = clean_stem(hf.stem)
+                if stem.lower() in ("index", "intro"):
                     continue
                 entry = parse_property_page(cls_name, hf)
                 if entry:
-                    key = f"{cls_name.lower()}.{hf.stem.lower()}"
-                    properties[key] = entry
+                    key = f"{cls_name.lower()}.{stem.lower()}"
+                    existing = properties.get(key)
+                    # Keep the richer entry if duplicate files existed (e.g. intensity%20.htm vs Intensity.htm)
+                    if not existing or len(json.dumps(entry)) > len(json.dumps(existing)):
+                        properties[key] = entry
 
         type_dir = cls_dir / "Types"
         if type_dir.is_dir():
             for hf in sorted(type_dir.glob("*.htm")):
+                stem = clean_stem(hf.stem)
                 entry = parse_type_page(cls_name, hf)
                 if entry:
-                    types[hf.stem.lower()] = entry
+                    types[stem.lower()] = entry
 
     constants = load_constants(DEFAULT_CONSTANTS)
     enums = build_enums(mdt_dir, properties, constants)
