@@ -1166,6 +1166,121 @@ function formatColorValue(format, r, g, b, a) {
 }
 
 /**
+ * Resolve a relative BF1942 script/sound path on disk (checking current dir, up to 2 ancestor dirs
+ * for level-root-relative `run` calls, and optional workspace root). Returns absolute path or null.
+ */
+function resolveLocalBfPath(rawTarget, currentFilePath, workspaceRoot, allowConSuffix) {
+    if (!rawTarget || !currentFilePath) {
+        return null;
+    }
+    const cleaned = rawTarget.trim().replace(/^"|"$/g, "").replace(/\\/g, "/");
+    if (!cleaned) {
+        return null;
+    }
+    const relNoLeadingSlash = cleaned.replace(/^\/+/, "");
+    const candidates = [relNoLeadingSlash];
+    if (allowConSuffix && !/\.[A-Za-z0-9]+$/.test(relNoLeadingSlash)) {
+        candidates.push(`${relNoLeadingSlash}.con`);
+    }
+
+    const searchDirs = [];
+    let dir = path.dirname(currentFilePath);
+    for (let up = 0; up < 3 && dir; up++) {
+        if (!searchDirs.includes(dir)) {
+            searchDirs.push(dir);
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+    }
+    if (workspaceRoot && !searchDirs.includes(workspaceRoot)) {
+        searchDirs.push(workspaceRoot);
+    }
+
+    for (const baseDir of searchDirs) {
+        for (const cand of candidates) {
+            const full = path.resolve(baseDir, cand);
+            try {
+                if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+                    return full;
+                }
+            } catch (_err) {
+                // Ignore invalid path characters
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * Extract clickable local file links from .con/.inc lines (`run`, `include`, `loadSoundScript`).
+ * Only emits a link when the target file actually exists locally on disk (zero dead links).
+ */
+function extractConFileLinks(lines, currentFilePath, workspaceRoot) {
+    const links = [];
+    let inBlock = false;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (inBlock) {
+            if (/^\s*endrem\b/i.test(line)) inBlock = false;
+            continue;
+        }
+        if (/^\s*beginrem\b/i.test(line)) {
+            inBlock = true;
+            continue;
+        }
+        if (/^\s*rem\b/i.test(line)) {
+            continue;
+        }
+
+        let m;
+        let allowCon = false;
+        if ((m = /^(\s*(?:run|include)\s+)("[^"]+"|\S+)/i.exec(line))) {
+            allowCon = true;
+        } else if ((m = /^(\s*ObjectTemplate\.loadSoundScript\s+)("[^"]+"|\S+)/i.exec(line))) {
+            allowCon = false;
+        } else {
+            continue;
+        }
+
+        const rawTok = m[2];
+        const targetPath = resolveLocalBfPath(rawTok, currentFilePath, workspaceRoot, allowCon);
+        if (targetPath) {
+            const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
+            const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
+            if (end > start) {
+                links.push({ line: i, start, end, targetPath, tooltip: `Open ${path.basename(targetPath)}` });
+            }
+        }
+    }
+    return links;
+}
+
+/**
+ * Extract clickable local file links from .ssc sound scripts (`#include`).
+ */
+function extractSscFileLinks(lines, currentFilePath, workspaceRoot) {
+    const links = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const m = /^(\s*#include\s+)("[^"]+"|\S+)/i.exec(line);
+        if (!m) {
+            continue;
+        }
+        const rawTok = m[2];
+        const targetPath = resolveLocalBfPath(rawTok, currentFilePath, workspaceRoot, false);
+        if (targetPath) {
+            const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
+            const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
+            if (end > start) {
+                links.push({ line: i, start, end, targetPath, tooltip: `Open ${path.basename(targetPath)}` });
+            }
+        }
+    }
+    return links;
+}
+
+/**
  * Return true if the leading non-blank lines of a .rs file match BF1942 shader syntax
  * (`subshader "..."` or `shader "..."`) rather than Rust source code.
  */
@@ -1359,6 +1474,24 @@ function activate(context) {
         }
     });
 
+    const conLinks = vscode.languages.registerDocumentLinkProvider("bf1942", {
+        provideDocumentLinks(document) {
+            if (document.uri.scheme !== "file") return [];
+            const wsFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+            const wsRoot = wsFolder ? wsFolder.uri.fsPath : null;
+            const lines = [];
+            for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+            return extractConFileLinks(lines, document.uri.fsPath, wsRoot).map((lk) => {
+                const link = new vscode.DocumentLink(
+                    new vscode.Range(lk.line, lk.start, lk.line, lk.end),
+                    vscode.Uri.file(lk.targetPath)
+                );
+                link.tooltip = lk.tooltip;
+                return link;
+            });
+        }
+    });
+
     // --- .ssc providers ---
     const sscHover = vscode.languages.registerHoverProvider("bf1942-ssc", {
         provideHover(document, position) {
@@ -1399,6 +1532,24 @@ function activate(context) {
                 r.end,
                 vscode.FoldingRangeKind.Region
             ));
+        }
+    });
+
+    const sscLinks = vscode.languages.registerDocumentLinkProvider("bf1942-ssc", {
+        provideDocumentLinks(document) {
+            if (document.uri.scheme !== "file") return [];
+            const wsFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+            const wsRoot = wsFolder ? wsFolder.uri.fsPath : null;
+            const lines = [];
+            for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
+            return extractSscFileLinks(lines, document.uri.fsPath, wsRoot).map((lk) => {
+                const link = new vscode.DocumentLink(
+                    new vscode.Range(lk.line, lk.start, lk.line, lk.end),
+                    vscode.Uri.file(lk.targetPath)
+                );
+                link.tooltip = lk.tooltip;
+                return link;
+            });
         }
     });
 
@@ -1472,8 +1623,8 @@ function activate(context) {
     }
 
     context.subscriptions.push(
-        conHover, conCompletion, conSignatureHelp, conFolding, conDefinition, conOutline, conColors,
-        sscHover, sscCompletion, sscFolding, sscOutline,
+        conHover, conCompletion, conSignatureHelp, conFolding, conDefinition, conOutline, conColors, conLinks,
+        sscHover, sscCompletion, sscFolding, sscOutline, sscLinks,
         rsHover, rsCompletion, rsOutline, rsColors,
         openListener
     );
@@ -1502,6 +1653,9 @@ module.exports = {
     extractConColors,
     extractRsColors,
     formatColorValue,
+    resolveLocalBfPath,
+    extractConFileLinks,
+    extractSscFileLinks,
     findConSameFileDefinition,
     isBf1942ShaderText
 };

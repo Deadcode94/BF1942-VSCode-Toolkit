@@ -7,13 +7,15 @@ For full architectural context, phased roadmap, and community repository analysi
 For verified BF1942 scripting fundamentals (file formats, `.con` cursor/tree model, blueprint hierarchies, and common pitfalls), read `docs/knowledge/bf1942-basics.md`.
 
 ## Current Active Scope
-- **Focus strictly on Phase 2 (Modding Workflow Aids)**: Keep changes small, clean, and incremental — MDT-verified workflow snippets (`snippets/`), lightweight editor navigation / MDT hover docs (`extension.js`), and practical modding helpers testable via `F5` or `Ctrl+Shift+B` (`.vsix`).
-- Do **NOT** jump ahead into Phase 3–4 features (full Python LSP, active BF2-poisoning linter machinery, or LLM context pipelines) unless explicitly requested.
+- **Focus strictly on Phase 3 (Deterministic Tooling & Anti-Poisoning)** on branch `dev/phase3` (`main` holds the stable `v0.3.0` Phase 1+2 extension):
+  - Upgrade and harden the deterministic CLI validator, tracer, bundler, and schema engine (`Scripts/tools/bf42_tool.py`) with Refractor 1 completeness, `reference/constants.txt` + `data/mdt-docs.json` grounding, BF2 contamination diagnostics, and unpacked-map + `.rfa` VFS support.
+  - Keep the core VS Code extension (`extension.js`) **zero-dependency** (Tier 1 works for everyone without Python), while layering optional `.rfa` support and an optional Python LSP (`pygls`) cleanly on top.
+- Do **NOT** jump ahead into Phase 4 LLM context pipelines unless explicitly requested.
 
 ## Engine Reference & Guardrails (Refractor 1 vs Battlefield 2)
 When authoring or editing BF1942 files yourself, never introduce **Battlefield 2 (Refractor 2)** syntax or assumptions:
 - **Do not write BF2 constructs**: `.tweak` files, `ObjectTemplate.activeSafe`, `ETNewCar2` / `newCar2.*`, `GenericFireArm`, native Python scripting (`import bf2`, `host.registerHandler`).
-- **Defer active BF2-poisoning detection**: Do not add BF2-contamination linting or error-highlighting machinery in Phase 1; limiting BF2 syntax poisoning is planned for Phase 3 via deterministic tooling.
+- **Active BF2-poisoning detection (Phase 3):** Deterministic BF2 contamination checks (`ObjectTemplate.activeSafe`, `ETNewCar2`, `newCar2.*`, `GenericFireArm`, `.tweak`, `import bf2`, `host.registerHandler`) belong in `Scripts/tools/bf42_tool.py` and the Phase 3 LSP diagnostics (not brittle TextMate grammar hacks).
 - **BF1942 `.con` language invariants**:
   - Stateful global cursor via `ObjectTemplate.create <Type> <Name>` and `ObjectTemplate.active <Name>`.
   - Comments: `rem` (line) and `beginrem` ... `endrem` (block).
