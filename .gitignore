@@ -2,3 +2,6 @@ local-paths.json
 *.vsix
 docs/doc-urls.txt
 reference/bf_cmd_list/*
+.cache/
+__pycache__/
+*.pyc

@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""
+Clean-room MIT subprocess bridge to an external user-installed copy of
+BF1942-Extraction-Readout-Scripts (refractor_flat_archive.py).
+
+Keeps this MIT toolkit strictly decoupled from GPL python-lzo while supporting
+fast batched .rfa header listing, single-file extraction, and numeric _00x.rfa
+patch layer discovery.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+RE_RFA_PATCH_STEM = re.compile(r"^(.*?)(?:_(\d{1,4}))?$")
+
+# Inline runner executed ONLY inside the external subprocess using the user's
+# configured Python interpreter + external BF1942-Extraction-Readout-Scripts dir.
+_SUBPROCESS_WORKER = r"""
+import json, sys
+req = json.loads(sys.stdin.read())
+sys.path.insert(0, req["readout_dir"])
+try:
+    from refractor_flat_archive import RefractorFlatArchive
+except ModuleNotFoundError as exc:
+    print(json.dumps({"ok": False, "code": "RFA_BACKEND_UNAVAILABLE", "error": str(exc)}))
+    sys.exit(0)
+except Exception as exc:
+    print(json.dumps({"ok": False, "code": "RFA_IMPORT_ERROR", "error": str(exc)}))
+    sys.exit(0)
+
+op = req["op"]
+try:
+    if op == "list_multi":
+        out = {}
+        for p in req["rfa_paths"]:
+            rfa = RefractorFlatArchive(p, read=True)
+            entries = []
+            for fe in rfa.file_list:
+                norm = fe.path.replace("\\", "/").lstrip("/").lower()
+                size = fe.file_info.uncompressed_size if fe.file_info else 0
+                entries.append({"path": fe.path, "norm": norm, "size": size})
+            out[p] = entries
+        print(json.dumps({"ok": True, "data": out}))
+    elif op == "read_one":
+        rfa = RefractorFlatArchive(req["rfa_path"], read=True)
+        target = rfa.get_correct_file_path(req["internal_path"])
+        if target is None:
+            print(json.dumps({"ok": False, "code": "RFA_ENTRY_NOT_FOUND", "error": f"Entry not found: {req['internal_path']}"}))
+        else:
+            txt = rfa.extract_file(target, as_string=True)
+            if txt is False:
+                print(json.dumps({"ok": False, "code": "RFA_READ_ERROR", "error": f"Failed to extract: {target}"}))
+            else:
+                print(json.dumps({"ok": True, "data": txt}))
+    elif op == "read_batch":
+        rfa = RefractorFlatArchive(req["rfa_path"], read=True)
+        by_norm = {}
+        for fe in rfa.file_list:
+            by_norm[fe.path.replace("\\", "/").lstrip("/").lower()] = fe
+        out = {}
+        for wanted in req["internal_paths"]:
+            norm = wanted.replace("\\", "/").lstrip("/").lower()
+            fe = by_norm.get(norm)
+            if fe is None:
+                continue
+            txt = rfa.extract_block(fe.file_info, destination_path=None, as_bytes=False)
+            if txt is not False:
+                out[norm] = txt
+        print(json.dumps({"ok": True, "data": out}))
+    else:
+        print(json.dumps({"ok": False, "code": "UNKNOWN_OP", "error": f"Unknown op: {op}"}))
+except Exception as exc:
+    print(json.dumps({"ok": False, "code": "RFA_RUNTIME_ERROR", "error": str(exc)}))
+"""
+
+
+class RfaBridgeError(RuntimeError):
+    """Raised when the external .rfa reader is unavailable or fails cleanly."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def parse_rfa_patch_key(rfa_path: Path) -> Tuple[str, int, str]:
+    """
+    Returns sort key (base_stem_lower, patch_order, full_name_lower) so base archives
+    sort before numeric patches: Objects.rfa (-1) < Objects_000.rfa (0) < Objects_001.rfa (1) < Objects_010.rfa (10).
+    """
+    stem = rfa_path.stem
+    m = RE_RFA_PATCH_STEM.match(stem)
+    if m and m.group(2) is not None and m.group(1):
+        return (m.group(1).lower(), int(m.group(2)), rfa_path.name.lower())
+    return (stem.lower(), -1, rfa_path.name.lower())
+
+
+def sort_rfa_paths(paths: List[Path]) -> List[Path]:
+    """Sort .rfa paths in Refractor 1 VFS load order (base archive first, then ascending _NNN patches)."""
+    return sorted(paths, key=parse_rfa_patch_key)
+
+
+def _find_subdir_ci(parent: Path, name: str) -> Optional[Path]:
+    if not parent.is_dir():
+        return None
+    wanted = name.lower()
+    try:
+        for entry in parent.iterdir():
+            if entry.is_dir() and entry.name.lower() == wanted:
+                return entry
+    except OSError:
+        return None
+    return None
+
+
+def _find_file_ci(parent: Path, name: str) -> Optional[Path]:
+    if not parent.is_dir():
+        return None
+    wanted = name.lower()
+    try:
+        for entry in parent.iterdir():
+            if entry.is_file() and entry.name.lower() == wanted:
+                return entry
+    except OSError:
+        return None
+    return None
+
+
+RE_MOD_PROP = re.compile(
+    r"^game\.(?:set)?(customgamename|customgameversion|customgameinfo|addmodpath)\s+(.+)$",
+    re.IGNORECASE,
+)
+
+
+def parse_mod_init(mod_dir: Path) -> Dict[str, Any]:
+    """Parse Mods/<ModName>/Init.con metadata and game.addModPath cascade."""
+    name = mod_dir.name
+    version = ""
+    info = ""
+    raw_mod_paths: List[str] = []
+
+    init_file = _find_file_ci(mod_dir, "Init.con")
+    if init_file is not None:
+        try:
+            for raw_line in init_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw_line.strip()
+                if not line or line.lower().startswith("rem"):
+                    continue
+                m = RE_MOD_PROP.match(line)
+                if not m:
+                    continue
+                prop = m.group(1).lower()
+                val = m.group(2).strip().strip('"').strip()
+                if prop == "customgamename" and val:
+                    name = val
+                elif prop == "customgameversion":
+                    version = val
+                elif prop == "customgameinfo":
+                    info = val
+                elif prop == "addmodpath" and val:
+                    norm = val.replace("\\", "/").strip("/")
+                    parts = [p for p in norm.split("/") if p]
+                    if len(parts) >= 2 and parts[0].lower() == "mods":
+                        raw_mod_paths.append(parts[1])
+                    elif parts:
+                        raw_mod_paths.append(parts[-1])
+        except OSError:
+            pass
+
+    arch = _find_subdir_ci(mod_dir, "Archives")
+    archive_count = 0
+    level_rfa_count = 0
+    if arch is not None:
+        try:
+            archive_count = sum(1 for p in arch.iterdir() if p.is_file() and p.suffix.lower() == ".rfa")
+        except OSError:
+            pass
+        bf_sub = _find_subdir_ci(arch, "bf1942")
+        lvl_dir = _find_subdir_ci(bf_sub, "levels") if bf_sub else None
+        if lvl_dir is not None:
+            try:
+                level_rfa_count = sum(1 for p in lvl_dir.iterdir() if p.is_file() and p.suffix.lower() == ".rfa")
+            except OSError:
+                pass
+
+    return {
+        "folder": mod_dir.name,
+        "name": name,
+        "version": version,
+        "info": info,
+        "mod_paths": raw_mod_paths,
+        "archive_count": archive_count,
+        "level_rfa_count": level_rfa_count,
+    }
+
+
+def resolve_mod_cascade(game_dir: Path, mod_name: Optional[str] = None) -> List[str]:
+    """
+    Resolve bottom-to-top Refractor 1 mod load order using Mods/<Mod>/Init.con game.addModPath.
+    Lowest priority first (usually 'bf1942'), highest priority last (the active mod).
+    """
+    if not mod_name or mod_name.lower() == "bf1942":
+        return ["bf1942"]
+
+    mods_dir = _find_subdir_ci(game_dir, "Mods")
+    mdir = _find_subdir_ci(mods_dir, mod_name) if mods_dir else None
+    if mdir is None:
+        return ["bf1942", mod_name]
+
+    meta = parse_mod_init(mdir)
+    raw_paths = meta.get("mod_paths") or []
+    if not raw_paths:
+        return ["bf1942", mdir.name]
+
+    # Init.con lists highest-priority mod first (e.g. Mods/SubMod/, Mods/ParentMod/, Mods/bf1942/).
+    # Reverse to get bottom-to-top VFS load order while deduplicating case-insensitively.
+    ordered: List[str] = []
+    seen: set[str] = set()
+    for mp in reversed(raw_paths):
+        key = mp.lower()
+        if key not in seen:
+            seen.add(key)
+            actual = _find_subdir_ci(mods_dir, mp) if mods_dir else None
+            ordered.append(actual.name if actual else mp)
+
+    if mdir.name.lower() not in seen:
+        ordered.append(mdir.name)
+    return ordered
+
+
+def list_installed_mods(game_dir: Path) -> List[Dict[str, Any]]:
+    """List all installed BF1942 mods under <game_dir>/Mods with Init.con metadata and cascade order."""
+    mods_dir = _find_subdir_ci(game_dir, "Mods")
+    if mods_dir is None:
+        return []
+
+    mods: List[Dict[str, Any]] = []
+    try:
+        entries = list(mods_dir.iterdir())
+    except OSError:
+        return []
+
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        if _find_subdir_ci(entry, "Archives") is None and _find_file_ci(entry, "Init.con") is None:
+            continue
+        meta = parse_mod_init(entry)
+        meta["cascade"] = resolve_mod_cascade(game_dir, entry.name)
+        mods.append(meta)
+
+    mods.sort(key=lambda m: (0 if m["folder"].lower() == "bf1942" else 1, m["folder"].lower()))
+    return mods
+
+
+def discover_game_archive_layers(
+    game_dir: Path,
+    mod_name: Optional[str] = None,
+) -> List[Tuple[str, List[Path]]]:
+    """
+    Discover ordered Refractor 1 base/mod .rfa archive layers from a BF1942 install directory,
+    following Mods/<ModName>/Init.con game.addModPath cascades (e.g. bf1942 -> ParentMod -> SubMod).
+    Returns list of (layer_label, sorted_rfa_paths).
+    """
+    mods_dir = _find_subdir_ci(game_dir, "Mods")
+    if mods_dir is None:
+        return []
+
+    layers: List[Tuple[str, List[Path]]] = []
+    for mname in resolve_mod_cascade(game_dir, mod_name):
+        mdir = _find_subdir_ci(mods_dir, mname)
+        if mdir is None:
+            continue
+        archives_dir = _find_subdir_ci(mdir, "Archives")
+        if archives_dir is None:
+            continue
+        rfas = [
+            p.resolve()
+            for p in archives_dir.iterdir()
+            if p.is_file() and p.suffix.lower() == ".rfa"
+        ]
+        if rfas:
+            label = "BF1942" if mdir.name.lower() == "bf1942" else f"MOD:{mdir.name}"
+            layers.append((label, sort_rfa_paths(rfas)))
+
+    return layers
+
+
+def discover_level_rfas(
+    game_dir: Path,
+    level_name: str,
+    mod_name: Optional[str] = None,
+) -> List[Path]:
+    """
+    Discover base + numbered patch .rfa files for a level (e.g. aberdeen.rfa, aberdeen_003.rfa)
+    across the active mod cascade (e.g. bf1942 -> mod), sorted in VFS override order.
+    """
+    mods_dir = _find_subdir_ci(game_dir, "Mods")
+    if mods_dir is None:
+        return []
+
+    wanted = level_name.lower()
+    mod_names = resolve_mod_cascade(game_dir, mod_name)
+
+    found: List[Path] = []
+    for mname in mod_names:
+        mdir = _find_subdir_ci(mods_dir, mname)
+        if mdir is None:
+            continue
+        arch = _find_subdir_ci(mdir, "Archives")
+        bf_sub = _find_subdir_ci(arch, "bf1942") if arch else None
+        lvl_dir = _find_subdir_ci(bf_sub, "levels") if bf_sub else None
+        if lvl_dir is None:
+            continue
+        matched: List[Path] = []
+        for p in lvl_dir.iterdir():
+            if not (p.is_file() and p.suffix.lower() == ".rfa"):
+                continue
+            base_stem, _, _ = parse_rfa_patch_key(p)
+            if base_stem == wanted:
+                matched.append(p.resolve())
+        found.extend(sort_rfa_paths(matched))
+
+    return found
+
+
+def load_local_paths_config(repo_root: Optional[Path] = None) -> Dict[str, str]:
+    """Read optional gitignored local-paths.json from repo root."""
+    root = repo_root or Path(__file__).resolve().parents[2]
+    lp = root / "local-paths.json"
+    if not lp.is_file():
+        return {}
+    try:
+        data = json.loads(lp.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def normalize_rfa_member(path_str: str) -> str:
+    """Normalize an internal .rfa path to lowercase posix without leading slash."""
+    return path_str.replace("\\", "/").lstrip("/").lower()
+
+
+class RfaBridge:
+    """Isolated subprocess client for reading BF1942 .rfa archives via external Readout Scripts."""
+
+    def __init__(
+        self,
+        readout_dir: Optional[Path] = None,
+        python_exe: Optional[str] = None,
+        repo_root: Optional[Path] = None,
+    ) -> None:
+        cfg = load_local_paths_config(repo_root)
+        if readout_dir is None and cfg.get("BF1942-Extraction-Readout-Scripts"):
+            readout_dir = Path(cfg["BF1942-Extraction-Readout-Scripts"])
+        if python_exe is None:
+            python_exe = cfg.get("rfa-python") or sys.executable
+
+        self.readout_dir = readout_dir.resolve() if readout_dir else None
+        self.python_exe = str(python_exe)
+
+    def _ensure_ready(self) -> Path:
+        if not self.readout_dir or not (self.readout_dir / "refractor_flat_archive.py").is_file():
+            raise RfaBridgeError(
+                "RFA_BACKEND_UNAVAILABLE",
+                "External BF1942-Extraction-Readout-Scripts not found. Pass --readout-dir <path> "
+                "or set 'BF1942-Extraction-Readout-Scripts' in local-paths.json.",
+            )
+        return self.readout_dir
+
+    def _invoke(self, payload: Dict[str, Any]) -> Any:
+        rdir = self._ensure_ready()
+        req = dict(payload)
+        req["readout_dir"] = str(rdir)
+        try:
+            proc = subprocess.run(
+                [self.python_exe, "-c", _SUBPROCESS_WORKER],
+                input=json.dumps(req),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except OSError as exc:
+            raise RfaBridgeError(
+                "RFA_BACKEND_UNAVAILABLE",
+                f"Could not launch Python interpreter '{self.python_exe}': {exc}",
+            ) from exc
+
+        if proc.returncode != 0 and not proc.stdout.strip():
+            stderr = (proc.stderr or "").strip()
+            raise RfaBridgeError(
+                "RFA_BACKEND_UNAVAILABLE",
+                f"RFA subprocess exited with code {proc.returncode}: {stderr or 'unknown error'}",
+            )
+
+        try:
+            resp = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise RfaBridgeError(
+                "RFA_RUNTIME_ERROR",
+                f"Invalid JSON from RFA subprocess: {(proc.stderr or proc.stdout)[:300]}",
+            ) from exc
+
+        if not resp.get("ok"):
+            code = str(resp.get("code") or "RFA_RUNTIME_ERROR")
+            err = str(resp.get("error") or "Unknown RFA error")
+            if code == "RFA_BACKEND_UNAVAILABLE" and "lzo" in err.lower():
+                err = (
+                    f"{err}. Install python-lzo in the selected Python env (e.g. conda install -c conda-forge python-lzo) "
+                    f"or pass --rfa-python <path-to-lzo-python>."
+                )
+            raise RfaBridgeError(code, err)
+
+        return resp.get("data")
+
+    def list_entries(self, rfa_path: Path) -> List[Dict[str, Any]]:
+        resolved = str(rfa_path.resolve())
+        res = self._invoke({"op": "list_multi", "rfa_paths": [resolved]})
+        return list(res.get(resolved, []))
+
+    def list_entries_multi(self, rfa_paths: List[Path]) -> Dict[str, List[Dict[str, Any]]]:
+        if not rfa_paths:
+            return {}
+        resolved_list = [str(p.resolve()) for p in rfa_paths]
+        return dict(self._invoke({"op": "list_multi", "rfa_paths": resolved_list}))
+
+    def read_file(self, rfa_path: Path, internal_path: str) -> str:
+        return str(
+            self._invoke({
+                "op": "read_one",
+                "rfa_path": str(rfa_path.resolve()),
+                "internal_path": internal_path,
+            })
+        )
+
+    def read_files_batch(self, rfa_path: Path, internal_paths: List[str]) -> Dict[str, str]:
+        if not internal_paths:
+            return {}
+        return dict(
+            self._invoke({
+                "op": "read_batch",
+                "rfa_path": str(rfa_path.resolve()),
+                "internal_paths": internal_paths,
+            })
+        )

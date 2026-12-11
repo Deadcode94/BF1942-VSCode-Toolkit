@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Battlefield 1942 (Refractor 1) Static Validator, Level Dependency Tracer,
-Context Bundler, and Command Schema Extractor.
+Battlefield 1942 (Refractor 1) Static Validator, Layered .rfa VFS Engine,
+Level Dependency Tracer, Context Bundler, and Command Schema Extractor.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+# Support running directly (`python Scripts/tools/bf42_tool.py`) or importing as a module
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+from rfa_bridge import (  # noqa: E402
+    RfaBridge,
+    RfaBridgeError,
+    discover_game_archive_layers,
+    discover_level_rfas,
+    list_installed_mods,
+    load_local_paths_config,
+    normalize_rfa_member,
+    sort_rfa_paths,
+)
+
+
+CACHE_SCHEMA_VERSION = 2
 
 # --- Regex Patterns ---
 
@@ -35,6 +54,7 @@ RE_VEC3 = re.compile(r"^-?(?:\d+(?:\.\d+)?|\.\d+)/-?(?:\d+(?:\.\d+)?|\.\d+)/-?(?
 RE_VEC2 = re.compile(r"^-?(?:\d+(?:\.\d+)?|\.\d+)/-?(?:\d+(?:\.\d+)?|\.\d+)$")
 RE_INT = re.compile(r"^-?\d+$")
 RE_FLOAT = re.compile(r"^-?(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?$")
+RE_LEVEL_RFA_PREFIX = re.compile(r"^bf1942/levels/[^/]+/", re.IGNORECASE)
 
 # Patterns indicating Battlefield 2 (Refractor 2) contamination
 BF2_CONTAMINATION_RULES: List[Tuple[re.Pattern, str]] = [
@@ -55,7 +75,7 @@ BFV_ONLY_OBJECT_TYPES: Set[str] = {
     "wirelink",
 }
 
-# Verified BF1942 (Refractor 1) ObjectTemplate types (MDT + vanilla/mod corpus)
+# Verified BF1942 (Refractor 1) ObjectTemplate types (BF1942_r.exe + MDT + vanilla/mod corpus)
 VALID_BF1942_OBJECT_TYPES: Set[str] = {
     "activekitpart",
     "andcompositeobjective",
@@ -140,6 +160,7 @@ LEVEL_ENTRY_FILES = (
 BASE_ASSET_SUBDIRS = (
     "objects",
     "standardmesh",
+    "treemesh",
     "texture",
     "textures",
     "sound",
@@ -154,7 +175,7 @@ BASE_ASSET_SUBDIRS = (
 # --- Reference Knowledge Loader ---
 
 class ReferenceData:
-    """Loads ground-truth BF1942 constants and MDT property/type indexes from the toolkit repo."""
+    """Loads ground-truth BF1942 constants and MDT/BF1942_r.exe property/type indexes."""
 
     def __init__(self, repo_root: Optional[Path] = None) -> None:
         self.repo_root = repo_root or Path(__file__).resolve().parents[2]
@@ -223,7 +244,6 @@ class ReferenceData:
         else:
             candidates.append(f"set{method_lower}")
 
-        # Only judge properties present in the BF1942_r.exe type matrix
         if not any(c in known_all for c in candidates):
             return None
         return any(c in allowed for c in candidates)
@@ -234,7 +254,7 @@ class ReferenceData:
         return token.lower() in self.constants
 
     def is_known_mdt_property(self, cls_lower: str, method_lower: str) -> bool:
-        """Checks Class.method against MDT docs with Refractor 1 set-prefix equivalence."""
+        """Checks Class.method against MDT/engine docs with Refractor 1 set-prefix equivalence."""
         if not self.mdt_properties:
             return True
         if f"{cls_lower}.{method_lower}" in self.mdt_properties:
@@ -250,23 +270,80 @@ class ReferenceData:
 
 def load_local_base_path(repo_root: Optional[Path] = None) -> Optional[Path]:
     """Reads optional 'bf-dev' path from gitignored local-paths.json if present."""
-    root = repo_root or Path(__file__).resolve().parents[2]
-    lp = root / "local-paths.json"
-    if not lp.is_file():
-        return None
-    try:
-        data = json.loads(lp.read_text(encoding="utf-8"))
-        val = data.get("bf-dev")
-        if val:
-            p = Path(val)
-            if p.exists():
-                return p
-    except (OSError, json.JSONDecodeError):
-        pass
+    cfg = load_local_paths_config(repo_root)
+    val = cfg.get("bf-dev")
+    if val:
+        p = Path(val)
+        if p.exists():
+            return p
+    return None
+
+
+def load_local_game_install_path(repo_root: Optional[Path] = None) -> Optional[Path]:
+    """Reads optional 'BF1942-Game-Install' path from gitignored local-paths.json if present."""
+    cfg = load_local_paths_config(repo_root)
+    val = cfg.get("BF1942-Game-Install")
+    if val:
+        p = Path(val)
+        if p.exists():
+            return p
     return None
 
 
 # --- Data Models ---
+
+@dataclass
+class VFSEntry:
+    """Unified file handle for either an unpacked file on disk or a member inside a .rfa archive."""
+    layer: str                         # "BF1942", "MOD:<name>", "BASE", "LEVEL", "FILE"
+    rel_path: str                      # normalized lowercase posix relative path
+    source_kind: str                   # "disk" | "rfa"
+    disk_path: Optional[Path] = None
+    rfa_path: Optional[Path] = None
+    rfa_member: Optional[str] = None
+
+    @property
+    def suffix(self) -> str:
+        name = self.rel_path.rsplit("/", 1)[-1]
+        if "." in name:
+            return "." + name.rsplit(".", 1)[-1].lower()
+        return ""
+
+    @property
+    def parent_rel(self) -> str:
+        if "/" in self.rel_path:
+            return self.rel_path.rsplit("/", 1)[0]
+        return ""
+
+    def unique_id(self) -> str:
+        if self.source_kind == "rfa" and self.rfa_path and self.rfa_member:
+            return f"rfa://{self.rfa_path.resolve()}::{self.rfa_member.lower()}"
+        if self.disk_path:
+            return str(self.disk_path.resolve())
+        return f"{self.layer}::{self.rel_path}"
+
+    def display_path(self) -> str:
+        if self.source_kind == "rfa" and self.rfa_path:
+            return f"[{self.layer}:{self.rfa_path.name}]/{self.rel_path}"
+        return f"[{self.layer}]/{self.rel_path}"
+
+    def abs_path_str(self) -> str:
+        return str(self.disk_path.resolve()) if self.disk_path else ""
+
+    def to_source_dict(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
+            "layer": self.layer,
+            "source_kind": self.source_kind,
+            "rel_path": self.rel_path,
+            "display": self.display_path(),
+        }
+        if self.disk_path:
+            out["abs_path"] = str(self.disk_path.resolve())
+        if self.rfa_path:
+            out["rfa_path"] = str(self.rfa_path.resolve())
+            out["rfa_member"] = self.rfa_member or self.rel_path
+        return out
+
 
 @dataclass
 class Diagnostic:
@@ -276,12 +353,14 @@ class Diagnostic:
     line_no: int
     message: str
     abs_path: str = ""
+    rfa_path: str = ""
+    rfa_member: str = ""
 
     def format(self) -> str:
         return f"{self.file_path}:{self.line_no}: [{self.severity}] ({self.code}) {self.message}"
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        d: Dict[str, Any] = {
             "code": self.code,
             "severity": self.severity,
             "file": self.file_path,
@@ -289,6 +368,10 @@ class Diagnostic:
             "line": self.line_no,
             "message": self.message,
         }
+        if self.rfa_path:
+            d["rfa_path"] = self.rfa_path
+            d["rfa_member"] = self.rfa_member
+        return d
 
 
 @dataclass
@@ -299,6 +382,9 @@ class CodeBlock:
     end_line: int
     action: str  # "create" or "active"
     lines: List[str] = field(default_factory=list)
+    abs_path: str = ""
+    rfa_path: str = ""
+    rfa_member: str = ""
 
 
 @dataclass
@@ -307,43 +393,387 @@ class TemplateRecord:
     kind: str  # "ObjectTemplate" | "GeometryTemplate" | "NetworkableInfo" | "LodSelectorTemplate" | "aiTemplate"
     template_type: Optional[str] = None
     defined_layers: List[str] = field(default_factory=list)
-    children: List[Tuple[str, str, int, str, str]] = field(default_factory=list)   # (child_lower, disp, line, relation, abs)
-    geometries: List[Tuple[str, str, int, str]] = field(default_factory=list)      # (geom_lower, disp, line, abs)
-    mesh_files: List[Tuple[str, str, int, str]] = field(default_factory=list)      # (mesh_name, disp, line, abs)
-    networkables: List[Tuple[str, str, int, str]] = field(default_factory=list)    # (net_lower, disp, line, abs)
-    lod_selectors: List[Tuple[str, str, int, str]] = field(default_factory=list)   # (sel_lower, disp, line, abs)
-    sound_scripts: List[Tuple[str, str, int, Path]] = field(default_factory=list)  # (raw_path, disp, line, source_path)
-    ai_templates: List[Tuple[str, str, int, str]] = field(default_factory=list)    # (ai_lower, disp, line, abs)
+    children: List[Tuple[str, str, int, str, str, str, str]] = field(default_factory=list)      # (child_lower, disp, line, rel, abs, rfa, member)
+    geometries: List[Tuple[str, str, int, str, str, str]] = field(default_factory=list)         # (geom_lower, disp, line, abs, rfa, member)
+    mesh_files: List[Tuple[str, str, int, str, str, str]] = field(default_factory=list)         # (mesh_name, disp, line, abs, rfa, member)
+    networkables: List[Tuple[str, str, int, str, str, str]] = field(default_factory=list)       # (net_lower, disp, line, abs, rfa, member)
+    lod_selectors: List[Tuple[str, str, int, str, str, str]] = field(default_factory=list)      # (sel_lower, disp, line, abs, rfa, member)
+    sound_scripts: List[Tuple[str, str, int, Optional[VFSEntry]]] = field(default_factory=list) # (raw_path, disp, line, source_entry)
+    ai_templates: List[Tuple[str, str, int, str, str, str]] = field(default_factory=list)       # (ai_lower, disp, line, abs, rfa, member)
     blocks: List[CodeBlock] = field(default_factory=list)
+
+
+# --- Lightweight Per-File Parser (for Per-Layer .rfa Caching) ---
+
+def _is_base_script_rel(rel_lower: str) -> bool:
+    if not (rel_lower.endswith(".con") or rel_lower.endswith(".inc")):
+        return False
+    return (
+        rel_lower.startswith("objects/")
+        or rel_lower.startswith("ai/")
+        or rel_lower.startswith("bf1942/game/")
+    )
+
+
+def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
+    """
+    Parse a base/mod .con/.inc file into a compact JSON-serializable summary so each
+    RFA layer can be cached per-file (preventing stale ghosts when a higher mod replaces a file).
+    """
+    objs: List[Dict[str, Any]] = []
+    geoms: List[Dict[str, Any]] = []
+    nets: List[Dict[str, Any]] = []
+    lods: List[Dict[str, Any]] = []
+    ais: List[Dict[str, Any]] = []
+
+    in_block_comment = False
+    cur_obj: Optional[Dict[str, Any]] = None
+    cur_geom: Optional[Dict[str, Any]] = None
+    cur_other: Optional[Dict[str, Any]] = None
+
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if in_block_comment:
+            if RE_END_REM.match(stripped):
+                in_block_comment = False
+            continue
+        if not stripped:
+            continue
+        if RE_BEGIN_REM.match(stripped):
+            in_block_comment = True
+            continue
+        if RE_END_REM.match(stripped) or RE_LINE_COMMENT.match(stripped):
+            continue
+        if RE_IF.match(stripped) or RE_ELSEIF.match(stripped) or RE_ELSE.match(stripped) or RE_ENDIF.match(stripped) or RE_VAR_DECL.match(stripped):
+            if cur_obj is not None:
+                cur_obj["end"] = line_no
+            elif cur_geom is not None:
+                cur_geom["end"] = line_no
+            elif cur_other is not None:
+                cur_other["end"] = line_no
+            continue
+        if RE_RUN.match(stripped):
+            continue
+
+        stmt_text = RE_RETURN_BIND.sub("", stripped)
+        m_stmt = RE_STATEMENT.match(stmt_text)
+        if not m_stmt:
+            continue
+
+        cls_name = m_stmt.group(1).lower()
+        method_name = m_stmt.group(2).lower()
+        args_str = (m_stmt.group(3) or "").strip()
+        args = args_str.split()
+
+        if cls_name == "objecttemplate":
+            if method_name == "create" and len(args) >= 2:
+                cur_obj = {
+                    "name": args[1],
+                    "type": args[0],
+                    "action": "create",
+                    "start": line_no,
+                    "end": line_no,
+                    "ch": [],
+                    "gm": [],
+                    "nt": [],
+                    "ld": [],
+                    "sc": [],
+                    "ai": [],
+                }
+                objs.append(cur_obj)
+                cur_geom = cur_other = None
+                continue
+            if method_name == "active" and len(args) >= 1:
+                cur_obj = {
+                    "name": args[0],
+                    "type": None,
+                    "action": "active",
+                    "start": line_no,
+                    "end": line_no,
+                    "ch": [],
+                    "gm": [],
+                    "nt": [],
+                    "ld": [],
+                    "sc": [],
+                    "ai": [],
+                }
+                objs.append(cur_obj)
+                cur_geom = cur_other = None
+                continue
+            if cur_obj is not None:
+                cur_obj["end"] = line_no
+                if method_name == "addtemplate" and len(args) >= 1:
+                    cur_obj["ch"].append([args[0].lower(), line_no, "addTemplate"])
+                elif method_name == "removetemplate" and len(args) >= 1 and RE_INT.match(args[0]):
+                    idx = int(args[0])
+                    add_indices = [i for i, ch in enumerate(cur_obj["ch"]) if ch[2] == "addTemplate"]
+                    if 0 <= idx < len(add_indices):
+                        cur_obj["ch"].pop(add_indices[idx])
+                elif method_name == "setobjecttemplate" and len(args) >= 2:
+                    cur_obj["ch"].append([args[1].lower(), line_no, f"setObjectTemplate(team {args[0]})"])
+                elif method_name == "template" and len(args) >= 1:
+                    cur_obj["ch"].append([args[0].lower(), line_no, "template(Emitter)"])
+                elif method_name == "projectiletemplate" and len(args) >= 1:
+                    cur_obj["ch"].append([args[0].lower(), line_no, "projectileTemplate"])
+                elif method_name == "addarmoreffect" and len(args) >= 2:
+                    cur_obj["ch"].append([args[1].lower(), line_no, f"addArmorEffect({args[0]})"])
+                elif method_name in ("geometry", "setgeometry") and len(args) >= 1:
+                    cur_obj["gm"].append([args[0].lower(), line_no])
+                elif method_name == "setteamgeometry" and len(args) >= 2:
+                    cur_obj["gm"].append([args[1].lower(), line_no])
+                elif method_name in ("networkableinfo", "setnetworkableinfo") and len(args) >= 1:
+                    cur_obj["nt"].append([args[0].lower(), line_no])
+                elif method_name == "lodselector" and len(args) >= 1:
+                    cur_obj["ld"].append([args[0].lower(), line_no])
+                elif method_name == "loadsoundscript" and len(args) >= 1:
+                    cur_obj["sc"].append([args_str, line_no])
+                elif method_name == "aitemplate" and len(args) >= 1:
+                    cur_obj["ai"].append([args[0].lower(), line_no])
+
+        elif cls_name == "geometrytemplate":
+            if method_name == "create" and len(args) >= 2:
+                cur_geom = {"name": args[1], "type": args[0], "action": "create", "start": line_no, "end": line_no, "mf": []}
+                geoms.append(cur_geom)
+                cur_obj = cur_other = None
+                continue
+            if method_name == "active" and len(args) >= 1:
+                cur_geom = {"name": args[0], "type": None, "action": "active", "start": line_no, "end": line_no, "mf": []}
+                geoms.append(cur_geom)
+                cur_obj = cur_other = None
+                continue
+            if cur_geom is not None:
+                cur_geom["end"] = line_no
+                if method_name == "file" and len(args) >= 1:
+                    cur_geom["mf"].append([args[0], line_no])
+
+        elif cls_name == "networkableinfo":
+            if method_name == "createnewinfo" and len(args) >= 1:
+                cur_other = {"name": args[0], "start": line_no, "end": line_no}
+                nets.append(cur_other)
+                cur_obj = cur_geom = None
+                continue
+            if cur_other is not None:
+                cur_other["end"] = line_no
+
+        elif cls_name == "lodselectortemplate":
+            if method_name == "create" and len(args) >= 2:
+                cur_other = {"name": args[1], "type": args[0], "start": line_no, "end": line_no}
+                lods.append(cur_other)
+                cur_obj = cur_geom = None
+                continue
+            if cur_other is not None:
+                cur_other["end"] = line_no
+
+        elif cls_name == "aitemplate":
+            if method_name == "create" and len(args) >= 1:
+                cur_other = {"name": args[0], "start": line_no, "end": line_no}
+                ais.append(cur_other)
+                cur_obj = cur_geom = None
+                continue
+            if cur_other is not None:
+                cur_other["end"] = line_no
+
+    out: Dict[str, Any] = {}
+    if objs:
+        out["obj"] = objs
+    if geoms:
+        out["geom"] = geoms
+    if nets:
+        out["net"] = nets
+    if lods:
+        out["lod"] = lods
+    if ais:
+        out["ai"] = ais
+    return out
+
+
+# --- Per-Layer RFA Cache ---
+
+class LayerCacheManager:
+    """Builds and loads per-layer mtime+size JSON caches for static base/mod .rfa stacks."""
+
+    def __init__(self, cache_dir: Optional[Path] = None, enabled: bool = True) -> None:
+        self.enabled = enabled
+        self.cache_dir = cache_dir or (Path(__file__).resolve().parents[2] / ".cache")
+
+    @staticmethod
+    def fingerprint_rfas(rfa_paths: List[Path]) -> str:
+        items = []
+        for p in rfa_paths:
+            rp = p.resolve()
+            st = rp.stat()
+            items.append([str(rp).lower(), st.st_size, st.st_mtime_ns])
+        blob = json.dumps({"v": CACHE_SCHEMA_VERSION, "rfas": items}, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(blob).hexdigest()
+
+    def _cache_file(self, layer_label: str, fp: str) -> Path:
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "_", layer_label.lower()).strip("_") or "layer"
+        return self.cache_dir / f"layer_{safe}_{fp[:12]}.json"
+
+    def load_or_build_layer(
+        self,
+        layer_label: str,
+        rfa_paths: List[Path],
+        bridge: RfaBridge,
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Returns (layer_data_dict, was_cache_hit)."""
+        fp = self.fingerprint_rfas(rfa_paths)
+        cfile = self._cache_file(layer_label, fp)
+
+        if self.enabled and cfile.is_file():
+            try:
+                cached = json.loads(cfile.read_text(encoding="utf-8"))
+                if cached.get("schema_version") == CACHE_SCHEMA_VERSION and cached.get("fingerprint") == fp:
+                    return cached, True
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        # Cache miss: 1 batched header-only subprocess call for ALL .rfa files in this layer
+        listed = bridge.list_entries_multi(rfa_paths)
+        files_map: Dict[str, List[str]] = {}  # rel_lower -> [rfa_path_str, original_member]
+        mesh_stems: Set[str] = set()
+        mesh_relpaths: Set[str] = set()
+
+        for rfa_path in rfa_paths:
+            rfa_str = str(rfa_path.resolve())
+            for item in listed.get(rfa_str, []):
+                rel = item["norm"]
+                orig = item["path"]
+                files_map[rel] = [rfa_str, orig]
+                _collect_mesh_from_rel(rel, mesh_stems, mesh_relpaths)
+
+        # Group winning script entries by their winning .rfa for 1 batched extraction per script .rfa
+        scripts_by_rfa: Dict[str, List[str]] = defaultdict(list)
+        for rel, (rfa_str, _) in files_map.items():
+            if _is_base_script_rel(rel):
+                scripts_by_rfa[rfa_str].append(rel)
+
+        parsed_files: Dict[str, Dict[str, Any]] = {}
+        for rfa_str, rel_list in scripts_by_rfa.items():
+            texts = bridge.read_files_batch(Path(rfa_str), rel_list)
+            for rel in rel_list:
+                content = texts.get(rel, "")
+                parsed_files[rel] = parse_con_text_to_summary(content)
+
+        payload: Dict[str, Any] = {
+            "schema_version": CACHE_SCHEMA_VERSION,
+            "layer": layer_label,
+            "fingerprint": fp,
+            "archives": [str(p.resolve()) for p in rfa_paths],
+            "files": files_map,
+            "mesh_stems": sorted(mesh_stems),
+            "mesh_relpaths": sorted(mesh_relpaths),
+            "parsed": parsed_files,
+        }
+
+        if self.enabled:
+            try:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                tmp_path = cfile.with_suffix(".tmp")
+                tmp_path.write_text(json.dumps(payload, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp_path, cfile)
+            except OSError:
+                pass
+
+        return payload, False
+
+
+def _collect_mesh_from_rel(rel_lower: str, stems: Set[str], relpaths: Set[str]) -> None:
+    basename = rel_lower.rsplit("/", 1)[-1]
+    if "." not in basename:
+        return
+    stem, ext = basename.rsplit(".", 1)
+    if ext in ("sm", "rs", "tm", "msh"):
+        stems.add(stem)
+        for prefix in ("standardmesh/", "aimeshes/", "treemesh/"):
+            if rel_lower.startswith(prefix):
+                sub = rel_lower[len(prefix):]
+                relpaths.add(sub)
+                relpaths.add(sub.rsplit(".", 1)[0])
 
 
 # --- Virtual File System Index ---
 
 class VFSIndex:
-    """Case-insensitive file index for BF1942 base layers and level folder."""
+    """Case-insensitive layered VFS combining .rfa archive stacks, unpacked base dirs, and level layers."""
 
-    def __init__(self, base_dirs: List[Path], level_dir: Optional[Path] = None) -> None:
-        self.base_dirs = [d.resolve() for d in base_dirs]
+    def __init__(
+        self,
+        base_dirs: Optional[List[Path]] = None,
+        level_dir: Optional[Path] = None,
+        rfa_layers: Optional[List[Tuple[str, List[Path]]]] = None,
+        level_rfas: Optional[List[Path]] = None,
+        rfa_bridge: Optional[RfaBridge] = None,
+        cache_mgr: Optional[LayerCacheManager] = None,
+    ) -> None:
+        self.base_dirs = [d.resolve() for d in (base_dirs or [])]
         self.level_dir = level_dir.resolve() if level_dir else None
+        self.rfa_layers = rfa_layers or []
+        self.level_rfas = sort_rfa_paths([p.resolve() for p in (level_rfas or [])])
+        self.rfa_bridge = rfa_bridge
+        self.cache_mgr = cache_mgr or LayerCacheManager(enabled=True)
 
-        # Maps normalized relative path (lowercase posix) -> (layer_label, absolute_Path)
-        self.base_files: Dict[str, Tuple[str, Path]] = {}
-        self.level_files: Dict[str, Path] = {}
+        # Winning normalized rel_lower -> VFSEntry
+        self.base_files: Dict[str, VFSEntry] = {}
+        self.level_files: Dict[str, VFSEntry] = {}
 
-        # Mesh lookup by lowercase stem (e.g., "stratos_hull_m1") and relative path under standardmesh/
+        # Override/shadow history per rel_lower (lowest -> highest) for vfs-resolve diagnostics
+        self.layer_history: Dict[str, List[VFSEntry]] = defaultdict(list)
+
+        # Pre-parsed per-file summaries loaded from per-layer RFA caches: (layer, rel_lower) -> summary
+        self.cached_parsed: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        self.cache_stats: List[Dict[str, Any]] = []
+
+        # Mesh lookup by lowercase stem (e.g. "willy_m1") and relative path under standardmesh/treemesh/aimeshes
         self.mesh_stems: Set[str] = set()
         self.mesh_relpaths: Set[str] = set()
 
+        # In-memory cache of extracted level .rfa texts so we only extract each level .rfa once
+        self._rfa_text_cache: Dict[str, str] = {}
+
         self._index_all()
 
+    def _record_entry(self, target_map: Dict[str, VFSEntry], rel: str, entry: VFSEntry) -> None:
+        target_map[rel] = entry
+        self.layer_history[rel].append(entry)
+
     def _index_all(self) -> None:
+        # 1. Base / Mod .rfa layers (lowest -> highest, per-layer cached)
+        for layer_label, rfa_paths in self.rfa_layers:
+            if not rfa_paths:
+                continue
+            if self.rfa_bridge is None:
+                raise RfaBridgeError("RFA_BACKEND_UNAVAILABLE", "RfaBridge is required to read .rfa layers.")
+            layer_data, hit = self.cache_mgr.load_or_build_layer(layer_label, rfa_paths, self.rfa_bridge)
+            self.cache_stats.append({
+                "layer": layer_label,
+                "archives": len(rfa_paths),
+                "files": len(layer_data.get("files", {})),
+                "cache_hit": hit,
+            })
+            self.mesh_stems.update(layer_data.get("mesh_stems", []))
+            self.mesh_relpaths.update(layer_data.get("mesh_relpaths", []))
+
+            for rel, pair in layer_data.get("files", {}).items():
+                rfa_str, orig_member = pair[0], pair[1]
+                entry = VFSEntry(
+                    layer=layer_label,
+                    rel_path=rel,
+                    source_kind="rfa",
+                    rfa_path=Path(rfa_str),
+                    rfa_member=orig_member,
+                )
+                self._record_entry(self.base_files, rel, entry)
+
+            for rel, summary in layer_data.get("parsed", {}).items():
+                self.cached_parsed[(layer_label, rel)] = summary
+
+        # 2. Unpacked --base directories (layered on top of .rfa base layers if both given)
         for idx, bdir in enumerate(self.base_dirs):
             label = "BASE" if len(self.base_dirs) == 1 else f"BASE_{idx + 1}"
             if not bdir.exists():
                 continue
 
-            # If bdir contains standard BF1942 asset folders (objects/, standardmesh/, etc.),
-            # walk ONLY those roots so unrelated dev dumps/docs/other maps are skipped.
             asset_roots: List[Path] = []
             try:
                 for entry in bdir.iterdir():
@@ -366,27 +796,66 @@ class VFSIndex:
                         rel = fpath.relative_to(bdir).as_posix().lower()
                         if prefix_as_objects and not rel.startswith("objects/"):
                             rel = f"objects/{rel}"
-                        self.base_files[rel] = (label, fpath)
-                        self._register_if_mesh(rel, fpath)
+                        vfs_entry = VFSEntry(layer=label, rel_path=rel, source_kind="disk", disk_path=fpath)
+                        self._record_entry(self.base_files, rel, vfs_entry)
+                        _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
 
+        # 3. Packed level .rfa archives (e.g., aberdeen.rfa -> aberdeen_003.rfa)
+        if self.level_rfas:
+            if self.rfa_bridge is None:
+                raise RfaBridgeError("RFA_BACKEND_UNAVAILABLE", "RfaBridge is required to read level .rfa archives.")
+            listed = self.rfa_bridge.list_entries_multi(self.level_rfas)
+            for rfa_path in self.level_rfas:
+                rfa_str = str(rfa_path.resolve())
+                for item in listed.get(rfa_str, []):
+                    raw_norm = item["norm"]
+                    orig = item["path"]
+                    rel = RE_LEVEL_RFA_PREFIX.sub("", raw_norm)
+                    entry = VFSEntry(
+                        layer="LEVEL",
+                        rel_path=rel,
+                        source_kind="rfa",
+                        rfa_path=rfa_path,
+                        rfa_member=orig,
+                    )
+                    self._record_entry(self.level_files, rel, entry)
+                    _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
+
+            # Pre-batch extract all winning .con/.inc files from level .rfa archives (fast!)
+            lvl_scripts_by_rfa: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+            for rel, entry in self.level_files.items():
+                if entry.source_kind == "rfa" and entry.rfa_path and entry.rfa_member and entry.suffix in (".con", ".inc"):
+                    lvl_scripts_by_rfa[str(entry.rfa_path.resolve())].append((normalize_rfa_member(entry.rfa_member), entry.unique_id()))
+            for rfa_str, pairs in lvl_scripts_by_rfa.items():
+                batch = self.rfa_bridge.read_files_batch(Path(rfa_str), [p[0] for p in pairs])
+                for norm_member, uid in pairs:
+                    if norm_member in batch:
+                        self._rfa_text_cache[uid] = batch[norm_member]
+
+        # 4. Unpacked --level directory (highest priority)
         if self.level_dir and self.level_dir.exists():
             for root, _, files in os.walk(self.level_dir):
                 root_path = Path(root)
                 for fname in files:
                     fpath = root_path / fname
                     rel = fpath.relative_to(self.level_dir).as_posix().lower()
-                    self.level_files[rel] = fpath
-                    self._register_if_mesh(rel, fpath)
+                    vfs_entry = VFSEntry(layer="LEVEL", rel_path=rel, source_kind="disk", disk_path=fpath)
+                    self._record_entry(self.level_files, rel, vfs_entry)
+                    _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
 
-    def _register_if_mesh(self, rel_lower: str, fpath: Path) -> None:
-        ext = fpath.suffix.lower()
-        if ext in (".sm", ".rs", ".tm", ".msh"):
-            self.mesh_stems.add(fpath.stem.lower())
-            for prefix in ("standardmesh/", "aimeshes/"):
-                if rel_lower.startswith(prefix):
-                    sub = rel_lower[len(prefix):]
-                    self.mesh_relpaths.add(sub)
-                    self.mesh_relpaths.add(sub.rsplit(".", 1)[0])
+    def read_entry_text(self, entry: VFSEntry) -> str:
+        if entry.source_kind == "disk" and entry.disk_path:
+            return entry.disk_path.read_text(encoding="utf-8", errors="replace")
+        if entry.source_kind == "rfa" and entry.rfa_path and entry.rfa_member:
+            uid = entry.unique_id()
+            if uid in self._rfa_text_cache:
+                return self._rfa_text_cache[uid]
+            if self.rfa_bridge is None:
+                raise RfaBridgeError("RFA_BACKEND_UNAVAILABLE", "RfaBridge not configured.")
+            txt = self.rfa_bridge.read_file(entry.rfa_path, entry.rfa_member)
+            self._rfa_text_cache[uid] = txt
+            return txt
+        raise OSError(f"Cannot read VFSEntry: {entry.display_path()}")
 
     def has_mesh(self, mesh_ref: str) -> bool:
         cleaned = mesh_ref.strip().strip('"').replace("\\", "/").lstrip("/").lower()
@@ -401,19 +870,42 @@ class VFSIndex:
             return True
         return False
 
-    def resolve_relative_file(
+    def resolve_path_lookup(self, raw_rel: str) -> Dict[str, Any]:
+        """Resolve a relative path across level + base layers, returning winner and shadowed copies."""
+        norm = RE_LEVEL_RFA_PREFIX.sub("", normalize_rfa_member(raw_rel))
+        raw_norm = normalize_rfa_member(raw_rel)
+
+        winner: Optional[VFSEntry] = self.level_files.get(norm) or self.base_files.get(raw_norm) or self.base_files.get(norm)
+        history = list(self.layer_history.get(norm, []))
+        if raw_norm != norm and raw_norm in self.layer_history:
+            for e in self.layer_history[raw_norm]:
+                if e not in history:
+                    history.append(e)
+
+        if not winner:
+            return {"found": False, "query": raw_rel, "normalized": norm}
+
+        shadowed = [e.to_source_dict() for e in history if e.unique_id() != winner.unique_id()]
+        return {
+            "found": True,
+            "query": raw_rel,
+            "normalized": winner.rel_path,
+            "winner": winner.to_source_dict(),
+            "shadowed_layers": shadowed,
+        }
+
+    def resolve_relative_entry(
         self,
-        current_file: Path,
+        current_entry: VFSEntry,
         raw_target: str,
         in_level: bool,
         allow_con_suffix: bool = True,
-    ) -> Optional[Tuple[str, Path]]:
-        """Resolves a 'run', 'include', or 'loadSoundScript' path case-insensitively."""
+    ) -> Optional[VFSEntry]:
+        """Resolves a 'run', 'include', or 'loadSoundScript' path across disk and .rfa layers."""
         target = raw_target.strip().replace("\\", "/")
         if not target:
             return None
 
-        # Strip optional arguments after unquoted path (e.g., "run Init/Sky host")
         if target.startswith('"'):
             end_quote = target.find('"', 1)
             target = target[1:end_quote] if end_quote != -1 else target.strip('"')
@@ -428,39 +920,38 @@ class VFSIndex:
         if allow_con_suffix and not t_lower.endswith((".con", ".inc", ".ssc", ".rs")):
             candidates_suffix.append(t_lower + ".con")
 
-        # 1. Try relative to current file's directory
-        current_parent = current_file.parent
+        # 1. Try relative to current file's parent directory (in VFS first, then direct disk)
+        parent_rel = current_entry.parent_rel
         for cand in candidates_suffix:
-            if in_level and self.level_dir:
+            joined = os.path.normpath(f"{parent_rel}/{cand}" if parent_rel else cand).replace("\\", "/").lstrip("./").lower()
+            if in_level and joined in self.level_files:
+                return self.level_files[joined]
+            if joined in self.base_files:
+                return self.base_files[joined]
+
+            if current_entry.source_kind == "disk" and current_entry.disk_path:
+                direct = current_entry.disk_path.parent / cand
                 try:
-                    rel_parent = current_parent.relative_to(self.level_dir)
-                    joined = os.path.normpath((rel_parent / cand).as_posix()).replace("\\", "/").lower()
-                    if joined in self.level_files:
-                        return ("LEVEL", self.level_files[joined])
-                except ValueError:
+                    if direct.is_file():
+                        resolved = direct.resolve()
+                        if self.level_dir and self._is_under(resolved, self.level_dir):
+                            rel = resolved.relative_to(self.level_dir).as_posix().lower()
+                            return self.level_files.get(rel) or VFSEntry("LEVEL", rel, "disk", disk_path=resolved)
+                        return VFSEntry("FILE" if current_entry.layer == "FILE" else "BASE", resolved.name.lower(), "disk", disk_path=resolved)
+                except OSError:
                     pass
 
-            direct = current_parent / cand
-            try:
-                if direct.is_file():
-                    layer = "LEVEL" if (self.level_dir and self._is_under(direct, self.level_dir)) else "BASE"
-                    return (layer, direct.resolve())
-            except OSError:
-                pass
-
         # 2. Try relative to level root
-        if in_level and self.level_dir:
+        if in_level and self.level_files:
             for cand in candidates_suffix:
                 norm = os.path.normpath(cand).replace("\\", "/").lstrip("./").lower()
                 if norm in self.level_files:
-                    return ("LEVEL", self.level_files[norm])
-                parts = norm.split("/")
-                if len(parts) > 3 and parts[1] == "levels":
-                    stripped = "/".join(parts[3:])
-                    if stripped in self.level_files:
-                        return ("LEVEL", self.level_files[stripped])
+                    return self.level_files[norm]
+                stripped = RE_LEVEL_RFA_PREFIX.sub("", norm)
+                if stripped in self.level_files:
+                    return self.level_files[stripped]
 
-        # 3. Try relative to base roots
+        # 3. Try relative to base / mod VFS layers
         for cand in candidates_suffix:
             norm = os.path.normpath(cand).replace("\\", "/").lstrip("./").lower()
             if norm in self.base_files:
@@ -478,9 +969,6 @@ class VFSIndex:
 
         return None
 
-    def resolve_run_target(self, current_file: Path, raw_target: str, in_level: bool) -> Optional[Tuple[str, Path]]:
-        return self.resolve_relative_file(current_file, raw_target, in_level=in_level, allow_con_suffix=True)
-
     @staticmethod
     def _is_under(path: Path, parent: Path) -> bool:
         try:
@@ -493,7 +981,7 @@ class VFSIndex:
 # --- Analyzer Engine ---
 
 class BF42Analyzer:
-    """Parses BF1942 .con/.inc files, validates syntax/references, and builds dependency graphs."""
+    """Parses BF1942 .con/.inc files (disk & .rfa), validates syntax/references, and builds dependency graphs."""
 
     def __init__(
         self,
@@ -511,119 +999,179 @@ class BF42Analyzer:
         self.lod_selectors: Dict[str, TemplateRecord] = {}
         self.ai_templates: Dict[str, TemplateRecord] = {}
 
-        self.placed_objects: List[Tuple[str, str, int, str]] = []  # (tpl_lower, disp, line, abs)
+        self.placed_objects: List[Tuple[str, str, int, str, str, str]] = []  # (tpl_lower, disp, line, abs, rfa, member)
         self.diagnostics: List[Diagnostic] = []
-        self.executed_level_files: Set[Path] = set()
+        self.executed_level_files: Set[str] = set()
         self.checked_standalone_files: List[Path] = []
         self.overrides: Dict[str, List[str]] = defaultdict(list)
 
     def load_base_objects(self) -> None:
-        """Scans all .con/.inc files under objects/ (and ai/) in base layers."""
-        con_files = [
-            (layer, path)
-            for rel, (layer, path) in sorted(self.vfs.base_files.items())
-            if (rel.startswith("objects/") or rel.startswith("ai/") or rel.startswith("bf1942/game/"))
-            and path.suffix.lower() in (".con", ".inc")
-        ]
-        for layer, path in con_files:
-            self._parse_file(path, layer=layer, follow_runs=False, record_syntax_warnings=False)
+        """Loads all winning base/mod .con/.inc scripts (hydrating cached RFA summaries instantly)."""
+        for rel, entry in sorted(self.vfs.base_files.items()):
+            if not _is_base_script_rel(rel):
+                continue
+            if entry.source_kind == "rfa":
+                summary = self.vfs.cached_parsed.get((entry.layer, rel))
+                if summary is not None:
+                    self._hydrate_cached_summary(entry, summary)
+                    continue
+            self._parse_entry(entry, follow_runs=False, record_syntax_warnings=False)
+
+    def _hydrate_cached_summary(self, entry: VFSEntry, summary: Dict[str, Any]) -> None:
+        layer = entry.layer
+        disp = entry.display_path()
+        abs_str = entry.abs_path_str()
+        rfa_str = str(entry.rfa_path.resolve()) if entry.rfa_path else ""
+        rfa_mem = entry.rfa_member or ""
+
+        for o in summary.get("obj", []):
+            t_name = o["name"]
+            t_key = t_name.lower()
+            rec = self._get_or_create_template(self.object_templates, t_key, t_name, "ObjectTemplate", o.get("type"), layer, disp)
+            rec.blocks.append(CodeBlock(layer, disp, o["start"], o["end"], o["action"], [], abs_str, rfa_str, rfa_mem))
+            for ch_key, ln, rel in o.get("ch", []):
+                rec.children.append((ch_key, disp, ln, rel, abs_str, rfa_str, rfa_mem))
+            for gm_key, ln in o.get("gm", []):
+                rec.geometries.append((gm_key, disp, ln, abs_str, rfa_str, rfa_mem))
+            for nt_key, ln in o.get("nt", []):
+                rec.networkables.append((nt_key, disp, ln, abs_str, rfa_str, rfa_mem))
+            for ld_key, ln in o.get("ld", []):
+                rec.lod_selectors.append((ld_key, disp, ln, abs_str, rfa_str, rfa_mem))
+            for raw_sc, ln in o.get("sc", []):
+                rec.sound_scripts.append((raw_sc, disp, ln, entry))
+            for ai_key, ln in o.get("ai", []):
+                rec.ai_templates.append((ai_key, disp, ln, abs_str, rfa_str, rfa_mem))
+
+        for g in summary.get("geom", []):
+            g_name = g["name"]
+            g_key = g_name.lower()
+            rec = self._get_or_create_template(self.geometry_templates, g_key, g_name, "GeometryTemplate", g.get("type"), layer, disp)
+            rec.blocks.append(CodeBlock(layer, disp, g["start"], g["end"], g["action"], [], abs_str, rfa_str, rfa_mem))
+            for mf, ln in g.get("mf", []):
+                rec.mesh_files.append((mf, disp, ln, abs_str, rfa_str, rfa_mem))
+
+        for n in summary.get("net", []):
+            n_name = n["name"]
+            n_key = n_name.lower()
+            rec = self._get_or_create_template(self.networkable_infos, n_key, n_name, "NetworkableInfo", "NetworkableInfo", layer, disp)
+            rec.blocks.append(CodeBlock(layer, disp, n["start"], n["end"], "create", [], abs_str, rfa_str, rfa_mem))
+
+        for l in summary.get("lod", []):
+            l_name = l["name"]
+            l_key = l_name.lower()
+            rec = self._get_or_create_template(self.lod_selectors, l_key, l_name, "LodSelectorTemplate", l.get("type"), layer, disp)
+            rec.blocks.append(CodeBlock(layer, disp, l["start"], l["end"], "create", [], abs_str, rfa_str, rfa_mem))
+
+        for a in summary.get("ai", []):
+            a_name = a["name"]
+            a_key = a_name.lower()
+            rec = self._get_or_create_template(self.ai_templates, a_key, a_name, "aiTemplate", "aiTemplate", layer, disp)
+            rec.blocks.append(CodeBlock(layer, disp, a["start"], a["end"], "create", [], abs_str, rfa_str, rfa_mem))
 
     def load_standalone_files(self, files: List[Path]) -> None:
         """Parses and validates one or more standalone .con/.inc files."""
-        visited: Set[Path] = set()
+        visited: Set[str] = set()
         for fpath in files:
             resolved = fpath.resolve()
             self.checked_standalone_files.append(resolved)
-            self._execute_recursive(resolved, layer="FILE", visited=visited, record_warnings=True)
+            entry = VFSEntry(layer="FILE", rel_path=resolved.name.lower(), source_kind="disk", disk_path=resolved)
+            self._execute_recursive(entry, visited=visited, record_warnings=True)
 
     def load_level(self) -> None:
-        """Executes level entry scripts and follows all 'run'/'include' chains."""
-        if not self.vfs.level_dir:
+        """Executes level entry scripts (unpacked and/or packed level .rfa) and follows all 'run'/'include' chains."""
+        if not self.vfs.level_files:
             return
 
-        visited_runs: Set[Path] = set()
-        entry_paths: List[Path] = []
+        visited_runs: Set[str] = set()
+        entry_list: List[VFSEntry] = []
 
         for entry_name in LEVEL_ENTRY_FILES:
             if entry_name in self.vfs.level_files:
-                entry_paths.append(self.vfs.level_files[entry_name])
+                entry_list.append(self.vfs.level_files[entry_name])
 
-        # Also include any gamemode .con files inside GameTypes/
-        for rel, fpath in sorted(self.vfs.level_files.items()):
+        for rel, entry in sorted(self.vfs.level_files.items()):
             if rel.startswith("gametypes/") and rel.endswith(".con"):
-                entry_paths.append(fpath)
+                entry_list.append(entry)
 
-        if not entry_paths:
+        if not entry_list:
+            lvl_label = str(self.vfs.level_dir or (self.vfs.level_rfas[0] if self.vfs.level_rfas else "level"))
             self.diagnostics.append(
                 Diagnostic(
                     "MISSING_LEVEL_ENTRY",
                     "ERROR",
-                    str(self.vfs.level_dir),
+                    lvl_label,
                     1,
-                    "No Init.con or gamemode entry file found in level directory.",
-                    str(self.vfs.level_dir),
+                    "No Init.con or gamemode entry file found in level.",
+                    str(self.vfs.level_dir) if self.vfs.level_dir else "",
                 )
             )
             return
 
-        for entry in entry_paths:
-            self._execute_recursive(entry, layer="LEVEL", visited=visited_runs, record_warnings=True)
+        for entry in entry_list:
+            self._execute_recursive(entry, visited=visited_runs, record_warnings=True)
 
-        # Detect orphan / unwired .con/.inc files inside the level directory
-        for rel, fpath in sorted(self.vfs.level_files.items()):
-            if fpath.suffix.lower() in (".con", ".inc") and fpath.resolve() not in self.executed_level_files:
-                # AI/ subfolders inside custom objects are auto-loaded by bot engine, not via run
+        # Detect orphan / unwired .con/.inc files inside the level
+        for rel, entry in sorted(self.vfs.level_files.items()):
+            if entry.suffix in (".con", ".inc") and entry.unique_id() not in self.executed_level_files:
                 if "/ai/" in rel or rel.startswith("ai/"):
                     continue
                 is_obj_dir = rel.startswith("objects/")
                 code = "UNWIRED_LEVEL_OBJECT" if is_obj_dir else "ORPHAN_FILE"
                 msg = (
-                    "Unwired level object script: never reached by any 'run' chain from Init.con -> Objects/objects.con (or objects/run.con)."
+                    "Unwired level object script: never reached by any 'run' chain from Init.con."
                     if is_obj_dir
                     else "Orphan file: never reached by any 'run' or 'include' from level entry points."
                 )
                 self.diagnostics.append(
-                    Diagnostic(code, "WARN", self._display_path(fpath), 1, msg, str(fpath.resolve()))
+                    Diagnostic(
+                        code,
+                        "WARN",
+                        entry.display_path(),
+                        1,
+                        msg,
+                        entry.abs_path_str(),
+                        str(entry.rfa_path.resolve()) if entry.rfa_path else "",
+                        entry.rfa_member or "",
+                    )
                 )
 
     def _execute_recursive(
         self,
-        fpath: Path,
-        layer: str,
-        visited: Set[Path],
+        entry: VFSEntry,
+        visited: Set[str],
         record_warnings: bool,
     ) -> None:
-        resolved = fpath.resolve()
-        if resolved in visited:
+        uid = entry.unique_id()
+        if uid in visited:
             return
-        visited.add(resolved)
-        if layer == "LEVEL":
-            self.executed_level_files.add(resolved)
+        visited.add(uid)
+        if entry.layer == "LEVEL":
+            self.executed_level_files.add(uid)
 
-        run_targets = self._parse_file(
-            resolved,
-            layer=layer,
+        run_targets = self._parse_entry(
+            entry,
             follow_runs=True,
-            record_syntax_warnings=record_warnings and layer in ("LEVEL", "FILE"),
+            record_syntax_warnings=record_warnings and entry.layer in ("LEVEL", "FILE"),
         )
-        for target_layer, target_path in run_targets:
-            next_layer = layer if (layer == "FILE" and target_layer == "BASE" and target_path.parent == resolved.parent) else target_layer
+        for target_entry in run_targets:
             self._execute_recursive(
-                target_path,
-                layer=next_layer,
+                target_entry,
                 visited=visited,
-                record_warnings=(next_layer in ("LEVEL", "FILE")),
+                record_warnings=(target_entry.layer in ("LEVEL", "FILE")),
             )
 
-    def _parse_file(
+    def _parse_entry(
         self,
-        fpath: Path,
-        layer: str,
+        entry: VFSEntry,
         follow_runs: bool,
         record_syntax_warnings: bool,
-    ) -> List[Tuple[str, Path]]:
-        disp = self._display_path(fpath)
-        abs_str = str(fpath.resolve())
+    ) -> List[VFSEntry]:
+        layer = entry.layer
+        disp = entry.display_path()
+        abs_str = entry.abs_path_str()
+        rfa_str = str(entry.rfa_path.resolve()) if entry.rfa_path else ""
+        rfa_mem = entry.rfa_member or ""
+
         in_block_comment = False
         block_comment_start = 0
         if_stack: List[int] = []
@@ -634,18 +1182,17 @@ class BF42Analyzer:
         current_lod: Optional[TemplateRecord] = None
         current_ai: Optional[TemplateRecord] = None
         active_block: Optional[CodeBlock] = None
-        discovered_runs: List[Tuple[str, Path]] = []
+        discovered_runs: List[VFSEntry] = []
 
         try:
-            raw_lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError as exc:
-            self.diagnostics.append(Diagnostic("FILE_READ_ERROR", "ERROR", disp, 1, f"Could not read file: {exc}", abs_str))
+            raw_lines = self.vfs.read_entry_text(entry).splitlines()
+        except (OSError, RfaBridgeError) as exc:
+            self.diagnostics.append(Diagnostic("FILE_READ_ERROR", "ERROR", disp, 1, f"Could not read file: {exc}", abs_str, rfa_str, rfa_mem))
             return discovered_runs
 
         for line_no, raw_line in enumerate(raw_lines, start=1):
             stripped = raw_line.strip()
 
-            # Block comments handling
             if in_block_comment:
                 if RE_END_REM.match(stripped):
                     in_block_comment = False
@@ -662,20 +1209,18 @@ class BF42Analyzer:
             if RE_END_REM.match(stripped):
                 if record_syntax_warnings:
                     self.diagnostics.append(
-                        Diagnostic("SYNTAX_UNEXPECTED_ENDREM", "ERROR", disp, line_no, "Unexpected 'endrem' without matching 'beginrem'.", abs_str)
+                        Diagnostic("SYNTAX_UNEXPECTED_ENDREM", "ERROR", disp, line_no, "Unexpected 'endrem' without matching 'beginrem'.", abs_str, rfa_str, rfa_mem)
                     )
                 continue
 
             if RE_LINE_COMMENT.match(stripped):
                 continue
 
-            # Check BF2 contamination in checked files
             if record_syntax_warnings:
                 for pattern, msg in BF2_CONTAMINATION_RULES:
                     if pattern.search(stripped):
-                        self.diagnostics.append(Diagnostic("BF2_CONTAMINATION", "ERROR", disp, line_no, msg, abs_str))
+                        self.diagnostics.append(Diagnostic("BF2_CONTAMINATION", "ERROR", disp, line_no, msg, abs_str, rfa_str, rfa_mem))
 
-                # Validate c_* constants against reference/constants.txt + mdt-docs.json
                 for c_tok in RE_CONST_C.findall(stripped):
                     if not self.ref.is_known_constant(c_tok):
                         self.diagnostics.append(
@@ -686,10 +1231,11 @@ class BF42Analyzer:
                                 line_no,
                                 f"Unknown engine constant '{c_tok}' (not found in reference/constants.txt).",
                                 abs_str,
+                                rfa_str,
+                                rfa_mem,
                             )
                         )
 
-            # Conditional blocks tracking (if / elseif / else / endif)
             if RE_IF.match(stripped):
                 if_stack.append(line_no)
                 if active_block:
@@ -700,7 +1246,7 @@ class BF42Analyzer:
             if RE_ELSEIF.match(stripped):
                 if not if_stack and record_syntax_warnings:
                     self.diagnostics.append(
-                        Diagnostic("SYNTAX_UNEXPECTED_ELSEIF", "ERROR", disp, line_no, "Unexpected 'elseif' without matching 'if'.", abs_str)
+                        Diagnostic("SYNTAX_UNEXPECTED_ELSEIF", "ERROR", disp, line_no, "Unexpected 'elseif' without matching 'if'.", abs_str, rfa_str, rfa_mem)
                     )
                 if active_block:
                     active_block.lines.append(raw_line)
@@ -710,7 +1256,7 @@ class BF42Analyzer:
             if RE_ELSE.match(stripped):
                 if not if_stack and record_syntax_warnings:
                     self.diagnostics.append(
-                        Diagnostic("SYNTAX_UNEXPECTED_ELSE", "ERROR", disp, line_no, "Unexpected 'else' without matching 'if'.", abs_str)
+                        Diagnostic("SYNTAX_UNEXPECTED_ELSE", "ERROR", disp, line_no, "Unexpected 'else' without matching 'if'.", abs_str, rfa_str, rfa_mem)
                     )
                 if active_block:
                     active_block.lines.append(raw_line)
@@ -722,7 +1268,7 @@ class BF42Analyzer:
                     if_stack.pop()
                 elif record_syntax_warnings:
                     self.diagnostics.append(
-                        Diagnostic("SYNTAX_UNEXPECTED_ENDIF", "ERROR", disp, line_no, "Unexpected 'endif' without matching 'if'.", abs_str)
+                        Diagnostic("SYNTAX_UNEXPECTED_ENDIF", "ERROR", disp, line_no, "Unexpected 'endif' without matching 'if'.", abs_str, rfa_str, rfa_mem)
                     )
                 if active_block:
                     active_block.lines.append(raw_line)
@@ -735,24 +1281,21 @@ class BF42Analyzer:
                     active_block.end_line = line_no
                 continue
 
-            # File inclusions ('run' / 'include')
             m_run = RE_RUN.match(stripped)
             if m_run:
                 raw_target = m_run.group(1)
                 if follow_runs:
-                    resolved_target = self.vfs.resolve_run_target(fpath, raw_target, in_level=(layer == "LEVEL"))
+                    resolved_target = self.vfs.resolve_relative_entry(entry, raw_target, in_level=(layer == "LEVEL"), allow_con_suffix=True)
                     if resolved_target is None:
                         if record_syntax_warnings:
                             self.diagnostics.append(
-                                Diagnostic("UNRESOLVED_RUN", "ERROR", disp, line_no, f"Unresolved 'run'/'include' target: '{raw_target}'.", abs_str)
+                                Diagnostic("UNRESOLVED_RUN", "ERROR", disp, line_no, f"Unresolved 'run'/'include' target: '{raw_target}'.", abs_str, rfa_str, rfa_mem)
                             )
                     else:
                         discovered_runs.append(resolved_target)
                 continue
 
-            # Strip trailing '-> v_*' return assignment before parsing Class.method args
             stmt_text = RE_RETURN_BIND.sub("", stripped)
-
             m_stmt = RE_STATEMENT.match(stmt_text)
             if not m_stmt:
                 continue
@@ -772,8 +1315,10 @@ class BF42Analyzer:
                             "WARN",
                             disp,
                             line_no,
-                            f"Property '{cls_orig}.{method_orig}' is not listed in MDT documentation.",
+                            f"Property '{cls_orig}.{method_orig}' is not listed in MDT/engine documentation.",
                             abs_str,
+                            rfa_str,
+                            rfa_mem,
                         )
                     )
 
@@ -784,32 +1329,18 @@ class BF42Analyzer:
                     if record_syntax_warnings:
                         if t_type_l in BFV_ONLY_OBJECT_TYPES:
                             self.diagnostics.append(
-                                Diagnostic(
-                                    "BFV_ONLY_TYPE",
-                                    "WARN",
-                                    disp,
-                                    line_no,
-                                    f"ObjectTemplate type '{t_type}' is Battlefield Vietnam-only and not supported in BF1942.",
-                                    abs_str,
-                                )
+                                Diagnostic("BFV_ONLY_TYPE", "WARN", disp, line_no, f"ObjectTemplate type '{t_type}' is Battlefield Vietnam-only and not supported in BF1942.", abs_str, rfa_str, rfa_mem)
                             )
                         elif t_type_l != "genericfirearm" and t_type_l not in self.ref.object_types:
                             self.diagnostics.append(
-                                Diagnostic(
-                                    "UNKNOWN_TEMPLATE_TYPE",
-                                    "WARN",
-                                    disp,
-                                    line_no,
-                                    f"Unknown ObjectTemplate type '{t_type}'.",
-                                    abs_str,
-                                )
+                                Diagnostic("UNKNOWN_TEMPLATE_TYPE", "WARN", disp, line_no, f"Unknown ObjectTemplate type '{t_type}'.", abs_str, rfa_str, rfa_mem)
                             )
 
                     t_key = t_name.lower()
                     rec = self._get_or_create_template(self.object_templates, t_key, t_name, "ObjectTemplate", t_type, layer, disp)
                     current_obj = rec
                     current_geom = current_net = current_lod = current_ai = None
-                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line])
+                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
                     continue
 
@@ -819,7 +1350,7 @@ class BF42Analyzer:
                     rec = self._get_or_create_template(self.object_templates, t_key, t_name, "ObjectTemplate", None, layer, disp)
                     current_obj = rec
                     current_geom = current_net = current_lod = current_ai = None
-                    active_block = CodeBlock(layer, disp, line_no, line_no, "active", [raw_line])
+                    active_block = CodeBlock(layer, disp, line_no, line_no, "active", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
                     continue
 
@@ -839,38 +1370,38 @@ class BF42Analyzer:
                                     line_no,
                                     f"Property 'ObjectTemplate.{method_orig}' is not supported on '{current_obj.template_type}' in BF1942_r.exe (likely a silent no-op).",
                                     abs_str,
+                                    rfa_str,
+                                    rfa_mem,
                                 )
                             )
 
                     if method_name == "addtemplate" and len(args) >= 1:
-                        current_obj.children.append((args[0].lower(), disp, line_no, "addTemplate", abs_str))
-                    elif method_name == "removetemplate" and len(args) >= 1:
-                        # Remove indexed addTemplate slot if valid integer index
-                        if RE_INT.match(args[0]):
-                            idx = int(args[0])
-                            add_indices = [i for i, ch in enumerate(current_obj.children) if ch[3] == "addTemplate"]
-                            if 0 <= idx < len(add_indices):
-                                current_obj.children.pop(add_indices[idx])
+                        current_obj.children.append((args[0].lower(), disp, line_no, "addTemplate", abs_str, rfa_str, rfa_mem))
+                    elif method_name == "removetemplate" and len(args) >= 1 and RE_INT.match(args[0]):
+                        idx = int(args[0])
+                        add_indices = [i for i, ch in enumerate(current_obj.children) if ch[3] == "addTemplate"]
+                        if 0 <= idx < len(add_indices):
+                            current_obj.children.pop(add_indices[idx])
                     elif method_name == "setobjecttemplate" and len(args) >= 2:
-                        current_obj.children.append((args[1].lower(), disp, line_no, f"setObjectTemplate(team {args[0]})", abs_str))
+                        current_obj.children.append((args[1].lower(), disp, line_no, f"setObjectTemplate(team {args[0]})", abs_str, rfa_str, rfa_mem))
                     elif method_name == "template" and len(args) >= 1:
-                        current_obj.children.append((args[0].lower(), disp, line_no, "template(Emitter)", abs_str))
+                        current_obj.children.append((args[0].lower(), disp, line_no, "template(Emitter)", abs_str, rfa_str, rfa_mem))
                     elif method_name == "projectiletemplate" and len(args) >= 1:
-                        current_obj.children.append((args[0].lower(), disp, line_no, "projectileTemplate", abs_str))
+                        current_obj.children.append((args[0].lower(), disp, line_no, "projectileTemplate", abs_str, rfa_str, rfa_mem))
                     elif method_name == "addarmoreffect" and len(args) >= 2:
-                        current_obj.children.append((args[1].lower(), disp, line_no, f"addArmorEffect({args[0]})", abs_str))
+                        current_obj.children.append((args[1].lower(), disp, line_no, f"addArmorEffect({args[0]})", abs_str, rfa_str, rfa_mem))
                     elif method_name in ("geometry", "setgeometry") and len(args) >= 1:
-                        current_obj.geometries.append((args[0].lower(), disp, line_no, abs_str))
+                        current_obj.geometries.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
                     elif method_name == "setteamgeometry" and len(args) >= 2:
-                        current_obj.geometries.append((args[1].lower(), disp, line_no, abs_str))
+                        current_obj.geometries.append((args[1].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
                     elif method_name in ("networkableinfo", "setnetworkableinfo") and len(args) >= 1:
-                        current_obj.networkables.append((args[0].lower(), disp, line_no, abs_str))
+                        current_obj.networkables.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
                     elif method_name == "lodselector" and len(args) >= 1:
-                        current_obj.lod_selectors.append((args[0].lower(), disp, line_no, abs_str))
+                        current_obj.lod_selectors.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
                     elif method_name == "loadsoundscript" and len(args) >= 1:
-                        current_obj.sound_scripts.append((args_str, disp, line_no, fpath))
+                        current_obj.sound_scripts.append((args_str, disp, line_no, entry))
                     elif method_name == "aitemplate" and len(args) >= 1:
-                        current_obj.ai_templates.append((args[0].lower(), disp, line_no, abs_str))
+                        current_obj.ai_templates.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
 
             elif cls_name == "geometrytemplate":
                 if method_name == "create" and len(args) >= 2:
@@ -879,7 +1410,7 @@ class BF42Analyzer:
                     rec = self._get_or_create_template(self.geometry_templates, g_key, g_name, "GeometryTemplate", g_type, layer, disp)
                     current_geom = rec
                     current_obj = current_net = current_lod = current_ai = None
-                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line])
+                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
                     continue
 
@@ -889,7 +1420,7 @@ class BF42Analyzer:
                     rec = self._get_or_create_template(self.geometry_templates, g_key, g_name, "GeometryTemplate", None, layer, disp)
                     current_geom = rec
                     current_obj = current_net = current_lod = current_ai = None
-                    active_block = CodeBlock(layer, disp, line_no, line_no, "active", [raw_line])
+                    active_block = CodeBlock(layer, disp, line_no, line_no, "active", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
                     continue
 
@@ -909,11 +1440,13 @@ class BF42Analyzer:
                                     line_no,
                                     f"Property 'GeometryTemplate.{method_orig}' is not supported on '{current_geom.template_type}' in BF1942_r.exe (likely a silent no-op).",
                                     abs_str,
+                                    rfa_str,
+                                    rfa_mem,
                                 )
                             )
 
                     if method_name == "file" and len(args) >= 1:
-                        current_geom.mesh_files.append((args[0], disp, line_no, abs_str))
+                        current_geom.mesh_files.append((args[0], disp, line_no, abs_str, rfa_str, rfa_mem))
 
             elif cls_name == "networkableinfo":
                 if method_name == "createnewinfo" and len(args) >= 1:
@@ -922,7 +1455,7 @@ class BF42Analyzer:
                     rec = self._get_or_create_template(self.networkable_infos, n_key, n_name, "NetworkableInfo", "NetworkableInfo", layer, disp)
                     current_net = rec
                     current_obj = current_geom = current_lod = current_ai = None
-                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line])
+                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
                     continue
                 if current_net is not None and active_block:
@@ -936,7 +1469,7 @@ class BF42Analyzer:
                     rec = self._get_or_create_template(self.lod_selectors, l_key, l_name, "LodSelectorTemplate", l_type, layer, disp)
                     current_lod = rec
                     current_obj = current_geom = current_net = current_ai = None
-                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line])
+                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
                     continue
                 if current_lod is not None and active_block:
@@ -950,7 +1483,7 @@ class BF42Analyzer:
                     rec = self._get_or_create_template(self.ai_templates, a_key, a_name, "aiTemplate", "aiTemplate", layer, disp)
                     current_ai = rec
                     current_obj = current_geom = current_net = current_lod = None
-                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line])
+                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
                     continue
                 if current_ai is not None and active_block:
@@ -959,18 +1492,17 @@ class BF42Analyzer:
 
             elif cls_name == "object" and method_name == "create" and len(args) >= 1:
                 if layer in ("LEVEL", "FILE"):
-                    self.placed_objects.append((args[0].lower(), disp, line_no, abs_str))
+                    self.placed_objects.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
                 active_block = None
 
-        # Post-file structural checks
         if record_syntax_warnings:
             if in_block_comment:
                 self.diagnostics.append(
-                    Diagnostic("SYNTAX_UNCLOSED_REM", "ERROR", disp, block_comment_start, "Unclosed 'beginrem' block comment.", abs_str)
+                    Diagnostic("SYNTAX_UNCLOSED_REM", "ERROR", disp, block_comment_start, "Unclosed 'beginrem' block comment.", abs_str, rfa_str, rfa_mem)
                 )
             for open_if_line in if_stack:
                 self.diagnostics.append(
-                    Diagnostic("SYNTAX_UNCLOSED_IF", "ERROR", disp, open_if_line, "Unclosed 'if' statement (missing 'endif').", abs_str)
+                    Diagnostic("SYNTAX_UNCLOSED_IF", "ERROR", disp, open_if_line, "Unclosed 'if' statement (missing 'endif').", abs_str, rfa_str, rfa_mem)
                 )
 
         return discovered_runs
@@ -991,7 +1523,7 @@ class BF42Analyzer:
         if t_type and not rec.template_type:
             rec.template_type = t_type
 
-        if layer == "LEVEL" and any(l not in ("LEVEL", "FILE") for l in rec.defined_layers):
+        if layer == "LEVEL" and any(ly not in ("LEVEL", "FILE") for ly in rec.defined_layers):
             if disp_file not in self.overrides[key]:
                 self.overrides[key].append(disp_file)
 
@@ -1004,80 +1536,45 @@ class BF42Analyzer:
         has_base = bool(self.vfs.base_files)
         missing_ref_sev = "ERROR" if has_base else "WARN"
 
-        # 1. Check all Object.create placements
-        for tpl_key, disp, line_no, abs_str in self.placed_objects:
+        for tpl_key, disp, line_no, abs_str, rfa_str, rfa_mem in self.placed_objects:
             if tpl_key not in self.object_templates:
                 self.diagnostics.append(
-                    Diagnostic(
-                        "MISSING_TEMPLATE",
-                        missing_ref_sev,
-                        disp,
-                        line_no,
-                        f"Placed object references unknown ObjectTemplate '{tpl_key}'.",
-                        abs_str,
-                    )
+                    Diagnostic("MISSING_TEMPLATE", missing_ref_sev, disp, line_no, f"Placed object references unknown ObjectTemplate '{tpl_key}'.", abs_str, rfa_str, rfa_mem)
                 )
 
-        # 2. Check ObjectTemplates touched by target layers
         for rec in self.object_templates.values():
             if not any(ly in rec.defined_layers for ly in target_layers):
                 continue
 
-            for child_key, disp, line_no, rel, abs_str in rec.children:
+            for child_key, disp, line_no, rel, abs_str, rfa_str, rfa_mem in rec.children:
                 if child_key not in self.object_templates:
                     self.diagnostics.append(
-                        Diagnostic(
-                            "MISSING_TEMPLATE",
-                            missing_ref_sev,
-                            disp,
-                            line_no,
-                            f"Missing template '{child_key}' referenced via {rel} in '{rec.name}'.",
-                            abs_str,
-                        )
+                        Diagnostic("MISSING_TEMPLATE", missing_ref_sev, disp, line_no, f"Missing template '{child_key}' referenced via {rel} in '{rec.name}'.", abs_str, rfa_str, rfa_mem)
                     )
 
-            for geom_key, disp, line_no, abs_str in rec.geometries:
+            for geom_key, disp, line_no, abs_str, rfa_str, rfa_mem in rec.geometries:
                 if geom_key not in self.geometry_templates:
                     self.diagnostics.append(
-                        Diagnostic(
-                            "MISSING_GEOMETRY",
-                            "WARN",
-                            disp,
-                            line_no,
-                            f"GeometryTemplate '{geom_key}' not found in indexed .con files (used by '{rec.name}').",
-                            abs_str,
-                        )
+                        Diagnostic("MISSING_GEOMETRY", "WARN", disp, line_no, f"GeometryTemplate '{geom_key}' not found in indexed .con files (used by '{rec.name}').", abs_str, rfa_str, rfa_mem)
                     )
 
-            for net_key, disp, line_no, abs_str in rec.networkables:
+            for net_key, disp, line_no, abs_str, rfa_str, rfa_mem in rec.networkables:
                 if net_key not in self.networkable_infos:
                     self.diagnostics.append(
-                        Diagnostic(
-                            "MISSING_NETWORKABLE",
-                            "WARN",
-                            disp,
-                            line_no,
-                            f"NetworkableInfo '{net_key}' not found via NetworkableInfo.createNewInfo (used by '{rec.name}').",
-                            abs_str,
-                        )
+                        Diagnostic("MISSING_NETWORKABLE", "WARN", disp, line_no, f"NetworkableInfo '{net_key}' not found via NetworkableInfo.createNewInfo (used by '{rec.name}').", abs_str, rfa_str, rfa_mem)
                     )
 
-            for lod_key, disp, line_no, abs_str in rec.lod_selectors:
+            for lod_key, disp, line_no, abs_str, rfa_str, rfa_mem in rec.lod_selectors:
                 if lod_key not in self.lod_selectors:
                     self.diagnostics.append(
-                        Diagnostic(
-                            "MISSING_LOD_SELECTOR",
-                            "WARN",
-                            disp,
-                            line_no,
-                            f"LodSelectorTemplate '{lod_key}' not found (used by '{rec.name}').",
-                            abs_str,
-                        )
+                        Diagnostic("MISSING_LOD_SELECTOR", "WARN", disp, line_no, f"LodSelectorTemplate '{lod_key}' not found (used by '{rec.name}').", abs_str, rfa_str, rfa_mem)
                     )
 
-            for raw_ssc, disp, line_no, src_path in rec.sound_scripts:
-                in_level = "LEVEL" in rec.defined_layers
-                resolved = self.vfs.resolve_relative_file(src_path, raw_ssc, in_level=in_level, allow_con_suffix=False)
+            for raw_ssc, disp, line_no, src_entry in rec.sound_scripts:
+                if src_entry is None:
+                    continue
+                in_level = src_entry.layer == "LEVEL"
+                resolved = self.vfs.resolve_relative_entry(src_entry, raw_ssc, in_level=in_level, allow_con_suffix=False)
                 if resolved is None:
                     self.diagnostics.append(
                         Diagnostic(
@@ -1085,29 +1582,23 @@ class BF42Analyzer:
                             "WARN",
                             disp,
                             line_no,
-                            f"Sound script '{raw_ssc}' not found on disk (used by '{rec.name}').",
-                            str(src_path),
+                            f"Sound script '{raw_ssc}' not found in VFS (used by '{rec.name}').",
+                            src_entry.abs_path_str(),
+                            str(src_entry.rfa_path.resolve()) if src_entry.rfa_path else "",
+                            src_entry.rfa_member or "",
                         )
                     )
 
-        # 3. Check GeometryTemplate mesh files touched by target layers
         if self.vfs.mesh_stems:
             for rec in self.geometry_templates.values():
                 if not any(ly in rec.defined_layers for ly in target_layers):
                     continue
                 if (rec.template_type or "").lower() == "patchterrain":
                     continue
-                for mesh_ref, disp, line_no, abs_str in rec.mesh_files:
+                for mesh_ref, disp, line_no, abs_str, rfa_str, rfa_mem in rec.mesh_files:
                     if not self.vfs.has_mesh(mesh_ref):
                         self.diagnostics.append(
-                            Diagnostic(
-                                "MISSING_MESH",
-                                "WARN",
-                                disp,
-                                line_no,
-                                f"Mesh file '{mesh_ref}' not found in standardmesh/ (used by GeometryTemplate '{rec.name}').",
-                                abs_str,
-                            )
+                            Diagnostic("MISSING_MESH", "WARN", disp, line_no, f"Mesh file '{mesh_ref}' not found in standardmesh/treemesh/aimeshes (used by GeometryTemplate '{rec.name}').", abs_str, rfa_str, rfa_mem)
                         )
 
     def trace_template_data(self, root_name: str) -> Dict[str, Any]:
@@ -1135,12 +1626,19 @@ class BF42Analyzer:
                 return node
             visited.add(t_key)
 
-            node["sources"] = [
-                {"layer": blk.layer, "file": blk.file_path, "line": blk.start_line, "action": blk.action}
-                for blk in rec.blocks
-            ]
+            sources = []
+            for blk in rec.blocks:
+                s: Dict[str, Any] = {"layer": blk.layer, "file": blk.file_path, "line": blk.start_line, "action": blk.action}
+                if blk.abs_path:
+                    s["abs_path"] = blk.abs_path
+                if blk.rfa_path:
+                    s["rfa_path"] = blk.rfa_path
+                    s["rfa_member"] = blk.rfa_member
+                sources.append(s)
+            node["sources"] = sources
+
             node["geometries"] = []
-            for geom_key, _, _, _ in rec.geometries:
+            for geom_key, _, _, _, _, _ in rec.geometries:
                 if geom_key in self.geometry_templates:
                     grec = self.geometry_templates[geom_key]
                     node["geometries"].append({
@@ -1148,7 +1646,7 @@ class BF42Analyzer:
                         "layers": list(grec.defined_layers),
                         "meshes": [
                             {"file": mref, "ok": self.vfs.has_mesh(mref)}
-                            for mref, _, _, _ in grec.mesh_files
+                            for mref, _, _, _, _, _ in grec.mesh_files
                         ],
                     })
                 else:
@@ -1156,24 +1654,26 @@ class BF42Analyzer:
 
             node["networkables"] = [
                 {"name": n_key, "missing": n_key not in self.networkable_infos}
-                for n_key, _, _, _ in rec.networkables
+                for n_key, _, _, _, _, _ in rec.networkables
             ]
             node["lod_selectors"] = [
                 {"name": l_key, "missing": l_key not in self.lod_selectors}
-                for l_key, _, _, _ in rec.lod_selectors
+                for l_key, _, _, _, _, _ in rec.lod_selectors
             ]
             node["sound_scripts"] = [
                 {
                     "path": raw_ssc,
-                    "ok": self.vfs.resolve_relative_file(
-                        src_p, raw_ssc, in_level=("LEVEL" in rec.defined_layers), allow_con_suffix=False
-                    ) is not None,
+                    "ok": (
+                        self.vfs.resolve_relative_entry(
+                            src_e, raw_ssc, in_level=(src_e.layer == "LEVEL"), allow_con_suffix=False
+                        ) is not None
+                    ) if src_e else False,
                 }
-                for raw_ssc, _, _, src_p in rec.sound_scripts
+                for raw_ssc, _, _, src_e in rec.sound_scripts
             ]
             node["children"] = [
                 build_node(c_key, c_rel)
-                for c_key, _, _, c_rel, _ in rec.children
+                for c_key, _, _, c_rel, _, _, _ in rec.children
             ]
             return node
 
@@ -1235,6 +1735,20 @@ class BF42Analyzer:
         fmt(data["root"], "")
         return "\n".join(lines)
 
+    def _hydrate_block_lines(self, blk: CodeBlock) -> List[str]:
+        if blk.lines:
+            return blk.lines
+        if blk.rfa_path and blk.rfa_member:
+            entry = VFSEntry(blk.layer, normalize_rfa_member(blk.rfa_member), "rfa", rfa_path=Path(blk.rfa_path), rfa_member=blk.rfa_member)
+            all_lines = self.vfs.read_entry_text(entry).splitlines()
+            blk.lines = all_lines[max(0, blk.start_line - 1):blk.end_line]
+            return blk.lines
+        if blk.abs_path and Path(blk.abs_path).is_file():
+            all_lines = Path(blk.abs_path).read_text(encoding="utf-8", errors="replace").splitlines()
+            blk.lines = all_lines[max(0, blk.start_line - 1):blk.end_line]
+            return blk.lines
+        return []
+
     def build_llm_bundle(self, root_name: str) -> str:
         """Collects all .con blocks for a template and its recursive dependencies into one file."""
         key = root_name.lower()
@@ -1255,13 +1769,13 @@ class BF42Analyzer:
             seen.add(cur)
             obj_order.append(cur)
             rec = self.object_templates[cur]
-            for g_key, _, _, _ in rec.geometries:
+            for g_key, _, _, _, _, _ in rec.geometries:
                 geom_keys.add(g_key)
-            for n_key, _, _, _ in rec.networkables:
+            for n_key, _, _, _, _, _ in rec.networkables:
                 net_keys.add(n_key)
-            for l_key, _, _, _ in rec.lod_selectors:
+            for l_key, _, _, _, _, _ in rec.lod_selectors:
                 lod_keys.add(l_key)
-            for c_key, _, _, _, _ in rec.children:
+            for c_key, _, _, _, _, _, _ in rec.children:
                 if c_key not in seen:
                     queue.append(c_key)
 
@@ -1279,7 +1793,7 @@ class BF42Analyzer:
             out.append(f"rem --- ObjectTemplate: {rec.name} ({rec.template_type or 'Unknown'}) ---")
             for blk in rec.blocks:
                 out.append(f"rem Source: [{blk.layer}] {blk.file_path} (lines {blk.start_line}-{blk.end_line})")
-                out.extend(blk.lines)
+                out.extend(self._hydrate_block_lines(blk))
                 out.append("")
 
         for g_key in sorted(geom_keys):
@@ -1288,7 +1802,7 @@ class BF42Analyzer:
                 out.append(f"rem --- GeometryTemplate: {grec.name} ({grec.template_type or 'Unknown'}) ---")
                 for blk in grec.blocks:
                     out.append(f"rem Source: [{blk.layer}] {blk.file_path} (lines {blk.start_line}-{blk.end_line})")
-                    out.extend(blk.lines)
+                    out.extend(self._hydrate_block_lines(blk))
                     out.append("")
 
         for l_key in sorted(lod_keys):
@@ -1297,7 +1811,7 @@ class BF42Analyzer:
                 out.append(f"rem --- LodSelectorTemplate: {lrec.name} ({lrec.template_type or 'Unknown'}) ---")
                 for blk in lrec.blocks:
                     out.append(f"rem Source: [{blk.layer}] {blk.file_path} (lines {blk.start_line}-{blk.end_line})")
-                    out.extend(blk.lines)
+                    out.extend(self._hydrate_block_lines(blk))
                     out.append("")
 
         for n_key in sorted(net_keys):
@@ -1306,27 +1820,13 @@ class BF42Analyzer:
                 out.append(f"rem --- NetworkableInfo: {nrec.name} ---")
                 for blk in nrec.blocks:
                     out.append(f"rem Source: [{blk.layer}] {blk.file_path} (lines {blk.start_line}-{blk.end_line})")
-                    out.extend(blk.lines)
+                    out.extend(self._hydrate_block_lines(blk))
                     out.append("")
 
         return "\n".join(out)
 
-    def _display_path(self, fpath: Path) -> str:
-        resolved = fpath.resolve()
-        if self.vfs.level_dir:
-            try:
-                return f"[LEVEL]/{resolved.relative_to(self.vfs.level_dir).as_posix()}"
-            except ValueError:
-                pass
-        for bdir in self.vfs.base_dirs:
-            try:
-                return f"[BASE]/{resolved.relative_to(bdir).as_posix()}"
-            except ValueError:
-                pass
-        return str(resolved)
 
-
-# --- Schema Extractor (for LSP & Grounding) ---
+# --- Schema Extractor ---
 
 def infer_arg_type(token: str) -> str:
     if RE_VEC3.match(token):
@@ -1347,21 +1847,21 @@ def infer_arg_type(token: str) -> str:
 
 
 def extract_schema(vfs: VFSIndex) -> Dict[str, object]:
-    """Scans all .con/.inc files to produce a verified command & constants dictionary."""
+    """Scans all winning .con/.inc files (disk & .rfa) to produce a command & constants dictionary."""
     commands: Dict[str, Dict[str, Any]] = {}
     constants: Set[str] = set()
 
-    all_paths: List[Path] = [
-        p for _, p in vfs.base_files.values() if p.suffix.lower() in (".con", ".inc")
+    all_entries: List[VFSEntry] = [
+        e for e in vfs.base_files.values() if e.suffix in (".con", ".inc")
     ] + [
-        p for p in vfs.level_files.values() if p.suffix.lower() in (".con", ".inc")
+        e for e in vfs.level_files.values() if e.suffix in (".con", ".inc")
     ]
 
-    for fpath in all_paths:
+    for vfs_entry in all_entries:
         in_block_comment = False
         try:
-            lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
+            lines = vfs.read_entry_text(vfs_entry).splitlines()
+        except (OSError, RfaBridgeError):
             continue
 
         for raw_line in lines:
@@ -1390,25 +1890,21 @@ def extract_schema(vfs: VFSIndex) -> Dict[str, object]:
             sig = " ".join(infer_arg_type(tok) for tok in args_str.split()) if args_str else ""
 
             if cmd_key not in commands:
-                commands[cmd_key] = {
-                    "command": full_cmd,
-                    "count": 0,
-                    "signatures": set(),
-                    "examples": [],
-                }
+                commands[cmd_key] = {"command": full_cmd, "count": 0, "signatures": set(), "examples": []}
             entry = commands[cmd_key]
             entry["count"] = int(entry["count"]) + 1
             entry["signatures"].add(sig)
             if len(entry["examples"]) < 3 and stripped not in entry["examples"]:
                 entry["examples"].append(stripped)
 
-    serialized_commands = {}
-    for _, entry in sorted(commands.items(), key=lambda kv: kv[1]["command"].lower()):
-        serialized_commands[entry["command"]] = {
+    serialized_commands = {
+        entry["command"]: {
             "count": entry["count"],
             "signatures": sorted(entry["signatures"]),
             "examples": entry["examples"],
         }
+        for _, entry in sorted(commands.items(), key=lambda kv: kv[1]["command"].lower())
+    }
 
     return {
         "engine": "Battlefield 1942 (Refractor 1)",
@@ -1423,38 +1919,22 @@ def extract_schema(vfs: VFSIndex) -> Dict[str, object]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="BF1942 (Refractor 1) Static Validator, Level Dependency Tracer, Context Bundler & Schema Extractor."
+        description="BF1942 (Refractor 1) Static Validator, Layered .rfa VFS Engine, Dependency Tracer & Bundler."
     )
-    parser.add_argument(
-        "--base",
-        type=Path,
-        action="append",
-        default=[],
-        help="Path to unpacked base/mod root containing objects/, standardmesh/, etc. Can be repeated.",
-    )
-    parser.add_argument(
-        "--use-local-paths",
-        action="store_true",
-        help="Automatically load 'bf-dev' from gitignored local-paths.json as a base layer if --base is omitted.",
-    )
-    parser.add_argument(
-        "--level",
-        type=Path,
-        default=None,
-        help="Path to unpacked level directory (e.g., Battle_of_Britain).",
-    )
-    parser.add_argument(
-        "--file",
-        type=Path,
-        action="append",
-        default=[],
-        help="Standalone .con/.inc file(s) to check (can be repeated).",
-    )
-    parser.add_argument(
-        "--strict-mdt",
-        action="store_true",
-        help="Warn on Class.property commands not found in data/mdt-docs.json.",
-    )
+    parser.add_argument("--game-dir", type=Path, default=None, help="BF1942 install root containing Mods/bf1942/Archives/*.rfa.")
+    parser.add_argument("--mod", type=str, default=None, help="Active mod folder name under Mods/ (e.g., interstate, XPack1).")
+    parser.add_argument("--level-name", type=str, default=None, help="Packed level name to load from --game-dir (e.g., aberdeen, Battleaxe).")
+    parser.add_argument("--rfa", type=Path, action="append", default=[], help="Explicit .rfa archive(s) to load as base or level layer.")
+    parser.add_argument("--level-rfa", type=Path, action="append", default=[], help="Packed level .rfa archive(s) (e.g., aberdeen.rfa, aberdeen_003.rfa).")
+    parser.add_argument("--base", type=Path, action="append", default=[], help="Unpacked base/mod directory containing objects/, standardmesh/, etc.")
+    parser.add_argument("--use-local-paths", action="store_true", help="Auto-load 'BF1942-Game-Install' (or fallback 'bf-dev') from gitignored local-paths.json.")
+    parser.add_argument("--level", type=Path, default=None, help="Path to unpacked level directory.")
+    parser.add_argument("--file", type=Path, action="append", default=[], help="Standalone .con/.inc file(s) to check.")
+    parser.add_argument("--readout-dir", type=Path, default=None, help="Path to external BF1942-Extraction-Readout-Scripts directory.")
+    parser.add_argument("--rfa-python", type=str, default=None, help="Python interpreter with python-lzo for .rfa subprocesses.")
+    parser.add_argument("--cache-dir", type=Path, default=None, help="Directory for per-layer .rfa symbol caches (default: <repo>/.cache).")
+    parser.add_argument("--no-cache", action="store_true", help="Disable reading/writing the .rfa symbol cache.")
+    parser.add_argument("--strict-mdt", action="store_true", help="Warn on Class.property commands not found in data/mdt-docs.json.")
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -1462,7 +1942,7 @@ def main() -> int:
     p_check.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output.")
 
     p_trace = subparsers.add_parser("trace", help="Print the full dependency tree for a specific ObjectTemplate.")
-    p_trace.add_argument("template", help="Template name (case-insensitive), e.g., Ju88A or Stratos.")
+    p_trace.add_argument("template", help="Template name (case-insensitive), e.g., Ju88A or Willy.")
     p_trace.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output.")
 
     p_bundle = subparsers.add_parser("bundle", help="Export a self-contained context bundle for a template.")
@@ -1472,18 +1952,134 @@ def main() -> int:
     p_schema = subparsers.add_parser("schema", help="Extract verified BF1942 command dictionary JSON.")
     p_schema.add_argument("-o", "--output", type=Path, default=Path("bf1942_schema.json"), help="Output JSON path.")
 
+    p_rfa_list = subparsers.add_parser("rfa-list", help="List internal entries of a .rfa archive (header-only, zero decompression).")
+    p_rfa_list.add_argument("archive", type=Path, help="Path to .rfa file.")
+    p_rfa_list.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_rfa_read = subparsers.add_parser("rfa-read", help="Extract a single text file from a .rfa archive directly to stdout.")
+    p_rfa_read.add_argument("archive", type=Path, help="Path to .rfa file.")
+    p_rfa_read.add_argument("internal_path", help="Internal relative path inside the .rfa archive.")
+
+    p_vfs_res = subparsers.add_parser("vfs-resolve", help="Show which exact .rfa or disk layer wins for a relative path.")
+    p_vfs_res.add_argument("rel_path", help="Relative BF1942 path (e.g., Objects/Vehicles/Land/Willy/Objects.con or Init.con).")
+    p_vfs_res.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_mods = subparsers.add_parser("list-mods", help="List installed mods under --game-dir/Mods (reads Init.con metadata & addModPath cascade).")
+    p_mods.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
     args = parser.parse_args()
+    bridge = RfaBridge(readout_dir=args.readout_dir, python_exe=args.rfa_python)
 
+    # Fast standalone .rfa subcommands (don't require full VFS build)
+    if args.command == "rfa-list":
+        try:
+            entries = bridge.list_entries(args.archive)
+        except RfaBridgeError as exc:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}, indent=2))
+            else:
+                print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+            return 2
+        if args.as_json:
+            print(json.dumps({"archive": str(args.archive.resolve()), "count": len(entries), "entries": entries}, indent=2))
+        else:
+            for e in entries:
+                print(f"{e['size']:>10}  {e['path']}")
+        return 0
+
+    if args.command == "rfa-read":
+        try:
+            txt = bridge.read_file(args.archive, args.internal_path)
+        except RfaBridgeError as exc:
+            print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+            return 2
+        sys.stdout.write(txt.replace("\r\n", "\n"))
+        return 0
+
+    if args.command == "list-mods":
+        gdir = args.game_dir or (load_local_game_install_path() if args.use_local_paths else None)
+        if not gdir:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": "GAME_DIR_REQUIRED", "error": "Pass --game-dir <path> or --use-local-paths."}, indent=2))
+            else:
+                print("[GAME_DIR_REQUIRED] Pass --game-dir <path> or --use-local-paths.", file=sys.stderr)
+            return 2
+        mods = list_installed_mods(gdir)
+        if args.as_json:
+            print(json.dumps({"game_dir": str(gdir.resolve()), "count": len(mods), "mods": mods}, indent=2))
+        else:
+            for m in mods:
+                ver = f" v{m['version']}" if m.get("version") else ""
+                cascade = " -> ".join(m.get("cascade") or [])
+                print(f"{m['folder']:<18}{ver:<16} [{m['archive_count']} rfa, {m['level_rfa_count']} levels]  ({cascade})")
+        return 0
+
+    # Resolve game_dir / base_dirs / rfa_layers / level_rfas
+    game_dir: Optional[Path] = args.game_dir
     base_dirs: List[Path] = list(args.base)
-    if not base_dirs and args.use_local_paths:
-        lp_base = load_local_base_path()
-        if lp_base:
-            base_dirs.append(lp_base)
+    rfa_layers: List[Tuple[str, List[Path]]] = []
+    level_rfas: List[Path] = list(args.level_rfa)
 
-    if not base_dirs and not args.level and not args.file:
-        parser.error("Provide at least one of --base, --level, --file, or --use-local-paths.")
+    if args.use_local_paths and not game_dir and not base_dirs:
+        lp_game = load_local_game_install_path()
+        if lp_game:
+            game_dir = lp_game
+        else:
+            lp_base = load_local_base_path()
+            if lp_base:
+                base_dirs.append(lp_base)
 
-    vfs = VFSIndex(base_dirs=base_dirs, level_dir=args.level)
+    if game_dir:
+        rfa_layers.extend(discover_game_archive_layers(game_dir, args.mod))
+        if args.level_name:
+            discovered_lvl = discover_level_rfas(game_dir, args.level_name, args.mod)
+            if not discovered_lvl:
+                print(f"[LEVEL_RFA_NOT_FOUND] No .rfa archives found for level '{args.level_name}' under {game_dir}.", file=sys.stderr)
+                return 2
+            level_rfas.extend(discovered_lvl)
+
+    if args.rfa:
+        rfa_layers.append(("RFA", sort_rfa_paths([p.resolve() for p in args.rfa])))
+
+    if not rfa_layers and not base_dirs and not level_rfas and not args.level and not args.file:
+        parser.error("Provide at least one of --game-dir, --base, --rfa, --level-rfa, --level, --file, or --use-local-paths.")
+
+    cache_mgr = LayerCacheManager(cache_dir=args.cache_dir, enabled=not args.no_cache)
+    try:
+        vfs = VFSIndex(
+            base_dirs=base_dirs,
+            level_dir=args.level,
+            rfa_layers=rfa_layers,
+            level_rfas=level_rfas,
+            rfa_bridge=bridge,
+            cache_mgr=cache_mgr,
+        )
+    except RfaBridgeError as exc:
+        if getattr(args, "as_json", False):
+            print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}, indent=2))
+        else:
+            print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+        return 2
+
+    if args.command == "vfs-resolve":
+        res = vfs.resolve_path_lookup(args.rel_path)
+        if args.as_json:
+            print(json.dumps(res, indent=2))
+        elif not res["found"]:
+            print(f"Not found in VFS: {args.rel_path}")
+            return 1
+        else:
+            w = res["winner"]
+            print(f"Winner: {w['display']}")
+            if w.get("rfa_path"):
+                print(f"  Archive: {w['rfa_path']} :: {w['rfa_member']}")
+            elif w.get("abs_path"):
+                print(f"  Disk:    {w['abs_path']}")
+            if res["shadowed_layers"]:
+                print("Shadowed lower layers:")
+                for sh in res["shadowed_layers"]:
+                    print(f"  - {sh['display']}")
+        return 0
 
     if args.command == "schema":
         schema = extract_schema(vfs)
@@ -1493,13 +2089,13 @@ def main() -> int:
 
     ref = ReferenceData()
     analyzer = BF42Analyzer(vfs, ref=ref, strict_mdt=args.strict_mdt)
-    if base_dirs:
+    if vfs.base_files:
         analyzer.load_base_objects()
-    if args.level:
+    if vfs.level_files:
         analyzer.load_level()
     if args.file:
         analyzer.load_standalone_files(args.file)
-    if args.level or args.file:
+    if vfs.level_files or args.file:
         analyzer.validate_references()
 
     if args.command == "check":
@@ -1518,6 +2114,7 @@ def main() -> int:
                     "errors": len(errors),
                     "warnings": len(warns),
                 },
+                "cache": vfs.cache_stats,
                 "overrides": {
                     (analyzer.object_templates[k].name if k in analyzer.object_templates else k): files
                     for k, files in sorted(analyzer.overrides.items())
@@ -1527,16 +2124,20 @@ def main() -> int:
             print(json.dumps(payload, indent=2))
             return 1 if errors else 0
 
+        if vfs.cache_stats:
+            for cs in vfs.cache_stats:
+                tag = "CACHE HIT" if cs["cache_hit"] else "BUILT CACHE"
+                print(f"Layer [{cs['layer']}]: {cs['archives']} .rfa(s), {cs['files']} files ({tag})")
         print(
             f"Indexed ObjectTemplates: {len(analyzer.object_templates)} | "
             f"GeometryTemplates: {len(analyzer.geometry_templates)} | "
             f"NetworkableInfos: {len(analyzer.networkable_infos)} | "
             f"LodSelectors: {len(analyzer.lod_selectors)}"
         )
-        if args.level:
+        if vfs.level_files:
             print(f"Executed level scripts: {len(analyzer.executed_level_files)} | Placed objects: {len(analyzer.placed_objects)}")
             if analyzer.overrides:
-                print("\n--- Level Overrides over Base ---")
+                print("\n--- Level Overrides over Base/Mod ---")
                 for tpl_key, files in sorted(analyzer.overrides.items()):
                     name = analyzer.object_templates[tpl_key].name if tpl_key in analyzer.object_templates else tpl_key
                     print(f"  {name}: {', '.join(files)}")
