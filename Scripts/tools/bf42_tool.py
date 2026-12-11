@@ -55,6 +55,8 @@ RE_VEC2 = re.compile(r"^-?(?:\d+(?:\.\d+)?|\.\d+)/-?(?:\d+(?:\.\d+)?|\.\d+)$")
 RE_INT = re.compile(r"^-?\d+$")
 RE_FLOAT = re.compile(r"^-?(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?$")
 RE_LEVEL_RFA_PREFIX = re.compile(r"^bf1942/levels/[^/]+/", re.IGNORECASE)
+RE_CROSS_LEVEL_REF = re.compile(r"(?:^|[\s\"'(=])((?:\.\.[/\\])*bf1942[/\\]levels[/\\]([^/\\\"'\s]+)[/\\][^\s\"']+)", re.IGNORECASE)
+RE_EXPLICIT_LEVEL_PATH = re.compile(r"(?:^|/)bf1942/levels/([^/]+)/(.+)$", re.IGNORECASE)
 
 # Patterns indicating Battlefield 2 (Refractor 2) contamination
 BF2_CONTAMINATION_RULES: List[Tuple[re.Pattern, str]] = [
@@ -736,6 +738,9 @@ class VFSIndex:
         # Mesh lookup by lowercase stem (e.g. "willy_m1") and relative path under standardmesh/treemesh/aimeshes
         self.mesh_stems: Set[str] = set()
         self.mesh_relpaths: Set[str] = set()
+        self.level_mesh_stems: Set[str] = set()
+        self.level_mesh_relpaths: Set[str] = set()
+        self.level_name: Optional[str] = self.level_dir.name if self.level_dir else None
 
         # In-memory cache of extracted level .rfa texts so we only extract each level .rfa once
         self._rfa_text_cache: Dict[str, str] = {}
@@ -819,6 +824,10 @@ class VFSIndex:
                 for item in listed.get(rfa_str, []):
                     raw_norm = item["norm"]
                     orig = item["path"]
+                    if not self.level_name:
+                        m_lvl = RE_EXPLICIT_LEVEL_PATH.search(raw_norm)
+                        if m_lvl:
+                            self.level_name = m_lvl.group(1)
                     rel = RE_LEVEL_RFA_PREFIX.sub("", raw_norm)
                     entry = VFSEntry(
                         layer="LEVEL",
@@ -829,6 +838,7 @@ class VFSIndex:
                     )
                     self._record_entry(self.level_files, rel, entry)
                     _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
+                    _collect_mesh_from_rel(rel, self.level_mesh_stems, self.level_mesh_relpaths)
 
             # Pre-batch extract all winning .con/.inc files from level .rfa archives (fast!)
             lvl_scripts_by_rfa: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
@@ -851,6 +861,7 @@ class VFSIndex:
                     vfs_entry = VFSEntry(layer="LEVEL", rel_path=rel, source_kind="disk", disk_path=fpath)
                     self._record_entry(self.level_files, rel, vfs_entry)
                     _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
+                    _collect_mesh_from_rel(rel, self.level_mesh_stems, self.level_mesh_relpaths)
 
     def read_entry_text(self, entry: VFSEntry) -> str:
         if entry.source_kind == "disk" and entry.disk_path:
@@ -870,6 +881,26 @@ class VFSIndex:
         cleaned = mesh_ref.strip().strip('"').replace("\\", "/").lstrip("/").lower()
         if not cleaned:
             return True
+
+        m_lvl = RE_EXPLICIT_LEVEL_PATH.search(cleaned)
+        if m_lvl:
+            ref_lvl, sub_rel = m_lvl.group(1), m_lvl.group(2)
+            if self.level_name and ref_lvl.lower() != self.level_name.lower():
+                # Foreign level reference is reported directly via CROSS_LEVEL_DEPENDENCY
+                return True
+            # Explicit path into the current level must exist inside the level's own meshes
+            sub_clean = sub_rel.lstrip("/")
+            for prefix in ("standardmesh/", "treemesh/", "aimeshes/"):
+                if sub_clean.startswith(prefix):
+                    sub_clean = sub_clean[len(prefix):]
+                    break
+            sub_base = sub_clean.rsplit("/", 1)[-1]
+            if sub_clean in self.level_mesh_relpaths or sub_base in self.level_mesh_stems:
+                return True
+            if "." in sub_base and sub_base.rsplit(".", 1)[0] in self.level_mesh_stems:
+                return True
+            return False
+
         if cleaned in self.mesh_stems or cleaned in self.mesh_relpaths:
             return True
         basename = cleaned.rsplit("/", 1)[-1]
@@ -1289,6 +1320,26 @@ class BF42Analyzer:
                     active_block.lines.append(raw_line)
                     active_block.end_line = line_no
                 continue
+
+            # Detect cross-level VFS dependencies (e.g. ../bf1942/levels/other_map/StandardMesh/...)
+            if record_syntax_warnings and layer == "LEVEL" and self.vfs.level_name:
+                cur_lvl_lower = self.vfs.level_name.lower()
+                for m_cl in RE_CROSS_LEVEL_REF.finditer(stripped):
+                    raw_ref_path = m_cl.group(1)
+                    ref_lvl_name = m_cl.group(2)
+                    if ref_lvl_name.lower() != cur_lvl_lower:
+                        self.diagnostics.append(
+                            Diagnostic(
+                                "CROSS_LEVEL_DEPENDENCY",
+                                "WARN",
+                                disp,
+                                line_no,
+                                f"Cross-level dependency on '{ref_lvl_name}': path '{raw_ref_path}' points to another level's archive and will fail if '{ref_lvl_name}.rfa' is not installed.",
+                                abs_str,
+                                rfa_str,
+                                rfa_mem,
+                            )
+                        )
 
             m_run = RE_RUN.match(stripped)
             if m_run:
