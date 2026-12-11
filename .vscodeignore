@@ -12,4 +12,6 @@ Scripts/tools/__pycache__/**
 **/__pycache__/**
 **/*.pyc
 web-docs/**
+docs-web/**
+builds/**
 *.vsix

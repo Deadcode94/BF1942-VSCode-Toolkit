@@ -69,7 +69,7 @@ Only required if you want live Problems validation against game `.rfa` archives,
    npm run package
    ```
    *(Or press `Ctrl+Shift+B` inside VS Code.)*
-2. Open the Command Palette (`Ctrl+Shift+P`) → **Extensions: Install from VSIX...** → select the generated `bf1942-toolkit-*.vsix`.
+2. Open the Command Palette (`Ctrl+Shift+P`) → **Extensions: Install from VSIX...** → select the generated `builds/bf1942-toolkit-*.vsix`.
 3. Run **Developer: Reload Window** to activate the updated build.
 
 ## Project Layout
@@ -78,7 +78,7 @@ Only required if you want live Problems validation against game `.rfa` archives,
 - `syntaxes/`, `language-configs/`, `snippets/` — Clean-room grammars, folding/comment rules, and snippets.
 - `data/mdt-docs.json`, `reference/constants.txt` — Offline MDT + `BF1942_r.exe` documentation, type matrices, and verified engine constants.
 - `Scripts/tools/` — Bundled deterministic Python CLI (`bf42_tool.py`, `rfa_bridge.py`) and doc builder (`build_mdt_docs.py`).
-- `docs/` — Architecture roadmap (`docs/PROJECT_CONTEXT.md`) and verified scripting reference (`docs/knowledge/bf1942-basics.md`).
+- `docs/` — Architecture roadmap (`docs/PROJECT_CONTEXT.md`), verified scripting fundamentals (`docs/knowledge/bf1942-basics.md`), and deep vanilla game reference (`docs/knowledge/vanilla-bf1942/`).
 - `examples/` — Sample `.con`, `.ssc`, and `.rs` files for quick syntax/editor testing.
 
 ## License

@@ -1,7 +1,8 @@
 local-paths.json
-*.vsix
+builds/*.vsix
 docs/doc-urls.txt
 reference/bf_cmd_list/*
 .cache/
 __pycache__/
 *.pyc
+docs-web/*
