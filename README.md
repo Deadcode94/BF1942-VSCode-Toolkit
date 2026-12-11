@@ -1,6 +1,8 @@
 # Battlefield 1942 VS Code Toolkit
 
-A clean-room, zero-dependency VS Code extension and modding toolkit for **Battlefield 1942 (Refractor 1)**.
+A clean-room, MIT-licensed VS Code extension and deterministic modding toolkit for **Battlefield 1942 (Refractor 1)**.
+
+Works out of the box with **zero dependencies** (Tier 1), and optionally layers full **`.rfa` Virtual File System (VFS) validation, cross-archive navigation, and multi-level mod auditing** on top (Tier 2/3).
 
 ## Supported Formats
 
@@ -10,14 +12,33 @@ A clean-room, zero-dependency VS Code extension and modding toolkit for **Battle
 | Sound Scripts | `.ssc` | `newPatch`, `beginEffect`/`endEffect`, `#include`, `#templateLevel`, `@ROOT`/`@RTD`/`@Language` |
 | Material / Shaders | `.rs` | `subshader`/`shader`/`technique`/`pass`/`stage` — scoped safely so Rust `.rs` files are never hijacked (auto-detects BF1942 shaders from leading lines) |
 
-## Editor Features (Zero-Dependency)
+## Tier 1 — Zero-Dependency Editor Features
+
+Everything below works immediately with no Python or external tools required:
 
 - **Offline Engine & MDT Documentation**: Hover tooltips for 2,198 properties (1,760 verified against `BF1942_r.exe` with typed signatures & return types, plus `set`-prefix equivalence), 81 template types, 254 constants/enums with acronym expansions, inline type-mismatch warnings, and `.ssc`/`.rs` keywords.
-- **Per-Type Autocomplete & Signature Help**: Strictly filters `ObjectTemplate.` and `GeometryTemplate.` suggestions to properties legal for the active `create <Type>` (or same-file `active <Name>`), auto-chains value snippets (`CRD` tuples, vectors, enums, booleans), and shows typed parameter hints (`Ctrl+Shift+Space`).
+- **Strict Per-Type Autocomplete & Signature Help**: Filters `ObjectTemplate.` and `GeometryTemplate.` suggestions to properties legal for the active `create <Type>` (or `active <Name>`), auto-chains value snippets (`CRD` tuples, vectors, enums, booleans), and shows typed parameter hints (`Ctrl+Shift+Space`).
 - **Scaffolding Wizard (`BF1942: New...`)**: Multi-step Command Palette wizard (with Back/Forward navigation and file preview) for Vehicles, Static Objects, HandWeapons, Effects, and 3-tier `.ssc` Sound Sets — auto-detecting Level vs Mod context and dynamic `Init.con` hub wiring.
 - **Navigation & Structure**: Outline (`Ctrl+Shift+O`) for `.con`/`.ssc`/`.rs`, block folding for `.con` and `.ssc`, same-file Go-to-Definition (`F12` / `Ctrl+Click`), and clickable local file links (`run`, `include`, `loadSoundScript`, `#include`).
 - **Inline Color Picker**: Live swatches and editing for both `0–255` (`colorRGBAOverTime`, `setCoronaColor`, `setFlareColor`, `Terrain.shadowAmbient`) and `0.0–1.0` float RGB commands (`.con` & `.rs`).
 - **26 Verified Snippets**: New-line-only `.con` blueprints (`bf-veh-*`, `bf-obj-*`, `bf-map-*`, `bf-fx-*`, `bf-wpn-*`, `bf-flow-*`), plus `.ssc` patches/effects and `.rs` subshaders.
+
+## Tier 2/3 — Optional `.rfa` VFS, Live Diagnostics & Mod Auditor
+
+When pointed at your BF1942 install folder and an external copy of `BF1942-Extraction-Readout-Scripts`, the extension unlocks full layered VFS intelligence:
+
+- **Active Mod Selector & Status Bar**: Instantly lists all installed mods from `Mods/*/Init.con` (respecting `game.addModPath` cascades), remembers your mod per level folder (auto-pruned, stored only in VS Code `globalState`), and shows the active mod + error/warning badge in the Status Bar (`BF1942: Select Active Mod`).
+- **Live Problems Panel Diagnostics**: Auto-validates the active unpacked level on save (or on demand via `BF1942: Check Level / Active Script`) against real layered `.rfa` archives (`bf1942` → mod `_00x.rfa` cascade → unpacked level). Catches missing templates/geometries/meshes/`NetworkableInfo`/`LodSelector`/sound scripts, `PROPERTY_TYPE_MISMATCH`, `UNKNOWN_CONSTANT`, `BF2_CONTAMINATION`, `CROSS_LEVEL_DEPENDENCY`, `UNWIRED_LEVEL_OBJECT`, unclosed `if`/`beginrem`, and understands `setRandomGeometries` numbered variants.
+- **Read-Only `.rfa` Navigation (`bf1942-rfa://`)**: `Ctrl+Click` Go-to-Definition and `Shift+F12` Find All References jump straight across your unpacked level, mod `.rfa`s, and base `bf1942` `.rfa`s (opening read-only archive tabs with full syntax highlighting, hover docs, and clickable `run`/`loadSoundScript` links).
+- **External `active <Name>` Intelligence**: Autocomplete, hover locations, and strict per-type property filtering inside `ObjectTemplate.active <Name>` overrides even when the original `create` lives inside a `.rfa`.
+- **Multi-Level Mod Auditor (`BF1942: Audit Mod Levels...`)**: Scans every packed level in a mod's `Archives/bf1942/levels/` (or an unpacked levels folder) for cross-level dependencies and errors, opening a Markdown report with a dependency matrix and clickable `bf1942-rfa://` / `file:///` links.
+
+### Optional `.rfa` Setup
+
+1. Install Python with `python-lzo` (on Windows, `conda install -c conda-forge python-lzo` is the easiest route).
+2. Clone or download `ahrkylien/BF1942-Extraction-Readout-Scripts` locally (kept strictly external as a subprocess so this toolkit remains clean-room MIT).
+3. In VS Code, run `Ctrl+Shift+P` → **`BF1942: Configure Paths & RFA Engine...`** (or edit `bf1942.gameInstallPath`, `bf1942.readoutScriptsPath`, and `bf1942.pythonPath` in VS Code Settings).
+4. Per-layer `.rfa` caches are stored automatically in VS Code's persistent `globalStorage` folder (never inside your map folders) and can be reset anytime via **`BF1942: Clear VFS Cache`**.
 
 ## Build & Install (Local `.vsix`)
 
@@ -31,11 +52,11 @@ A clean-room, zero-dependency VS Code extension and modding toolkit for **Battle
 
 ## Project Layout
 
-- `extension.js`, `scaffold.js`, `package.json` — Core zero-dependency VS Code extension and scaffolding engine.
+- `extension.js`, `scaffold.js`, `vfs_integration.js`, `package.json` — Core zero-dependency VS Code extension, scaffolding wizard, and optional VFS/diagnostics integration.
 - `syntaxes/`, `language-configs/`, `snippets/` — Clean-room grammars, folding/comment rules, and snippets.
-- `data/mdt-docs.json` — Compact offline MDT + `BF1942_r.exe` documentation & type-matrix index.
-- `Scripts/tools/` — Optional Python CLI tooling (`bf42_tool.py` validator/tracer/bundler, `build_mdt_docs.py` doc indexer).
-- `docs/` — Architecture roadmap (`docs/PROJECT_CONTEXT.md`) and scripting reference (`docs/knowledge/bf1942-basics.md`).
+- `data/mdt-docs.json`, `reference/constants.txt` — Offline MDT + `BF1942_r.exe` documentation, type matrices, and verified engine constants.
+- `Scripts/tools/` — Bundled deterministic Python CLI (`bf42_tool.py`, `rfa_bridge.py`) and doc builder (`build_mdt_docs.py`).
+- `docs/` — Architecture roadmap (`docs/PROJECT_CONTEXT.md`) and verified scripting reference (`docs/knowledge/bf1942-basics.md`).
 - `examples/` — Sample `.con`, `.ssc`, and `.rs` files for quick syntax/editor testing.
 
 ## License
