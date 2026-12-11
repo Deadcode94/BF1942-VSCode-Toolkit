@@ -15,7 +15,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 RE_RFA_PATCH_STEM = re.compile(r"^(.*?)(?:_(\d{1,4}))?$")
@@ -75,6 +75,31 @@ try:
             txt = rfa.extract_block(fe.file_info, destination_path=None, as_bytes=False)
             if txt is not False:
                 out[norm] = txt
+        print(json.dumps({"ok": True, "data": out}))
+    elif op == "read_multi_batch":
+        out = {}
+        for rfa_path, wanted_list in req["jobs"].items():
+            try:
+                rfa = RefractorFlatArchive(rfa_path, read=True)
+            except Exception:
+                out[rfa_path] = {}
+                continue
+            by_norm = {}
+            for fe in rfa.file_list:
+                by_norm[fe.path.replace("\\", "/").lstrip("/").lower()] = fe
+            rfa_out = {}
+            for wanted in wanted_list:
+                norm = wanted.replace("\\", "/").lstrip("/").lower()
+                fe = by_norm.get(norm)
+                if fe is None:
+                    continue
+                try:
+                    txt = rfa.extract_block(fe.file_info, destination_path=None, as_bytes=False)
+                except Exception:
+                    txt = False
+                if txt is not False:
+                    rfa_out[norm] = txt
+            out[rfa_path] = rfa_out
         print(json.dumps({"ok": True, "data": out}))
     else:
         print(json.dumps({"ok": False, "code": "UNKNOWN_OP", "error": f"Unknown op: {op}"}))
@@ -295,6 +320,62 @@ def discover_game_archive_layers(
     return layers
 
 
+def discover_mod_levels(
+    game_dir: Path,
+    mod_name: Optional[str] = None,
+) -> Tuple[List[Tuple[str, List[Path]]], Set[str]]:
+    """
+    Discover all packed levels belonging to the target mod (combining base + _00x.rfa patches
+    and any lower-cascade patches for those same levels), plus the set of ALL level names
+    installed across the entire mod cascade (used to check whether a foreign level dependency exists).
+    """
+    mods_dir = _find_subdir_ci(game_dir, "Mods")
+    if mods_dir is None:
+        return ([], set())
+
+    cascade = resolve_mod_cascade(game_dir, mod_name)
+    target_mod = cascade[-1] if cascade else "bf1942"
+
+    by_mod_level: Dict[str, Dict[str, List[Path]]] = {}
+    all_installed: Set[str] = set()
+    display_names: Dict[str, str] = {}
+
+    for mname in cascade:
+        mdir = _find_subdir_ci(mods_dir, mname)
+        if mdir is None:
+            continue
+        arch = _find_subdir_ci(mdir, "Archives")
+        bf_sub = _find_subdir_ci(arch, "bf1942") if arch else None
+        lvl_dir = _find_subdir_ci(bf_sub, "levels") if bf_sub else None
+        if lvl_dir is None:
+            continue
+        mod_map: Dict[str, List[Path]] = {}
+        for p in lvl_dir.iterdir():
+            if not (p.is_file() and p.suffix.lower() == ".rfa"):
+                continue
+            base_stem, _, _ = parse_rfa_patch_key(p)
+            all_installed.add(base_stem)
+            if base_stem not in display_names:
+                # Preserve clean original casing from base stem
+                m = RE_RFA_PATCH_STEM.match(p.stem)
+                display_names[base_stem] = m.group(1) if (m and m.group(2) is not None and m.group(1)) else p.stem
+            mod_map.setdefault(base_stem, []).append(p.resolve())
+        by_mod_level[mname.lower()] = mod_map
+
+    target_stems = sorted(by_mod_level.get(target_mod.lower(), {}).keys())
+    grouped: List[Tuple[str, List[Path]]] = []
+    for stem in target_stems:
+        combined: List[Path] = []
+        for mname in cascade:
+            paths = by_mod_level.get(mname.lower(), {}).get(stem)
+            if paths:
+                combined.extend(sort_rfa_paths(paths))
+        if combined:
+            grouped.append((display_names.get(stem, stem), combined))
+
+    return (grouped, all_installed)
+
+
 def discover_level_rfas(
     game_dir: Path,
     level_name: str,
@@ -458,3 +539,11 @@ class RfaBridge:
                 "internal_paths": internal_paths,
             })
         )
+
+    def read_files_multi_batch(self, jobs: Dict[Path, List[str]]) -> Dict[str, Dict[str, str]]:
+        if not jobs:
+            return {}
+        serialized = {str(p.resolve()): list(paths) for p, paths in jobs.items() if paths}
+        if not serialized:
+            return {}
+        return dict(self._invoke({"op": "read_multi_batch", "jobs": serialized}))

@@ -640,6 +640,87 @@ function prunePromptedLevelsMap(rawData, maxEntries = MAX_REMEMBERED_LEVELS, exi
     return { map, changed };
 }
 
+/**
+ * Format an audit-levels JSON report from bf42_tool.py into a clean Markdown document
+ * with a Cross-Level Dependency Matrix and clickable bf1942-rfa:// / file:/// links.
+ */
+function formatAuditMarkdownReport(report) {
+    const lines = [];
+    const modeLabels = {
+        deps: "Cross-Level Dependencies Only",
+        errors: "Errors & Cross-Level Dependencies",
+        all: "Full Check (Errors & Warnings)"
+    };
+    const modeLabel = modeLabels[report.mode] || report.mode || "deps";
+
+    lines.push(`# BF1942 Mod Level Audit — \`${report.mod || "bf1942"}\``);
+    lines.push("");
+    lines.push(`- **Source:** \`${report.source || ""}\``);
+    lines.push(`- **Mode:** ${modeLabel}`);
+    lines.push(`- **Levels scanned:** ${report.total_levels || 0} (${report.levels_with_issues || 0} with findings, ${report.levels_with_cross_deps || 0} with cross-level dependencies)`);
+    lines.push(`- **Totals:** ${report.total_errors || 0} error(s), ${report.total_warnings || 0} warning(s)`);
+    lines.push("");
+
+    const depGraph = Array.isArray(report.dependency_graph) ? report.dependency_graph : [];
+    if (depGraph.length > 0) {
+        lines.push("## Cross-Level Dependency Matrix");
+        lines.push("");
+        lines.push("| Level | Depends On | Status | Refs |");
+        lines.push("|---|---|---|---|");
+        for (const item of depGraph) {
+            for (const dep of item.depends_on || []) {
+                const status = dep.installed ? "Installed" : "**MISSING**";
+                lines.push(`| \`${item.level}\` | \`${dep.target}\` | ${status} | ${dep.count} |`);
+            }
+        }
+        lines.push("");
+    } else if (report.mode === "deps") {
+        lines.push("No cross-level dependencies found across any scanned level.");
+        lines.push("");
+    }
+
+    const results = Array.isArray(report.results) ? report.results : [];
+    if (results.length > 0) {
+        lines.push("## Findings by Level");
+        lines.push("");
+        const MAX_PER_LEVEL = 60;
+
+        for (const lvl of results) {
+            const archList = Array.isArray(lvl.archives) ? lvl.archives.join(", ") : "";
+            const badge = `${lvl.errors || 0} error(s), ${lvl.warnings || 0} warning(s)`;
+            lines.push(`### \`${lvl.level}\` — ${badge}`);
+            if (archList) {
+                lines.push(`*Archives / Path:* \`${archList}\``);
+                lines.push("");
+            }
+
+            const diags = Array.isArray(lvl.diagnostics) ? lvl.diagnostics : [];
+            const shown = diags.slice(0, MAX_PER_LEVEL);
+            for (const d of shown) {
+                const ln = d.line || 1;
+                const shortFile = String(d.file || "").replace(/^\[LEVEL(?::[^\]]+)?\]\//i, "");
+                let linkStr = `\`${shortFile}:${ln}\``;
+                if (d.rfa_path && d.rfa_member) {
+                    const parts = buildRfaUriComponents(d.rfa_path, d.rfa_member, "LEVEL");
+                    const uriStr = `${parts.scheme}:${encodeURI(parts.path)}?${parts.query}#L${ln}`;
+                    linkStr = `[${shortFile}:${ln}](${uriStr})`;
+                } else if (d.abs_path) {
+                    const fileUri = "file:///" + encodeURI(String(d.abs_path).replace(/\\/g, "/"));
+                    linkStr = `[${shortFile}:${ln}](${fileUri}#L${ln})`;
+                }
+                const sev = d.severity === "ERROR" ? "**ERROR**" : "WARN";
+                lines.push(`- ${sev} \`${d.code}\` ${linkStr} — ${d.message}`);
+            }
+            if (diags.length > MAX_PER_LEVEL) {
+                lines.push(`- *... and ${diags.length - MAX_PER_LEVEL} more finding(s) in \`${lvl.level}\`.*`);
+            }
+            lines.push("");
+        }
+    }
+
+    return lines.join("\n");
+}
+
 // --- VS Code Runtime Controller ---
 
 function createVfsController(vscode, context) {
@@ -1221,6 +1302,167 @@ function createVfsController(vscode, context) {
         }
     }
 
+    async function auditModLevelsCommand() {
+        const cfg = getEffectiveConfig();
+        const mods = cfg.gameInstallPath ? listInstalledModsFast(cfg.gameInstallPath) : [];
+
+        const targetItems = mods.map((m) => ({
+            label: `$(layers) ${m.folder}`,
+            description: `${m.levelRfaCount} packed level .rfa(s)${m.version ? ` · v${m.version}` : ""}`,
+            detail: m.cascade.length > 1 ? `Cascade: ${m.cascade.join(" -> ")}` : "Vanilla BF1942 base levels",
+            kind: "mod",
+            modFolder: m.folder
+        }));
+        targetItems.push({
+            label: "$(folder-opened) Browse unpacked levels folder...",
+            description: "Audit local unpacked level subfolders (each containing Init.con)",
+            detail: "Useful for auditing your external dev folder (e.g. bfdev/bf1942/levels)",
+            kind: "folder"
+        });
+
+        const targetPick = await vscode.window.showQuickPick(targetItems, {
+            title: "BF1942: Audit Mod Levels (Step 1/2 — Target)",
+            placeHolder: "Choose an installed mod to audit or browse an unpacked levels folder"
+        });
+        if (!targetPick) return;
+
+        let chosenMod = state.activeMod || "bf1942";
+        let unpackedLevelsDir = null;
+        if (targetPick.kind === "mod") {
+            chosenMod = targetPick.modFolder;
+        } else {
+            const folderRes = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Unpacked Levels Folder"
+            });
+            if (!folderRes || folderRes.length === 0) return;
+            unpackedLevelsDir = folderRes[0].fsPath;
+            if (mods.length > 1) {
+                const modPick = await vscode.window.showQuickPick(
+                    mods.map((m) => ({ label: m.folder, description: m.version ? `v${m.version}` : "" })),
+                    { title: "Select Mod Context for Unpacked Levels", placeHolder: "Which mod do these unpacked levels belong to?" }
+                );
+                if (!modPick) return;
+                chosenMod = modPick.label;
+            }
+        }
+
+        const modePick = await vscode.window.showQuickPick([
+            {
+                label: "$(references) Cross-Level Dependencies Only (Fast)",
+                description: "Detects ../bf1942/levels/<OtherMap>/... references & missing archives",
+                detail: "Scans all maps quickly without full template resolution",
+                mode: "deps"
+            },
+            {
+                label: "$(error) Errors & Cross-Level Dependencies (Full Check)",
+                description: "Missing templates, syntax errors, BF2 contamination + cross-level deps",
+                detail: "Validates every map against cached bf1942 + mod archives",
+                mode: "errors"
+            },
+            {
+                label: "$(checklist) All Diagnostics — Errors & Warnings (Full Check)",
+                description: "Complete audit including missing meshes, sound scripts & type mismatches",
+                detail: "Most thorough report; reuses cached base/mod layers once across all maps",
+                mode: "all"
+            }
+        ], {
+            title: `BF1942: Audit Mod Levels (Step 2/2 — Scope for '${chosenMod}')`,
+            placeHolder: "Choose what to check"
+        });
+        if (!modePick) return;
+
+        if (!fs.existsSync(toolPath)) {
+            vscode.window.showErrorMessage(`Bundled bf42_tool.py not found at ${toolPath}`);
+            return;
+        }
+
+        const args = [toolPath, ...buildCommonCliArgs(cfg, chosenMod), "audit-levels", "--mode", modePick.mode, "--json"];
+        if (unpackedLevelsDir) {
+            args.push("--levels-dir", unpackedLevelsDir);
+        }
+
+        await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `BF1942: Auditing '${chosenMod}' levels`,
+                cancellable: true
+            },
+            async (progress, token) => {
+                fs.mkdirSync(cacheDir, { recursive: true });
+                const result = await new Promise((resolve) => {
+                    const child = cp.spawn(cfg.pythonPath, args, { windowsHide: true });
+                    let stdoutBuf = "";
+                    let stderrBuf = "";
+                    let errTail = "";
+                    let lastPct = 0;
+
+                    token.onCancellationRequested(() => {
+                        try { child.kill(); } catch (_e) { /* ignore */ }
+                    });
+
+                    child.stdout.on("data", (chunk) => {
+                        stdoutBuf += chunk.toString("utf8");
+                    });
+
+                    child.stderr.on("data", (chunk) => {
+                        const text = chunk.toString("utf8");
+                        stderrBuf += text;
+                        const lines = stderrBuf.split(/\r?\n/);
+                        stderrBuf = lines.pop() || "";
+                        for (const ln of lines) {
+                            const pm = /^PROGRESS\s+(\d+)\/(\d+)\s+(.*)$/.exec(ln.trim());
+                            if (pm) {
+                                const cur = parseInt(pm[1], 10);
+                                const tot = Math.max(1, parseInt(pm[2], 10));
+                                const pct = Math.min(100, Math.round((cur / tot) * 100));
+                                const inc = Math.max(0, pct - lastPct);
+                                lastPct = pct;
+                                progress.report({ increment: inc, message: `(${cur}/${tot}) ${pm[3]}` });
+                            } else if (ln.trim()) {
+                                errTail += ln + "\n";
+                            }
+                        }
+                    });
+
+                    child.on("error", (err) => {
+                        resolve({ cancelled: false, exitCode: -1, stdout: "", stderr: err.message });
+                    });
+
+                    child.on("close", (code) => {
+                        resolve({ cancelled: token.isCancellationRequested, exitCode: code, stdout: stdoutBuf, stderr: errTail + stderrBuf });
+                    });
+                });
+
+                if (result.cancelled) {
+                    vscode.window.showInformationMessage("BF1942 level audit cancelled.");
+                    return;
+                }
+
+                let payload = null;
+                try {
+                    payload = JSON.parse(result.stdout);
+                } catch (_e) {
+                    outputChannel.appendLine(`[BF1942] audit-levels failed (exit ${result.exitCode}): ${result.stderr || result.stdout.slice(0, 400)}`);
+                    vscode.window.showErrorMessage(`BF1942 audit failed. See 'BF1942 Toolkit' Output channel for details.`);
+                    outputChannel.show(true);
+                    return;
+                }
+
+                if (payload.ok === false) {
+                    vscode.window.showWarningMessage(`BF1942 audit failed: ${payload.error || payload.code}`);
+                    return;
+                }
+
+                const md = formatAuditMarkdownReport(payload);
+                const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
+                await vscode.window.showTextDocument(doc, { preview: false });
+            }
+        );
+    }
+
     async function handleActiveDocument(doc) {
         updateStatusBar();
         if (!doc || doc.uri.scheme !== "file" || doc.languageId !== "bf1942") return;
@@ -1348,6 +1590,7 @@ function createVfsController(vscode, context) {
     const subCmdMod = vscode.commands.registerCommand("bf1942.selectMod", selectModCommand);
     const subCmdCheck = vscode.commands.registerCommand("bf1942.checkLevel", () => runCheck(null, { silent: false }));
     const subCmdClear = vscode.commands.registerCommand("bf1942.clearCache", clearCacheCommand);
+    const subCmdAudit = vscode.commands.registerCommand("bf1942.auditModLevels", auditModLevelsCommand);
 
     const subActiveEditor = vscode.window.onDidChangeActiveTextEditor((ed) => {
         handleActiveDocument(ed ? ed.document : null);
@@ -1374,7 +1617,7 @@ function createVfsController(vscode, context) {
 
     context.subscriptions.push(
         diagnosticCollection, outputChannel, statusBarItem,
-        subRfaProvider, subCmdConfig, subCmdMod, subCmdCheck, subCmdClear,
+        subRfaProvider, subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit,
         subActiveEditor, subSave, subCfgChange
     );
 
@@ -1511,5 +1754,6 @@ module.exports = {
     resolveExternalSymbolCompletions,
     pruneLevelModMap,
     prunePromptedLevelsMap,
+    formatAuditMarkdownReport,
     createVfsController
 };

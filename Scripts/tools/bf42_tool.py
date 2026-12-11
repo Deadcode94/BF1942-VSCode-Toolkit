@@ -27,6 +27,7 @@ from rfa_bridge import (  # noqa: E402
     RfaBridgeError,
     discover_game_archive_layers,
     discover_level_rfas,
+    discover_mod_levels,
     list_installed_mods,
     load_local_paths_config,
     normalize_rfa_member,
@@ -716,6 +717,9 @@ class VFSIndex:
         level_rfas: Optional[List[Path]] = None,
         rfa_bridge: Optional[RfaBridge] = None,
         cache_mgr: Optional[LayerCacheManager] = None,
+        preloaded_base: Optional["VFSIndex"] = None,
+        preloaded_rfa_listings: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+        preloaded_rfa_texts: Optional[Dict[str, Dict[str, str]]] = None,
     ) -> None:
         self.base_dirs = [d.resolve() for d in (base_dirs or [])]
         self.level_dir = level_dir.resolve() if level_dir else None
@@ -723,21 +727,24 @@ class VFSIndex:
         self.level_rfas = sort_rfa_paths([p.resolve() for p in (level_rfas or [])])
         self.rfa_bridge = rfa_bridge
         self.cache_mgr = cache_mgr or LayerCacheManager(enabled=True)
+        self._preloaded_base = preloaded_base
+        self._preloaded_rfa_listings = preloaded_rfa_listings
+        self._preloaded_rfa_texts = preloaded_rfa_texts
 
         # Winning normalized rel_lower -> VFSEntry
-        self.base_files: Dict[str, VFSEntry] = {}
+        self.base_files: Dict[str, VFSEntry] = preloaded_base.base_files if preloaded_base else {}
         self.level_files: Dict[str, VFSEntry] = {}
 
         # Override/shadow history per rel_lower (lowest -> highest) for vfs-resolve diagnostics
         self.layer_history: Dict[str, List[VFSEntry]] = defaultdict(list)
 
         # Pre-parsed per-file summaries loaded from per-layer RFA caches: (layer, rel_lower) -> summary
-        self.cached_parsed: Dict[Tuple[str, str], Dict[str, Any]] = {}
-        self.cache_stats: List[Dict[str, Any]] = []
+        self.cached_parsed: Dict[Tuple[str, str], Dict[str, Any]] = preloaded_base.cached_parsed if preloaded_base else {}
+        self.cache_stats: List[Dict[str, Any]] = list(preloaded_base.cache_stats) if preloaded_base else []
 
         # Mesh lookup by lowercase stem (e.g. "willy_m1") and relative path under standardmesh/treemesh/aimeshes
-        self.mesh_stems: Set[str] = set()
-        self.mesh_relpaths: Set[str] = set()
+        self.mesh_stems: Set[str] = set(preloaded_base.mesh_stems) if preloaded_base else set()
+        self.mesh_relpaths: Set[str] = set(preloaded_base.mesh_relpaths) if preloaded_base else set()
         self.level_mesh_stems: Set[str] = set()
         self.level_mesh_relpaths: Set[str] = set()
         self.level_name: Optional[str] = self.level_dir.name if self.level_dir else None
@@ -753,72 +760,76 @@ class VFSIndex:
 
     def _index_all(self) -> None:
         # 1. Base / Mod .rfa layers (lowest -> highest, per-layer cached)
-        for layer_label, rfa_paths in self.rfa_layers:
-            if not rfa_paths:
-                continue
-            if self.rfa_bridge is None:
-                raise RfaBridgeError("RFA_BACKEND_UNAVAILABLE", "RfaBridge is required to read .rfa layers.")
-            layer_data, hit = self.cache_mgr.load_or_build_layer(layer_label, rfa_paths, self.rfa_bridge)
-            self.cache_stats.append({
-                "layer": layer_label,
-                "archives": len(rfa_paths),
-                "files": len(layer_data.get("files", {})),
-                "cache_hit": hit,
-            })
-            self.mesh_stems.update(layer_data.get("mesh_stems", []))
-            self.mesh_relpaths.update(layer_data.get("mesh_relpaths", []))
+        if self._preloaded_base is None:
+            for layer_label, rfa_paths in self.rfa_layers:
+                if not rfa_paths:
+                    continue
+                if self.rfa_bridge is None:
+                    raise RfaBridgeError("RFA_BACKEND_UNAVAILABLE", "RfaBridge is required to read .rfa layers.")
+                layer_data, hit = self.cache_mgr.load_or_build_layer(layer_label, rfa_paths, self.rfa_bridge)
+                self.cache_stats.append({
+                    "layer": layer_label,
+                    "archives": len(rfa_paths),
+                    "files": len(layer_data.get("files", {})),
+                    "cache_hit": hit,
+                })
+                self.mesh_stems.update(layer_data.get("mesh_stems", []))
+                self.mesh_relpaths.update(layer_data.get("mesh_relpaths", []))
 
-            for rel, pair in layer_data.get("files", {}).items():
-                rfa_str, orig_member = pair[0], pair[1]
-                entry = VFSEntry(
-                    layer=layer_label,
-                    rel_path=rel,
-                    source_kind="rfa",
-                    rfa_path=Path(rfa_str),
-                    rfa_member=orig_member,
-                )
-                self._record_entry(self.base_files, rel, entry)
+                for rel, pair in layer_data.get("files", {}).items():
+                    rfa_str, orig_member = pair[0], pair[1]
+                    entry = VFSEntry(
+                        layer=layer_label,
+                        rel_path=rel,
+                        source_kind="rfa",
+                        rfa_path=Path(rfa_str),
+                        rfa_member=orig_member,
+                    )
+                    self._record_entry(self.base_files, rel, entry)
 
-            for rel, summary in layer_data.get("parsed", {}).items():
-                self.cached_parsed[(layer_label, rel)] = summary
+                for rel, summary in layer_data.get("parsed", {}).items():
+                    self.cached_parsed[(layer_label, rel)] = summary
 
-        # 2. Unpacked --base directories (layered on top of .rfa base layers if both given)
-        for idx, bdir in enumerate(self.base_dirs):
-            label = "BASE" if len(self.base_dirs) == 1 else f"BASE_{idx + 1}"
-            if not bdir.exists():
-                continue
+            # 2. Unpacked --base directories (layered on top of .rfa base layers if both given)
+            for idx, bdir in enumerate(self.base_dirs):
+                label = "BASE" if len(self.base_dirs) == 1 else f"BASE_{idx + 1}"
+                if not bdir.exists():
+                    continue
 
-            asset_roots: List[Path] = []
-            try:
-                for entry in bdir.iterdir():
-                    if entry.is_dir() and entry.name.lower() in BASE_ASSET_SUBDIRS:
-                        asset_roots.append(entry)
-                bf_game = bdir / "bf1942" / "game"
-                if bf_game.is_dir():
-                    asset_roots.append(bf_game)
-            except OSError:
-                pass
+                asset_roots: List[Path] = []
+                try:
+                    for entry in bdir.iterdir():
+                        if entry.is_dir() and entry.name.lower() in BASE_ASSET_SUBDIRS:
+                            asset_roots.append(entry)
+                    bf_game = bdir / "bf1942" / "game"
+                    if bf_game.is_dir():
+                        asset_roots.append(bf_game)
+                except OSError:
+                    pass
 
-            walk_targets = asset_roots if asset_roots else [bdir]
-            prefix_as_objects = (not asset_roots and bdir.name.lower().startswith("objects"))
+                walk_targets = asset_roots if asset_roots else [bdir]
+                prefix_as_objects = (not asset_roots and bdir.name.lower().startswith("objects"))
 
-            for target in walk_targets:
-                for root, _, files in os.walk(target):
-                    root_path = Path(root)
-                    for fname in files:
-                        fpath = root_path / fname
-                        rel = fpath.relative_to(bdir).as_posix().lower()
-                        if prefix_as_objects and not rel.startswith("objects/"):
-                            rel = f"objects/{rel}"
-                        vfs_entry = VFSEntry(layer=label, rel_path=rel, source_kind="disk", disk_path=fpath)
-                        self._record_entry(self.base_files, rel, vfs_entry)
-                        _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
+                for target in walk_targets:
+                    for root, _, files in os.walk(target):
+                        root_path = Path(root)
+                        for fname in files:
+                            fpath = root_path / fname
+                            rel = fpath.relative_to(bdir).as_posix().lower()
+                            if prefix_as_objects and not rel.startswith("objects/"):
+                                rel = f"objects/{rel}"
+                            vfs_entry = VFSEntry(layer=label, rel_path=rel, source_kind="disk", disk_path=fpath)
+                            self._record_entry(self.base_files, rel, vfs_entry)
+                            _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
 
         # 3. Packed level .rfa archives (e.g., aberdeen.rfa -> aberdeen_003.rfa)
         if self.level_rfas:
-            if self.rfa_bridge is None:
-                raise RfaBridgeError("RFA_BACKEND_UNAVAILABLE", "RfaBridge is required to read level .rfa archives.")
-            listed = self.rfa_bridge.list_entries_multi(self.level_rfas)
+            if self._preloaded_rfa_listings is not None:
+                listed = self._preloaded_rfa_listings
+            else:
+                if self.rfa_bridge is None:
+                    raise RfaBridgeError("RFA_BACKEND_UNAVAILABLE", "RfaBridge is required to read level .rfa archives.")
+                listed = self.rfa_bridge.list_entries_multi(self.level_rfas)
             for rfa_path in self.level_rfas:
                 rfa_str = str(rfa_path.resolve())
                 for item in listed.get(rfa_str, []):
@@ -846,7 +857,12 @@ class VFSIndex:
                 if entry.source_kind == "rfa" and entry.rfa_path and entry.rfa_member and entry.suffix in (".con", ".inc"):
                     lvl_scripts_by_rfa[str(entry.rfa_path.resolve())].append((normalize_rfa_member(entry.rfa_member), entry.unique_id()))
             for rfa_str, pairs in lvl_scripts_by_rfa.items():
-                batch = self.rfa_bridge.read_files_batch(Path(rfa_str), [p[0] for p in pairs])
+                if self._preloaded_rfa_texts is not None and rfa_str in self._preloaded_rfa_texts:
+                    batch = self._preloaded_rfa_texts[rfa_str]
+                else:
+                    if self.rfa_bridge is None:
+                        raise RfaBridgeError("RFA_BACKEND_UNAVAILABLE", "RfaBridge is required to read level .rfa archives.")
+                    batch = self.rfa_bridge.read_files_batch(Path(rfa_str), [p[0] for p in pairs])
                 for norm_member, uid in pairs:
                     if norm_member in batch:
                         self._rfa_text_cache[uid] = batch[norm_member]
@@ -1028,16 +1044,29 @@ class BF42Analyzer:
         vfs: VFSIndex,
         ref: Optional[ReferenceData] = None,
         strict_mdt: bool = False,
+        base_snapshot: Optional["BF42Analyzer"] = None,
     ) -> None:
         self.vfs = vfs
-        self.ref = ref or ReferenceData()
+        self.ref = ref or (base_snapshot.ref if base_snapshot else ReferenceData())
         self.strict_mdt = strict_mdt
 
-        self.object_templates: Dict[str, TemplateRecord] = {}
-        self.geometry_templates: Dict[str, TemplateRecord] = {}
-        self.networkable_infos: Dict[str, TemplateRecord] = {}
-        self.lod_selectors: Dict[str, TemplateRecord] = {}
-        self.ai_templates: Dict[str, TemplateRecord] = {}
+        if base_snapshot is not None:
+            self.object_templates: Dict[str, TemplateRecord] = dict(base_snapshot.object_templates)
+            self.geometry_templates: Dict[str, TemplateRecord] = dict(base_snapshot.geometry_templates)
+            self.networkable_infos: Dict[str, TemplateRecord] = dict(base_snapshot.networkable_infos)
+            self.lod_selectors: Dict[str, TemplateRecord] = dict(base_snapshot.lod_selectors)
+            self.ai_templates: Dict[str, TemplateRecord] = dict(base_snapshot.ai_templates)
+            self._shared_records: Set[int] = set()
+            for reg in (self.object_templates, self.geometry_templates, self.networkable_infos, self.lod_selectors, self.ai_templates):
+                for rec in reg.values():
+                    self._shared_records.add(id(rec))
+        else:
+            self.object_templates = {}
+            self.geometry_templates = {}
+            self.networkable_infos = {}
+            self.lod_selectors = {}
+            self.ai_templates = {}
+            self._shared_records = set()
 
         self.placed_objects: List[Tuple[str, str, int, str, str, str]] = []  # (tpl_lower, disp, line, abs, rfa, member)
         self.diagnostics: List[Diagnostic] = []
@@ -1592,6 +1621,22 @@ class BF42Analyzer:
         if key not in registry:
             registry[key] = TemplateRecord(name=display_name, kind=kind, template_type=t_type)
         rec = registry[key]
+        if id(rec) in self._shared_records:
+            rec = TemplateRecord(
+                name=rec.name,
+                kind=rec.kind,
+                template_type=rec.template_type,
+                defined_layers=list(rec.defined_layers),
+                blocks=list(rec.blocks),
+                children=list(rec.children),
+                geometries=list(rec.geometries),
+                networkables=list(rec.networkables),
+                lod_selectors=list(rec.lod_selectors),
+                sound_scripts=list(rec.sound_scripts),
+                ai_templates=list(rec.ai_templates),
+                mesh_files=list(rec.mesh_files),
+            )
+            registry[key] = rec
         if t_type and not rec.template_type:
             rec.template_type = t_type
 
@@ -2014,6 +2059,280 @@ class BF42Analyzer:
         return "\n".join(out)
 
 
+# --- Multi-Level Mod Auditor ---
+
+def _scan_text_cross_level_deps(text: str, current_level_name: str) -> List[Tuple[int, str, str]]:
+    """Fast scanner for non-comment foreign bf1942/levels/<OtherMap>/... references."""
+    cur_lower = current_level_name.lower()
+    in_block = False
+    hits: List[Tuple[int, str, str]] = []
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if in_block:
+            if RE_END_REM.match(stripped):
+                in_block = False
+            continue
+        if not stripped or RE_LINE_COMMENT.match(stripped):
+            continue
+        if RE_BEGIN_REM.match(stripped):
+            in_block = True
+            continue
+        if RE_END_REM.match(stripped):
+            continue
+        for m in RE_CROSS_LEVEL_REF.finditer(stripped):
+            raw_path = m.group(1)
+            ref_lvl = m.group(2)
+            if ref_lvl.lower() != cur_lower:
+                hits.append((line_no, ref_lvl, raw_path))
+    return hits
+
+
+def run_audit_levels(
+    bridge: RfaBridge,
+    cache_mgr: LayerCacheManager,
+    mode: str = "deps",
+    game_dir: Optional[Path] = None,
+    mod_name: Optional[str] = None,
+    levels_dir: Optional[Path] = None,
+    strict_mdt: bool = False,
+) -> Dict[str, Any]:
+    """
+    Audit every level in a mod's Archives/bf1942/levels/ folder (or an unpacked --levels-dir)
+    for cross-level dependencies and/or full validation diagnostics.
+    Emits 'PROGRESS i/total level_name' lines to stderr for live UI progress tracking.
+    """
+    active_mod = mod_name or "bf1942"
+    installed_levels: Set[str] = set()
+    # Targets: list of (level_name, rfa_paths_or_empty, disk_dir_or_None)
+    targets: List[Tuple[str, List[Path], Optional[Path]]] = []
+    source_label = ""
+
+    if levels_dir is not None:
+        ldir = levels_dir.resolve()
+        source_label = str(ldir)
+        if game_dir:
+            _, installed_levels = discover_mod_levels(game_dir, active_mod)
+        if ldir.is_dir():
+            for child in sorted(ldir.iterdir(), key=lambda p: p.name.lower()):
+                if not child.is_dir():
+                    continue
+                has_init = any(p.is_file() and p.name.lower() == "init.con" for p in child.iterdir())
+                if has_init:
+                    installed_levels.add(child.name.lower())
+                    targets.append((child.name, [], child.resolve()))
+    elif game_dir is not None:
+        grouped, installed_levels = discover_mod_levels(game_dir, active_mod)
+        source_label = f"{game_dir.resolve()} (Mod: {active_mod})"
+        for lvl_name, rfas in grouped:
+            targets.append((lvl_name, rfas, None))
+    else:
+        raise ValueError("Provide --game-dir or --levels-dir for audit-levels.")
+
+    total = len(targets)
+    all_rfa_paths: List[Path] = []
+    for _, rfas, _ in targets:
+        all_rfa_paths.extend(rfas)
+
+    # 1. Batch-list all packed level .rfa headers in ONE subprocess call (header-only, ~0.2s)
+    rfa_listings: Dict[str, List[Dict[str, Any]]] = {}
+    if all_rfa_paths:
+        print(f"PROGRESS 0/{total} Listing {len(all_rfa_paths)} level archive headers...", file=sys.stderr, flush=True)
+        rfa_listings = bridge.list_entries_multi(all_rfa_paths)
+
+    # 2. If full validation mode ('errors' or 'all'), load base+mod cache ONCE and snapshot analyzer
+    base_vfs: Optional[VFSIndex] = None
+    base_analyzer: Optional[BF42Analyzer] = None
+    ref_data: Optional[ReferenceData] = None
+    if mode in ("errors", "all") and game_dir:
+        print(f"PROGRESS 0/{total} Loading base/mod VFS ({active_mod})...", file=sys.stderr, flush=True)
+        rfa_layers = discover_game_archive_layers(game_dir, active_mod)
+        base_vfs = VFSIndex(rfa_layers=rfa_layers, rfa_bridge=bridge, cache_mgr=cache_mgr)
+        ref_data = ReferenceData()
+        base_analyzer = BF42Analyzer(base_vfs, ref=ref_data, strict_mdt=strict_mdt)
+        if base_vfs.base_files:
+            base_analyzer.load_base_objects()
+
+    # 3. Process levels in chunks of 12 so batched multi-RFA extraction is blazing fast AND gives smooth progress
+    chunk_size = 12
+    results: List[Dict[str, Any]] = []
+    dep_graph: List[Dict[str, Any]] = []
+    total_errors = 0
+    total_warnings = 0
+    levels_with_cross_deps = 0
+    done_count = 0
+
+    for start_idx in range(0, total, chunk_size):
+        chunk = targets[start_idx:start_idx + chunk_size]
+
+        # Collect winning .con/.inc members per .rfa across this chunk
+        chunk_jobs: Dict[Path, List[str]] = defaultdict(list)
+        chunk_winning_scripts: Dict[str, Dict[str, Tuple[Path, str, str]]] = {}  # lvl -> {rel: (rfa_path, orig_member, norm_member)}
+
+        for lvl_name, rfas, disk_dir in chunk:
+            if not rfas:
+                continue
+            winning: Dict[str, Tuple[Path, str, str]] = {}
+            for rfa_p in rfas:
+                rfa_str = str(rfa_p.resolve())
+                for item in rfa_listings.get(rfa_str, []):
+                    norm_m = item["norm"]
+                    orig_m = item["path"]
+                    rel = RE_LEVEL_RFA_PREFIX.sub("", norm_m)
+                    if rel.endswith((".con", ".inc")):
+                        winning[rel] = (rfa_p, orig_m, norm_m)
+            chunk_winning_scripts[lvl_name] = winning
+            for _, _, norm_m in winning.values():
+                pass
+            by_rfa: Dict[Path, Set[str]] = defaultdict(set)
+            for rfa_p, _, norm_m in winning.values():
+                by_rfa[rfa_p].add(norm_m)
+            for rfa_p, members in by_rfa.items():
+                chunk_jobs[rfa_p].extend(sorted(members))
+
+        chunk_texts: Dict[str, Dict[str, str]] = bridge.read_files_multi_batch(chunk_jobs) if chunk_jobs else {}
+
+        for lvl_name, rfas, disk_dir in chunk:
+            done_count += 1
+            print(f"PROGRESS {done_count}/{total} {lvl_name}", file=sys.stderr, flush=True)
+
+            diags_dicts: List[Dict[str, Any]] = []
+            cross_dep_counts: Dict[str, int] = defaultdict(int)
+            cross_dep_names: Dict[str, str] = {}
+
+            if mode == "deps":
+                if disk_dir is not None:
+                    for root, _, files in os.walk(disk_dir):
+                        for fname in files:
+                            if not fname.lower().endswith((".con", ".inc")):
+                                continue
+                            fpath = Path(root) / fname
+                            rel = fpath.relative_to(disk_dir).as_posix()
+                            try:
+                                txt = fpath.read_text(encoding="utf-8", errors="replace")
+                            except OSError:
+                                continue
+                            for ln, ref_lvl, raw_p in _scan_text_cross_level_deps(txt, lvl_name):
+                                rl_key = ref_lvl.lower()
+                                cross_dep_counts[rl_key] += 1
+                                cross_dep_names.setdefault(rl_key, ref_lvl)
+                                inst = rl_key in installed_levels
+                                status_txt = "installed in mod" if inst else "NOT installed in mod!"
+                                diags_dicts.append({
+                                    "code": "CROSS_LEVEL_DEPENDENCY",
+                                    "severity": "WARN",
+                                    "file": f"[LEVEL]/{rel}",
+                                    "line": ln,
+                                    "message": f"Depends on level '{ref_lvl}' ({status_txt}): '{raw_p}'",
+                                    "abs_path": str(fpath.resolve()),
+                                    "target_level": ref_lvl,
+                                    "target_installed": inst,
+                                    "raw_path": raw_p,
+                                })
+                else:
+                    winning = chunk_winning_scripts.get(lvl_name, {})
+                    for rel, (rfa_p, orig_m, norm_m) in sorted(winning.items()):
+                        rfa_str = str(rfa_p.resolve())
+                        txt = chunk_texts.get(rfa_str, {}).get(norm_m, "")
+                        if not txt:
+                            continue
+                        for ln, ref_lvl, raw_p in _scan_text_cross_level_deps(txt, lvl_name):
+                            rl_key = ref_lvl.lower()
+                            cross_dep_counts[rl_key] += 1
+                            cross_dep_names.setdefault(rl_key, ref_lvl)
+                            inst = rl_key in installed_levels
+                            status_txt = "installed in mod" if inst else "NOT installed in mod!"
+                            diags_dicts.append({
+                                "code": "CROSS_LEVEL_DEPENDENCY",
+                                "severity": "WARN",
+                                "file": f"[LEVEL:{rfa_p.name}]/{rel}",
+                                "line": ln,
+                                "message": f"Depends on level '{ref_lvl}' ({status_txt}): '{raw_p}'",
+                                "rfa_path": rfa_str,
+                                "rfa_member": orig_m,
+                                "target_level": ref_lvl,
+                                "target_installed": inst,
+                                "raw_path": raw_p,
+                            })
+            else:
+                # Full check ('errors' or 'all') reusing preloaded base VFS + base analyzer snapshot
+                lvl_vfs = VFSIndex(
+                    level_dir=disk_dir,
+                    level_rfas=rfas,
+                    rfa_bridge=bridge,
+                    cache_mgr=cache_mgr,
+                    preloaded_base=base_vfs,
+                    preloaded_rfa_listings=rfa_listings if rfas else None,
+                    preloaded_rfa_texts=chunk_texts if rfas else None,
+                )
+                if not lvl_vfs.level_name:
+                    lvl_vfs.level_name = lvl_name
+                lvl_analyzer = BF42Analyzer(lvl_vfs, ref=ref_data, strict_mdt=strict_mdt, base_snapshot=base_analyzer)
+                if lvl_vfs.level_files:
+                    lvl_analyzer.load_level()
+                    lvl_analyzer.validate_references()
+
+                for d in lvl_analyzer.diagnostics:
+                    if d.code == "CROSS_LEVEL_DEPENDENCY":
+                        m_ref = RE_CROSS_LEVEL_REF.search(d.message)
+                        ref_lvl = m_ref.group(2) if m_ref else ""
+                        if ref_lvl:
+                            rl_key = ref_lvl.lower()
+                            cross_dep_counts[rl_key] += 1
+                            cross_dep_names.setdefault(rl_key, ref_lvl)
+                    if mode == "errors" and d.severity != "ERROR" and d.code != "CROSS_LEVEL_DEPENDENCY":
+                        continue
+                    dd = d.to_dict()
+                    if d.code == "CROSS_LEVEL_DEPENDENCY":
+                        m_ref = RE_CROSS_LEVEL_REF.search(d.message)
+                        if m_ref:
+                            rl = m_ref.group(2)
+                            dd["target_level"] = rl
+                            dd["target_installed"] = rl.lower() in installed_levels
+                    diags_dicts.append(dd)
+
+            err_cnt = sum(1 for d in diags_dicts if d["severity"] == "ERROR")
+            warn_cnt = sum(1 for d in diags_dicts if d["severity"] == "WARN")
+            total_errors += err_cnt
+            total_warnings += warn_cnt
+
+            dep_entries = [
+                {
+                    "target": cross_dep_names[k],
+                    "installed": k in installed_levels,
+                    "count": cross_dep_counts[k],
+                }
+                for k in sorted(cross_dep_counts.keys())
+            ]
+            if dep_entries:
+                levels_with_cross_deps += 1
+                dep_graph.append({"level": lvl_name, "depends_on": dep_entries})
+
+            if diags_dicts:
+                results.append({
+                    "level": lvl_name,
+                    "archives": [p.name for p in rfas] if rfas else [str(disk_dir)],
+                    "errors": err_cnt,
+                    "warnings": warn_cnt,
+                    "depends_on": dep_entries,
+                    "diagnostics": diags_dicts,
+                })
+
+    return {
+        "ok": True,
+        "mod": active_mod,
+        "source": source_label,
+        "mode": mode,
+        "total_levels": total,
+        "levels_with_issues": len(results),
+        "levels_with_cross_deps": levels_with_cross_deps,
+        "total_errors": total_errors,
+        "total_warnings": total_warnings,
+        "installed_levels_count": len(installed_levels),
+        "dependency_graph": dep_graph,
+        "results": results,
+    }
+
+
 # --- Schema Extractor ---
 
 def infer_arg_type(token: str) -> str:
@@ -2162,6 +2481,11 @@ def main() -> int:
     p_mods = subparsers.add_parser("list-mods", help="List installed mods under --game-dir/Mods (reads Init.con metadata & addModPath cascade).")
     p_mods.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
+    p_audit = subparsers.add_parser("audit-levels", help="Audit all levels in a mod's levels/ folder (or --levels-dir) for cross-level dependencies and errors.")
+    p_audit.add_argument("--mode", choices=["deps", "errors", "all"], default="deps", help="Audit mode: 'deps' (fast cross-level scan), 'errors' (errors + cross-deps), or 'all'.")
+    p_audit.add_argument("--levels-dir", type=Path, default=None, help="Optional unpacked levels directory containing level subfolders (instead of packed mod levels).")
+    p_audit.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
     args = parser.parse_args()
     bridge = RfaBridge(readout_dir=args.readout_dir, python_exe=args.rfa_python)
 
@@ -2227,6 +2551,47 @@ def main() -> int:
                 ver = f" v{m['version']}" if m.get("version") else ""
                 cascade = " -> ".join(m.get("cascade") or [])
                 print(f"{m['folder']:<18}{ver:<16} [{m['archive_count']} rfa, {m['level_rfa_count']} levels]  ({cascade})")
+        return 0
+
+    if args.command == "audit-levels":
+        gdir = args.game_dir or (load_local_game_install_path() if args.use_local_paths else None)
+        if not gdir and not args.levels_dir:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": "GAME_DIR_REQUIRED", "error": "Pass --game-dir <path>, --levels-dir <path>, or --use-local-paths."}))
+            else:
+                print("[GAME_DIR_REQUIRED] Pass --game-dir <path>, --levels-dir <path>, or --use-local-paths.", file=sys.stderr)
+            return 2
+        cache_mgr = LayerCacheManager(cache_dir=args.cache_dir, enabled=not args.no_cache)
+        try:
+            report = run_audit_levels(
+                bridge=bridge,
+                cache_mgr=cache_mgr,
+                mode=args.mode,
+                game_dir=gdir,
+                mod_name=args.mod,
+                levels_dir=args.levels_dir,
+                strict_mdt=args.strict_mdt,
+            )
+        except RfaBridgeError as exc:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}))
+            else:
+                print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+            return 2
+        if args.as_json:
+            print(json.dumps(report, separators=(",", ":")))
+        else:
+            print(
+                f"Audited {report['total_levels']} level(s) [mod={report['mod']}, mode={report['mode']}]: "
+                f"{report['levels_with_issues']} with findings, {report['levels_with_cross_deps']} with cross-level deps, "
+                f"{report['total_errors']} error(s), {report['total_warnings']} warning(s)."
+            )
+            for item in report["dependency_graph"]:
+                deps = ", ".join(
+                    f"{d['target']} ({'OK' if d['installed'] else 'MISSING!'} x{d['count']})"
+                    for d in item["depends_on"]
+                )
+                print(f"  {item['level']} -> {deps}")
         return 0
 
     # Resolve game_dir / base_dirs / rfa_layers / level_rfas
