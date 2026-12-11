@@ -24,6 +24,7 @@ BF1942 uses **three main textual scripting formats** (everything else — `.rfa`
 - **Attaching children:** `ObjectTemplate.addTemplate <ChildName>` bolts an instance of `<ChildName>` onto the currently active parent. Immediately following `ObjectTemplate.setPosition X/Y/Z` and `ObjectTemplate.setRotation Yaw/Pitch/Roll` apply to that **most recently added child** (relative to the parent).
 - **Deferred name resolution:** `addTemplate` only stores a name string while parsing; templates are linked after scripts load. A parent can reference a child defined lower in the file (or in another file), and one blueprint (e.g., `WillyCamera`) can be reused on multiple seats at different positions.
 - **Indexed child edits:** Existing child slots on a parent can be re-selected or deleted by index with `setActiveTemplate <idx>` and `removeTemplate <idx>`.
+- **Randomized geometry variants (`setRandomGeometries`):** Calling `ObjectTemplate.setRandomGeometries <N>` right after `ObjectTemplate.addTemplate <BaseName>` modifies that child reference so the engine does **not** load a template literally named `<BaseName>` — instead it randomly picks from numbered templates `<BaseName>1`, `<BaseName>2`, …, `<BaseName>N` on spawn (used in vanilla BF1942 for soldier heads like `BritSoldierComplexHead1..3` and in custom maps for multi-color vehicle skins).
 
 ### Distinct Reference Commands (Don't Confuse Them)
 - `ObjectTemplate.addTemplate <Name>` — Permanently attaches a child part to a parent object when spawned.
@@ -143,8 +144,8 @@ ControlPoint (capture radius, team, spawnGroupId)
 BF1942 merges archives into a single Virtual File System (VFS) where **later/higher layers override earlier ones** on matching paths:
 1. **Base `bf1942` archives** (`Objects.rfa`, `StandardMesh.rfa`, `bf1942/levels/<Level>.rfa`, etc.).
 2. **Numbered patch archives** stacked in ascending order (`<Archive>_001.rfa`, `<Archive>_002.rfa`, ...) — higher patch numbers override lower numbers and the base `.rfa` (used for both official game patches and level patches like `<Level>_001.rfa`).
-3. **Active Mod archives** (`Mods/<ModName>/Archives/...` + their `_00x.rfa` patches) override base `bf1942`.
-4. **Map-embedded files & unpacked dev overrides** take highest priority when active for that level.
+3. **Active Mod archives** (`Mods/<ModName>/Archives/...` + their `_00x.rfa` patches) override base `bf1942`, following the mod's `Mods/<ModName>/Init.con` `game.addModPath` cascade order (supporting multi-mod sub-mod chains).
+4. **Map-embedded files & unpacked dev overrides** take highest priority when active for that level. *(Keep unpacked dev level folders outside `Mods/` — leaving loose unpacked level folders inside the game install can break BF1942.)*
 
 ### Common Silent Pitfalls
 - **Unwired map object:** Dropping a vehicle folder into `levels/<Level>/Objects/` without chaining it from `Init.con` → `Objects/objects.con` (or `objects/run.con`) → `<Name>/<Name>.con` causes the engine to silently ignore it.

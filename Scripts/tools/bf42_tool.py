@@ -34,7 +34,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 2
+CACHE_SCHEMA_VERSION = 3
 
 # --- Regex Patterns ---
 
@@ -504,6 +504,15 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                 cur_obj["end"] = line_no
                 if method_name == "addtemplate" and len(args) >= 1:
                     cur_obj["ch"].append([args[0].lower(), line_no, "addTemplate"])
+                elif method_name in ("setrandomgeometries", "randomgeometries") and len(args) >= 1 and RE_INT.match(args[0]):
+                    count = int(args[0])
+                    if 2 <= count <= 64:
+                        for idx in range(len(cur_obj["ch"]) - 1, -1, -1):
+                            if cur_obj["ch"][idx][2] == "addTemplate":
+                                base_key, add_ln, _ = cur_obj["ch"].pop(idx)
+                                expanded = [[f"{base_key}{i}", add_ln, f"addTemplate(random {i}/{count})"] for i in range(1, count + 1)]
+                                cur_obj["ch"][idx:idx] = expanded
+                                break
                 elif method_name == "removetemplate" and len(args) >= 1 and RE_INT.match(args[0]):
                     idx = int(args[0])
                     add_indices = [i for i, ch in enumerate(cur_obj["ch"]) if ch[2] == "addTemplate"]
@@ -1377,6 +1386,18 @@ class BF42Analyzer:
 
                     if method_name == "addtemplate" and len(args) >= 1:
                         current_obj.children.append((args[0].lower(), disp, line_no, "addTemplate", abs_str, rfa_str, rfa_mem))
+                    elif method_name in ("setrandomgeometries", "randomgeometries") and len(args) >= 1 and RE_INT.match(args[0]):
+                        count = int(args[0])
+                        if 2 <= count <= 64:
+                            for idx in range(len(current_obj.children) - 1, -1, -1):
+                                if current_obj.children[idx][3] == "addTemplate":
+                                    base_key, c_disp, c_ln, _, c_abs, c_rfa, c_mem = current_obj.children.pop(idx)
+                                    expanded = [
+                                        (f"{base_key}{i}", c_disp, c_ln, f"addTemplate(random {i}/{count})", c_abs, c_rfa, c_mem)
+                                        for i in range(1, count + 1)
+                                    ]
+                                    current_obj.children[idx:idx] = expanded
+                                    break
                     elif method_name == "removetemplate" and len(args) >= 1 and RE_INT.match(args[0]):
                         idx = int(args[0])
                         add_indices = [i for i, ch in enumerate(current_obj.children) if ch[3] == "addTemplate"]

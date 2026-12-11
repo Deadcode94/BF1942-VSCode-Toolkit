@@ -330,8 +330,46 @@ function findExternalSymbolLocations(symbols, lineText, charIndex) {
         if (charIndex < start || charIndex > start + tok.length) continue;
 
         const registry = symbols[rule.reg];
-        const rec = registry && registry[tok.toLowerCase()];
-        if (!rec) return null;
+        const keyLower = tok.toLowerCase();
+        const rec = registry && registry[keyLower];
+        if (!rec) {
+            // Support ObjectTemplate.addTemplate <Base> + setRandomGeometries <N> -> <Base>1..<Base>N
+            if (rule.reg === "object_templates" && registry && registry[`${keyLower}1`]) {
+                const locs = [];
+                const refs = [];
+                let firstType = null;
+                for (let i = 1; i <= 64; i++) {
+                    const variant = registry[`${keyLower}${i}`];
+                    if (!variant) break;
+                    if (!firstType && variant.t) firstType = variant.t;
+                    if (Array.isArray(variant.l)) {
+                        for (const t of variant.l) {
+                            const u = unpackSymbolLocation(symbols, t);
+                            if (u) locs.push(u);
+                        }
+                    }
+                    if (Array.isArray(variant.r)) {
+                        for (const t of variant.r) {
+                            const u = unpackSymbolReference(symbols, t);
+                            if (u) refs.push(u);
+                        }
+                    }
+                }
+                if (locs.length > 0) {
+                    return {
+                        kind: rule.reg,
+                        name: `${tok}1..${locs.length}`,
+                        type: firstType,
+                        isCreate: false,
+                        start,
+                        end: start + tok.length,
+                        locs,
+                        refs
+                    };
+                }
+            }
+            return null;
+        }
         const locs = Array.isArray(rec.l) ? rec.l.map((t) => unpackSymbolLocation(symbols, t)).filter(Boolean) : [];
         const refs = Array.isArray(rec.r) ? rec.r.map((t) => unpackSymbolReference(symbols, t)).filter(Boolean) : [];
         if (locs.length === 0 && refs.length === 0) return null;
