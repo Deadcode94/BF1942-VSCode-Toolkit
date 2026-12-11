@@ -33,12 +33,34 @@ When pointed at your BF1942 install folder and an external copy of `BF1942-Extra
 - **External `active <Name>` Intelligence**: Autocomplete, hover locations, and strict per-type property filtering inside `ObjectTemplate.active <Name>` overrides even when the original `create` lives inside a `.rfa`.
 - **Multi-Level Mod Auditor (`BF1942: Audit Mod Levels...`)**: Scans every packed level in a mod's `Archives/bf1942/levels/` (or an unpacked levels folder) for cross-level dependencies and errors, opening a Markdown report with a dependency matrix and clickable `bf1942-rfa://` / `file:///` links.
 
-### Optional `.rfa` Setup
+## Requirements & Dependencies
 
-1. Install Python with `python-lzo` (on Windows, `conda install -c conda-forge python-lzo` is the easiest route).
-2. Clone or download `ahrkylien/BF1942-Extraction-Readout-Scripts` locally (kept strictly external as a subprocess so this toolkit remains clean-room MIT).
-3. In VS Code, run `Ctrl+Shift+P` → **`BF1942: Configure Paths & RFA Engine...`** (or edit `bf1942.gameInstallPath`, `bf1942.readoutScriptsPath`, and `bf1942.pythonPath` in VS Code Settings).
-4. Per-layer `.rfa` caches are stored automatically in VS Code's persistent `globalStorage` folder (never inside your map folders) and can be reset anytime via **`BF1942: Clear VFS Cache`**.
+### Tier 1 — Core Editor (Default)
+- **VS Code `^1.85.0`**
+- **No external dependencies** — syntax highlighting, offline MDT/`BF1942_r.exe` docs, strict per-type autocomplete, snippets, inline color picker, scaffolding wizard, and local relative links all work immediately.
+
+### Tier 2/3 — Optional `.rfa` VFS, Live Diagnostics & Mod Auditor
+Only required if you want live Problems validation against game `.rfa` archives, read-only `bf1942-rfa://` navigation, external `active <Name>` intelligence, or `BF1942: Audit Mod Levels...`:
+
+1. **Battlefield 1942 install folder** containing `Mods/bf1942/Archives/*.rfa` (plus any mods under `Mods/<ModName>/`).
+2. **External `BF1942-Extraction-Readout-Scripts` repository** cloned locally:
+   ```powershell
+   git clone https://github.com/ahrkylien/BF1942-Extraction-Readout-Scripts
+   ```
+   *(Kept strictly external via subprocess so this toolkit remains clean-room MIT while the `.rfa` LZO reader remains separate.)*
+3. **Python 3.10–3.12 with `python-lzo`** *(verified on **Python 3.11** + `python-lzo 1.15`)*:
+   - **Windows (recommended via Miniforge / Conda):** `pip install python-lzo` usually fails on Windows because PyPI does not ship Windows wheels and requires native `liblzo2` C headers (and Python 3.13/3.14 may lack prebuilt `conda-forge` wheels). Create a dedicated Python 3.11 environment instead:
+     ```powershell
+     conda create -n lzo_env python=3.11 -c conda-forge
+     conda activate lzo_env
+     conda install -c conda-forge python-lzo
+     python -c "import lzo; print(lzo.LZO_VERSION_STRING)"
+     ```
+   - **Linux / macOS:** Install the system LZO dev headers (`liblzo2-dev` / `brew install lzo`) and `pip install python-lzo`, or use the same `conda-forge` environment above.
+4. **Configure paths in VS Code:**
+   - Run `Ctrl+Shift+P` → **`BF1942: Configure Paths & RFA Engine...`** (or set `bf1942.gameInstallPath`, `bf1942.readoutScriptsPath`, and `bf1942.pythonPath` — e.g. `<miniforge3>\envs\lzo_env\python.exe` — in VS Code Settings).
+   - Use **Test RFA Engine & Paths** in the setup menu to verify `python-lzo`, Readout Scripts, and detected mods.
+   - Per-layer `.rfa` caches are stored automatically in VS Code's persistent `globalStorage` folder (never inside your map folders) and can be reset anytime via **`BF1942: Clear VFS Cache`**.
 
 ## Build & Install (Local `.vsix`)
 
