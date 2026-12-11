@@ -3,6 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const scaffold = require("./scaffold");
+const vfsIntegration = require("./vfs_integration");
 
 let cachedDocs = null;
 let cachedConSnippets = null;
@@ -167,7 +168,7 @@ function loadConSnippets(extensionPath) {
  * Also resolves same-file `ObjectTemplate.active <Name>` / `GeometryTemplate.active <Name>` back to its create <Type>.
  * Returns { kind: "objectTemplate" | "geometryTemplate", type: string } or null.
  */
-function findActiveTemplateContext(lines, currentLine) {
+function findActiveTemplateContext(lines, currentLine, externalTypeLookup = null) {
     const resolveSameFileActive = (kind, nameLower, upToLine) => {
         const re = kind === "objectTemplate"
             ? /^\s*ObjectTemplate\.create\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i
@@ -176,6 +177,12 @@ function findActiveTemplateContext(lines, currentLine) {
             const cm = re.exec(lines[j]);
             if (cm && cm[2].toLowerCase() === nameLower) {
                 return { kind, type: cm[1] };
+            }
+        }
+        if (typeof externalTypeLookup === "function") {
+            const extType = externalTypeLookup(kind, nameLower);
+            if (extType) {
+                return { kind, type: extType };
             }
         }
         return null;
@@ -1441,7 +1448,7 @@ function resolveLocalBfPath(rawTarget, currentFilePath, workspaceRoot, allowConS
  * Extract clickable local file links from .con/.inc lines (`run`, `include`, `loadSoundScript`).
  * Only emits a link when the target file actually exists locally on disk (zero dead links).
  */
-function extractConFileLinks(lines, currentFilePath, workspaceRoot) {
+function extractConFileLinks(lines, currentFilePath, workspaceRoot, vfsLinkResolver = null) {
     const links = [];
     let inBlock = false;
     for (let i = 0; i < lines.length; i++) {
@@ -1469,12 +1476,17 @@ function extractConFileLinks(lines, currentFilePath, workspaceRoot) {
         }
 
         const rawTok = m[2];
-        const targetPath = resolveLocalBfPath(rawTok, currentFilePath, workspaceRoot, allowCon);
+        const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
+        const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
+        if (end <= start) continue;
+
+        const targetPath = currentFilePath ? resolveLocalBfPath(rawTok, currentFilePath, workspaceRoot, allowCon) : null;
         if (targetPath) {
-            const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
-            const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
-            if (end > start) {
-                links.push({ line: i, start, end, targetPath, tooltip: `Open ${path.basename(targetPath)}` });
+            links.push({ line: i, start, end, targetPath, tooltip: `Open ${path.basename(targetPath)}` });
+        } else if (typeof vfsLinkResolver === "function") {
+            const vfsHit = vfsLinkResolver(rawTok, allowCon);
+            if (vfsHit && vfsHit.uri) {
+                links.push({ line: i, start, end, targetUri: vfsHit.uri, tooltip: vfsHit.tooltip || "Open from VFS" });
             }
         }
     }
@@ -1484,7 +1496,7 @@ function extractConFileLinks(lines, currentFilePath, workspaceRoot) {
 /**
  * Extract clickable local file links from .ssc sound scripts (`#include`).
  */
-function extractSscFileLinks(lines, currentFilePath, workspaceRoot) {
+function extractSscFileLinks(lines, currentFilePath, workspaceRoot, vfsLinkResolver = null) {
     const links = [];
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -1493,12 +1505,17 @@ function extractSscFileLinks(lines, currentFilePath, workspaceRoot) {
             continue;
         }
         const rawTok = m[2];
-        const targetPath = resolveLocalBfPath(rawTok, currentFilePath, workspaceRoot, false);
+        const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
+        const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
+        if (end <= start) continue;
+
+        const targetPath = currentFilePath ? resolveLocalBfPath(rawTok, currentFilePath, workspaceRoot, false) : null;
         if (targetPath) {
-            const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
-            const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
-            if (end > start) {
-                links.push({ line: i, start, end, targetPath, tooltip: `Open ${path.basename(targetPath)}` });
+            links.push({ line: i, start, end, targetPath, tooltip: `Open ${path.basename(targetPath)}` });
+        } else if (typeof vfsLinkResolver === "function") {
+            const vfsHit = vfsLinkResolver(rawTok, false);
+            if (vfsHit && vfsHit.uri) {
+                links.push({ line: i, start, end, targetUri: vfsHit.uri, tooltip: vfsHit.tooltip || "Open from VFS" });
             }
         }
     }
@@ -2178,6 +2195,7 @@ function activate(context) {
     const vscode = require("vscode");
     const docs = loadDocs(context.extensionPath);
     const conSnippets = loadConSnippets(context.extensionPath);
+    const vfsCtrl = vfsIntegration.createVfsController(vscode, context);
 
     // --- .con / .inc providers ---
     const conHover = vscode.languages.registerHoverProvider("bf1942", {
@@ -2186,13 +2204,19 @@ function activate(context) {
             for (let i = 0; i <= position.line; i++) {
                 lines.push(document.lineAt(i).text);
             }
-            const activeCtx = findActiveTemplateContext(lines, position.line);
+            const activeCtx = findActiveTemplateContext(lines, position.line, vfsCtrl.lookupExternalType);
             const hit = resolveConHover(docs, document.lineAt(position.line).text, position.character, activeCtx);
-            if (!hit) return null;
-            return new vscode.Hover(
-                new vscode.MarkdownString(hit.markdown),
-                new vscode.Range(position.line, hit.start, position.line, hit.end)
-            );
+            if (hit) {
+                return new vscode.Hover(
+                    new vscode.MarkdownString(hit.markdown),
+                    new vscode.Range(position.line, hit.start, position.line, hit.end)
+                );
+            }
+            const extHit = vfsCtrl.getExternalHover(document.lineAt(position.line).text, position.character);
+            if (extHit) {
+                return new vscode.Hover(new vscode.MarkdownString(extHit.markdown));
+            }
+            return null;
         }
     });
 
@@ -2206,9 +2230,10 @@ function activate(context) {
                 for (let i = 0; i <= position.line; i++) {
                     lines.push(document.lineAt(i).text);
                 }
-                const activeCtx = findActiveTemplateContext(lines, position.line);
+                const activeCtx = findActiveTemplateContext(lines, position.line, vfsCtrl.lookupExternalType);
                 const rawItems = resolveConCompletions(docs, linePrefix, activeCtx, conSnippets);
-                const items = toVsCodeCompletionItems(vscode, rawItems);
+                const extItems = vfsCtrl.getExternalCompletions(linePrefix);
+                const items = toVsCodeCompletionItems(vscode, rawItems.concat(extItems));
 
                 // If completing a Class.property when a space already follows the word, avoid inserting a double space
                 const dotPrefix = /^\s*[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z0-9_]*$/.exec(linePrefix);
@@ -2282,11 +2307,44 @@ function activate(context) {
         provideDefinition(document, position) {
             const lines = [];
             for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
-            const hit = findConSameFileDefinition(lines, position.line, position.character);
-            if (!hit) return null;
-            return new vscode.Location(
-                document.uri,
-                new vscode.Range(hit.line, hit.start, hit.line, hit.end)
+            const results = [];
+            const seenKeys = new Set();
+
+            const sameHit = findConSameFileDefinition(lines, position.line, position.character);
+            if (sameHit) {
+                const loc = new vscode.Location(
+                    document.uri,
+                    new vscode.Range(sameHit.line, sameHit.start, sameHit.line, sameHit.end)
+                );
+                seenKeys.add(`${document.uri.toString()}::${sameHit.line}`);
+                results.push(loc);
+            }
+
+            const docRef = { uri: document.uri, _cursorLine: position.line + 1 };
+            const extLocs = vfsCtrl.getExternalDefinitions(
+                document.lineAt(position.line).text,
+                position.character,
+                docRef
+            );
+            for (const loc of extLocs) {
+                const k = `${loc.uri.toString()}::${loc.range.start.line}`;
+                if (!seenKeys.has(k)) {
+                    seenKeys.add(k);
+                    results.push(loc);
+                }
+            }
+
+            if (results.length === 0) return null;
+            return results.length === 1 ? results[0] : results;
+        }
+    });
+
+    const conReferences = vscode.languages.registerReferenceProvider("bf1942", {
+        provideReferences(document, position, refContext) {
+            return vfsCtrl.getExternalReferences(
+                document.lineAt(position.line).text,
+                position.character,
+                Boolean(refContext && refContext.includeDeclaration)
             );
         }
     });
@@ -2323,15 +2381,18 @@ function activate(context) {
 
     const conLinks = vscode.languages.registerDocumentLinkProvider("bf1942", {
         provideDocumentLinks(document) {
-            if (document.uri.scheme !== "file") return [];
-            const wsFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+            const isFile = document.uri.scheme === "file";
+            const isRfa = document.uri.scheme === vfsIntegration.RFA_URI_SCHEME;
+            if (!isFile && !isRfa) return [];
+            const wsFolder = isFile ? vscode.workspace.getWorkspaceFolder(document.uri) : null;
             const wsRoot = wsFolder ? wsFolder.uri.fsPath : null;
             const lines = [];
             for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
-            return extractConFileLinks(lines, document.uri.fsPath, wsRoot).map((lk) => {
+            const resolver = (rawTok, allowCon) => vfsCtrl.resolveVfsLinkUri(document, rawTok, allowCon);
+            return extractConFileLinks(lines, isFile ? document.uri.fsPath : null, wsRoot, resolver).map((lk) => {
                 const link = new vscode.DocumentLink(
                     new vscode.Range(lk.line, lk.start, lk.line, lk.end),
-                    vscode.Uri.file(lk.targetPath)
+                    lk.targetUri || vscode.Uri.file(lk.targetPath)
                 );
                 link.tooltip = lk.tooltip;
                 return link;
@@ -2384,15 +2445,18 @@ function activate(context) {
 
     const sscLinks = vscode.languages.registerDocumentLinkProvider("bf1942-ssc", {
         provideDocumentLinks(document) {
-            if (document.uri.scheme !== "file") return [];
-            const wsFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+            const isFile = document.uri.scheme === "file";
+            const isRfa = document.uri.scheme === vfsIntegration.RFA_URI_SCHEME;
+            if (!isFile && !isRfa) return [];
+            const wsFolder = isFile ? vscode.workspace.getWorkspaceFolder(document.uri) : null;
             const wsRoot = wsFolder ? wsFolder.uri.fsPath : null;
             const lines = [];
             for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
-            return extractSscFileLinks(lines, document.uri.fsPath, wsRoot).map((lk) => {
+            const resolver = (rawTok, allowCon) => vfsCtrl.resolveVfsLinkUri(document, rawTok, allowCon);
+            return extractSscFileLinks(lines, isFile ? document.uri.fsPath : null, wsRoot, resolver).map((lk) => {
                 const link = new vscode.DocumentLink(
                     new vscode.Range(lk.line, lk.start, lk.line, lk.end),
-                    vscode.Uri.file(lk.targetPath)
+                    lk.targetUri || vscode.Uri.file(lk.targetPath)
                 );
                 link.tooltip = lk.tooltip;
                 return link;
@@ -2472,7 +2536,7 @@ function activate(context) {
     const scaffoldCommand = vscode.commands.registerCommand("bf1942.scaffoldNew", () => runScaffoldWizard(vscode));
 
     context.subscriptions.push(
-        conHover, conCompletion, conSignatureHelp, conFolding, conDefinition, conOutline, conColors, conLinks,
+        conHover, conCompletion, conSignatureHelp, conFolding, conDefinition, conReferences, conOutline, conColors, conLinks,
         sscHover, sscCompletion, sscFolding, sscOutline, sscLinks,
         rsHover, rsCompletion, rsOutline, rsColors,
         openListener, scaffoldCommand

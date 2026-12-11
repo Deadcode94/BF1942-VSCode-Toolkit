@@ -37,7 +37,9 @@ except Exception as exc:
 
 op = req["op"]
 try:
-    if op == "list_multi":
+    if op == "probe":
+        print(json.dumps({"ok": True, "data": {"ready": True}}))
+    elif op == "list_multi":
         out = {}
         for p in req["rfa_paths"]:
             rfa = RefractorFlatArchive(p, read=True)
@@ -421,6 +423,10 @@ class RfaBridge:
             raise RfaBridgeError(code, err)
 
         return resp.get("data")
+
+    def probe(self) -> Dict[str, Any]:
+        """Verify that readout_dir + refractor_flat_archive + python-lzo load cleanly."""
+        return dict(self._invoke({"op": "probe"}))
 
     def list_entries(self, rfa_path: Path) -> List[Dict[str, Any]]:
         resolved = str(rfa_path.resolve())

@@ -2,7 +2,7 @@
     "name": "bf1942-toolkit",
     "displayName": "Battlefield 1942 Toolkit",
     "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts, sound scripts, and shaders.",
-    "version": "0.4.0",
+    "version": "0.4.1",
     "publisher": "local-dev",
     "license": "MIT",
     "engines": {
@@ -14,7 +14,11 @@
         "onLanguage:bf1942-ssc",
         "onLanguage:bf1942-rs",
         "onLanguage:rust",
-        "onCommand:bf1942.scaffoldNew"
+        "onCommand:bf1942.scaffoldNew",
+        "onCommand:bf1942.configurePaths",
+        "onCommand:bf1942.selectMod",
+        "onCommand:bf1942.checkLevel",
+        "onCommand:bf1942.clearCache"
     ],
     "categories": [
         "Programming Languages",
@@ -29,8 +33,48 @@
                 "command": "bf1942.scaffoldNew",
                 "title": "New...",
                 "category": "BF1942"
+            },
+            {
+                "command": "bf1942.selectMod",
+                "title": "Select Active Mod",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.checkLevel",
+                "title": "Check Level / Active Script",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.configurePaths",
+                "title": "Configure Paths & RFA Engine...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.clearCache",
+                "title": "Clear VFS Cache",
+                "category": "BF1942"
             }
         ],
+        "configuration": {
+            "title": "Battlefield 1942 Toolkit",
+            "properties": {
+                "bf1942.gameInstallPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Path to your Battlefield 1942 install folder (containing Mods/bf1942/Archives/). Optional; needed for mod validation and .rfa navigation."
+                },
+                "bf1942.readoutScriptsPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Path to your external local copy of BF1942-Extraction-Readout-Scripts (containing refractor_flat_archive.py). Optional; needed to read .rfa archives."
+                },
+                "bf1942.pythonPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Python executable path (e.g. from a conda/venv environment with python-lzo installed). Leave blank to use 'python' from PATH."
+                }
+            }
+        },
         "languages": [
             {
                 "id": "bf1942",

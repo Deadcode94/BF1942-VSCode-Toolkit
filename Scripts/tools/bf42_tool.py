@@ -1601,6 +1601,122 @@ class BF42Analyzer:
                             Diagnostic("MISSING_MESH", "WARN", disp, line_no, f"Mesh file '{mesh_ref}' not found in standardmesh/treemesh/aimeshes (used by GeometryTemplate '{rec.name}').", abs_str, rfa_str, rfa_mem)
                         )
 
+    def export_symbols_data(self) -> Dict[str, Any]:
+        """Export compact symbol & VFS script lookup tables for VS Code navigation & completion."""
+        rfa_table: List[str] = []
+        rfa_idx_map: Dict[str, int] = {}
+
+        def rfa_id(rfa_str: str) -> int:
+            if not rfa_str:
+                return -1
+            idx = rfa_idx_map.get(rfa_str)
+            if idx is None:
+                idx = len(rfa_table)
+                rfa_idx_map[rfa_str] = idx
+                rfa_table.append(rfa_str)
+            return idx
+
+        # Build reverse reference maps so Ctrl+Click / Shift+F12 on create names can jump to usages
+        obj_refs: Dict[str, List[List[Any]]] = defaultdict(list)
+        geom_refs: Dict[str, List[List[Any]]] = defaultdict(list)
+        net_refs: Dict[str, List[List[Any]]] = defaultdict(list)
+        lod_refs: Dict[str, List[List[Any]]] = defaultdict(list)
+        ai_refs: Dict[str, List[List[Any]]] = defaultdict(list)
+
+        def add_ref(bucket: Dict[str, List[List[Any]]], key: str, line_no: int, abs_str: str, rfa_str: str, rfa_mem: str) -> None:
+            lst = bucket[key]
+            if len(lst) >= 60:
+                return
+            rid = rfa_id(rfa_str)
+            item = [line_no, abs_str, rid, rfa_mem]
+            if item not in lst:
+                lst.append(item)
+
+        # Put LEVEL/FILE references first so local usages show at the top
+        for tpl_key, _, line_no, abs_str, rfa_str, rfa_mem in self.placed_objects:
+            add_ref(obj_refs, tpl_key, line_no, abs_str, rfa_str, rfa_mem)
+
+        # Two passes: disk/level templates first, then .rfa base/mod templates
+        for only_disk in (True, False):
+            for rec in self.object_templates.values():
+                for c_key, _, ln, _, abs_str, rfa_str, rfa_mem in rec.children:
+                    if bool(abs_str) == only_disk:
+                        add_ref(obj_refs, c_key, ln, abs_str, rfa_str, rfa_mem)
+                for g_key, _, ln, abs_str, rfa_str, rfa_mem in rec.geometries:
+                    if bool(abs_str) == only_disk:
+                        add_ref(geom_refs, g_key, ln, abs_str, rfa_str, rfa_mem)
+                for n_key, _, ln, abs_str, rfa_str, rfa_mem in rec.networkables:
+                    if bool(abs_str) == only_disk:
+                        add_ref(net_refs, n_key, ln, abs_str, rfa_str, rfa_mem)
+                for l_key, _, ln, abs_str, rfa_str, rfa_mem in rec.lod_selectors:
+                    if bool(abs_str) == only_disk:
+                        add_ref(lod_refs, l_key, ln, abs_str, rfa_str, rfa_mem)
+                for a_key, _, ln, abs_str, rfa_str, rfa_mem in rec.ai_templates:
+                    if bool(abs_str) == only_disk:
+                        add_ref(ai_refs, a_key, ln, abs_str, rfa_str, rfa_mem)
+
+        def pack_registry(
+            reg: Dict[str, TemplateRecord],
+            refs_map: Dict[str, List[List[Any]]],
+            include_type: bool = True,
+        ) -> Dict[str, Any]:
+            out: Dict[str, Any] = {}
+            for key, rec in reg.items():
+                locs: List[List[Any]] = []
+                seen: Set[Tuple[str, str, int]] = set()
+                # Emit highest-priority layers first (LEVEL -> MOD:* -> BF1942)
+                for blk in reversed(rec.blocks):
+                    sig = (blk.layer, blk.file_path, blk.start_line)
+                    if sig in seen:
+                        continue
+                    seen.add(sig)
+                    locs.append([
+                        blk.layer,
+                        blk.start_line,
+                        blk.action,
+                        blk.abs_path,
+                        rfa_id(blk.rfa_path),
+                        blk.rfa_member,
+                    ])
+                item: Dict[str, Any] = {"n": rec.name, "l": locs}
+                if include_type and rec.template_type:
+                    item["t"] = rec.template_type
+                rlist = refs_map.get(key)
+                if rlist:
+                    item["r"] = rlist
+                out[key] = item
+            return out
+
+        vfs_files: Dict[str, List[Any]] = {}
+        for rel, entry in self.vfs.base_files.items():
+            if entry.suffix in (".con", ".inc", ".ssc", ".rs"):
+                rfa_str = str(entry.rfa_path.resolve()) if entry.rfa_path else ""
+                vfs_files[rel] = [
+                    entry.layer,
+                    entry.abs_path_str(),
+                    rfa_id(rfa_str),
+                    entry.rfa_member or "",
+                ]
+        for rel, entry in self.vfs.level_files.items():
+            if entry.suffix in (".con", ".inc", ".ssc", ".rs"):
+                rfa_str = str(entry.rfa_path.resolve()) if entry.rfa_path else ""
+                vfs_files[rel] = [
+                    entry.layer,
+                    entry.abs_path_str(),
+                    rfa_id(rfa_str),
+                    entry.rfa_member or "",
+                ]
+
+        return {
+            "rfa_table": rfa_table,
+            "object_templates": pack_registry(self.object_templates, obj_refs, include_type=True),
+            "geometry_templates": pack_registry(self.geometry_templates, geom_refs, include_type=True),
+            "networkable_infos": pack_registry(self.networkable_infos, net_refs, include_type=False),
+            "lod_selectors": pack_registry(self.lod_selectors, lod_refs, include_type=True),
+            "ai_templates": pack_registry(self.ai_templates, ai_refs, include_type=False),
+            "vfs_files": vfs_files,
+        }
+
     def trace_template_data(self, root_name: str) -> Dict[str, Any]:
         """Builds a structured dependency tree dict for JSON or text output."""
         key = root_name.lower()
@@ -1940,6 +2056,13 @@ def main() -> int:
 
     p_check = subparsers.add_parser("check", help="Validate scripts, detect orphans, overrides, BF2 contamination, and broken references.")
     p_check.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output.")
+    p_check.add_argument("--include-symbols", action="store_true", help="Include compact VFS symbol & script lookup tables in --json output.")
+
+    p_symbols = subparsers.add_parser("symbols", help="Export compact VFS symbol & script lookup JSON for editor Go-to-Definition and completion.")
+    p_symbols.add_argument("--json", action="store_true", dest="as_json", default=True, help="Emit JSON output (always JSON).")
+
+    p_probe = subparsers.add_parser("probe-rfa", help="Test whether the external RFA reader and python-lzo are working.")
+    p_probe.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
     p_trace = subparsers.add_parser("trace", help="Print the full dependency tree for a specific ObjectTemplate.")
     p_trace.add_argument("template", help="Template name (case-insensitive), e.g., Ju88A or Willy.")
@@ -1994,6 +2117,26 @@ def main() -> int:
             print(f"[{exc.code}] {exc.message}", file=sys.stderr)
             return 2
         sys.stdout.write(txt.replace("\r\n", "\n"))
+        return 0
+
+    if args.command == "probe-rfa":
+        try:
+            res = bridge.probe()
+        except RfaBridgeError as exc:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}))
+            else:
+                print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+            return 2
+        if args.as_json:
+            print(json.dumps({
+                "ok": True,
+                "ready": bool(res.get("ready")),
+                "python": bridge.python_exe,
+                "readout_dir": str(bridge.readout_dir) if bridge.readout_dir else "",
+            }))
+        else:
+            print(f"RFA engine ready (python={bridge.python_exe}, readout_dir={bridge.readout_dir})")
         return 0
 
     if args.command == "list-mods":
@@ -2098,6 +2241,15 @@ def main() -> int:
     if vfs.level_files or args.file:
         analyzer.validate_references()
 
+    if args.command == "symbols":
+        payload = {
+            "ok": True,
+            "cache": vfs.cache_stats,
+            "symbols": analyzer.export_symbols_data(),
+        }
+        print(json.dumps(payload, separators=(",", ":")))
+        return 0
+
     if args.command == "check":
         errors = [d for d in analyzer.diagnostics if d.severity == "ERROR"]
         warns = [d for d in analyzer.diagnostics if d.severity == "WARN"]
@@ -2121,7 +2273,11 @@ def main() -> int:
                 },
                 "diagnostics": [d.to_dict() for d in analyzer.diagnostics],
             }
-            print(json.dumps(payload, indent=2))
+            if args.include_symbols:
+                payload["symbols"] = analyzer.export_symbols_data()
+                print(json.dumps(payload, separators=(",", ":")))
+            else:
+                print(json.dumps(payload, indent=2))
             return 1 if errors else 0
 
         if vfs.cache_stats:

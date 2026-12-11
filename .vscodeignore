@@ -1,11 +1,15 @@
 .vscode/**
+.cache/**
 .gitignore
 AGENTS.MD
 local-paths.json
 docs/**
 examples/**
 notepad++/**
-reference/**
-Scripts/**
+reference/bf_cmd_list/**
+Scripts/tools/build_mdt_docs.py
+Scripts/tools/__pycache__/**
+**/__pycache__/**
+**/*.pyc
 web-docs/**
 *.vsix
