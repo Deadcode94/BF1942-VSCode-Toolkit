@@ -121,8 +121,11 @@ ObjectTemplate.setGearUpEngineInput 0.1
 ```
 Increasing throttle above `0.1` or lifting off above `2.76 m` automatically closes the `-28°` cockpit canopy and opens both S-foil assemblies — with all four `XWing_Laser_Cannon` barrels physically mounted directly onto the pivoting `LandingGear` wingtips so the cannon muzzles move with the wings.
 
-#### VTOL Hangar Launch (`*VTOLEngineRack`)
-Every starfighter in the matrix mounts a VTOL thruster rack (`RotationalBundle` tilting a secondary `c_ETPlane` engine), allowing pilots to hover vertically off flat landing pads and fly straight out of enclosed capital-ship hangars.
+#### VTOL Hangar Launch (`*VTOLEngineRack`), Carrier Hangars & Guided-Style Rockets
+- **VTOL Hangar Launch:** Every starfighter in the matrix mounts a VTOL thruster rack (`RotationalBundle` tilting a secondary `c_ETPlane` engine), allowing pilots to hover vertically off flat landing pads and fly straight out of enclosed capital-ship hangars.
+- **All-in-One `50,000 HP` Space Carrier Hangar PCO (`Air/tan_nebfrigate_hanger`):** Packages an entire fleet staging bay inside one destructible `50,000 HP` (`material 821`) PCO: `5` embedded vehicle `ObjectSpawner`s (`falconspawner2`, `runnerspawner2/3`, `NebulonBAWingspawner2`, `NebulonBXWingspawner2`), `2× alliedairplaneammo` rearm depots, and `NebulonBSoldierSpawn`.
+- **6-Barrel Winged-Rocket Turret (`Land/I.M.D.S` + `I.M.D.S_Missile`):** `I.M.D.S` (`160 HP`) registers `6× addFireArmsPosition` pods with `visibleDummyProjectileTemplate I.M.D.SMissileDummy` launching self-propelled winged `c_ETRocket` missiles (`torque 50`, `setWingLift 0.1`).
+- **Rail-Guided Hover Tram vs. Wheeled Trolley (`Tramcar` / `EchoTrolley`):** `Tramcar` propels itself along tracks with a high-torque `c_ETPlane` engine (`torque 200`) on stiff `strength 30` guide springs, whereas `EchoTrolley` uses a `±35°` steered `c_ETCar` chassis (`torque 6`).
 
 ---
 
@@ -139,6 +142,14 @@ ObjectTemplate.visibleDummyProjectileTemplate MouseDroid_Dummy
 1. The player enters a stationary `100 HP` console (`MouseDroidControl`, decorated with animated `.bik` monitors `pro2.bik`/`New_Pro.bik`) showing the docked dummy droid (`visibleDummyProjectileTemplate`).
 2. Firing launches a real playable `PlayerControlObject` (`MouseDroid`, `15 HP`; `probedroid`, hovering recon droid; `R5D4Droid`; `Sentry`) directly as the weapon's `projectileTemplate`.
 3. The engine automatically transfers camera and vehicle input to the launched droid while the operator's soldier stays protected at the console.
+
+#### Notable Droid & Drone Mechanics
+- **Ranged Repair-Beam Gun via `SupplyDepot`-Carrying `Projectile` (`R5D4Droid/Weapons.con`):**
+  - `R5D4RepairWeapon` fires an invisible `0.1 s`, `material 0` (zero-damage) `R5D4RepairProjectile` that attaches **`SupplyDepot R5D4RepairPoint`** alongside a visual blue beam (`R5D4DummyProjectile` + `e_laser1blue`). Firing welds and repairs friendly vehicles from a distance without needing a melee `RepairPack`.
+- **Alt-Fire Burst-Dash Hover Drone (`Air/Sentry`):**
+  - A `2 HP` (`destroyOnExit 1`) remote hover drone combining a `c_ETCar` base, a `c_PIThrottle` hover engine, and a secondary **`c_PIAltFire` burst thruster (`SentrymoveEngine`, `c_ETPlane`, `torque 200`)** so right-click dashes the drone rapidly through corridors.
+- **Launch Capsules (`Land/DroidCapsule`, `ImpCapsule`):**
+  - Stationary `10 HP` launch pods embedding `R2DroidLauncher` / `projxLauncher` + `CapsuleSupplyDepot` (`destroyOnExit 1` on `ImpCapsule`).
 
 ---
 
@@ -177,6 +188,8 @@ Every standard kit attaches **`ActiveKitPart NoChute`** (`objects/Items/Common/O
 | **Mechanical walking legs + crushing feet** | Hidden `c_ETTank`/`c_ETCar` chassis + nested `RotationalBundle` crank chains (`min/max 0/0/0`, `setInputToYaw c_PIThrottle`) + foot `Obstacle` | `ATAT` (`atatde_footcrush`), `ATST` |
 | **Auto-opening wings / cockpit canopy** | `LandingGear` triggered by `setGearDownHeight` / `setGearUpEngineInput`, with `FireArms` mounted on the moving `LandingGear` | `X-Wing` S-foils & canopy, `B-Wing`, `Lambda` (9 gears) |
 | **Remote-controlled vehicle / droid** | Stationary operator PCO firing a playable PCO directly as `ObjectTemplate.projectileTemplate` + `visibleDummyProjectileTemplate` | `MouseDroidControl`, `probedroidcontrol`, `R5D4Control`, `sentrycontrol` |
+| **Ranged vehicle repair beam** | `FireArms` firing a short-lived `material 0` `Projectile` carrying a `SupplyDepot` alongside a visual laser effect | `R5D4Droid` (`R5D4RepairProjectile` → `R5D4RepairPoint`) |
+| **Alt-fire burst-dash thruster** | Secondary `c_ETPlane` engine bound to `setInputToRoll c_PIAltFire` (`torque 200`) on a hover drone | `Air/Sentry` (`SentrymoveEngine`) |
 | **Infantry sprint button** | `ActiveKitPart` with purely horizontal forward acceleration (`setActiveAcceleration 0/0/90`) | `Empire_Scout` (`Sprint2`), `Rebel_Scout` (`Sprint`) |
 | **Poison gas damage cloud** | `Projectile` (`explosionDamage 0`) + `RotationalBundle` (`setContinousRotationSpeed -350/0/0`) + invisible `Obstacle` inside smoke emitter | `gasgren` (`gasgrenblades` / `bladeobstical`) |
 | **Deployable solid energy shield** | Low-velocity `Projectile` (`timeToLive 240`, `mass 130`) mounting zero-damage `Obstacle` + glow effect | `Build_Shield` (`ShieldBlock`) |

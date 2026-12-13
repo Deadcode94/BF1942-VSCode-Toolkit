@@ -64,7 +64,10 @@
 
 ### 2.3 `GC_Tanaab.rfa` & `GC_Alaris_Prime.rfa`
 - **`GC_Tanaab.rfa`** (`ViewDistance 3000`): 4 Imperial space-station targets (`COMM_DISH`, `LAUNCH_BAY_TEST`, plus 2 more) combined in `AlliedANDCompositeObjectiveSpawner` against `AxisTimerObjectiveSpawner`, using balance-restricted kits (`Empire_Scout_NoCamo`, `Empire_Engineer_NoDet`, `Rebel_Scout_NoCamo`).
-- **`GC_Alaris_Prime.rfa`** (`210` custom `.con` files): Full planetary objective raid requiring Rebels to destroy `THE_SHIELD_GENERATOR` (`Alaris_FuelTank` / `Alaris_shieldgen`) and `THE_ION_CANNON` (`ionobjective`), defended by `ap_vent_shield` vent barriers and supported by custom map-local `CrateTransporter` vehicles.
+- **`GC_Alaris_Prime.rfa`** (`210` custom `.con` files): Full planetary objective raid requiring Rebels to destroy `THE_SHIELD_GENERATOR` (`Alaris_FuelTank` / `Alaris_shieldgen`) and `THE_ION_CANNON` (`ionobjective`), packing three standout scriptless Refractor 1 setpiece tricks:
+  - **Remote Console-Linked Door & Remote Deflector Shield (`consoledoor`, `Alaris_shieldgen`):** Rather than trying to message a separate object, both PCOs mount the remote barrier **hundreds of meters away inside the same PCO hierarchy**: `consoledoor` (`100 HP` breakable panel at `0/0/0`) mounts `Bundle dadoor` (`material 84`) at **`-286.76/97.68/443.15` (`536 m` away)**, while `Alaris_shieldgen` (`900 HP`) mounts `holder` → `d_iondeflector` at **`23.08/30.13/-151.42` (`156 m` away)**. Destroying the console or generator switches the `LodObject` to its wreck LOD, **instantly dropping the remote blast door or Ion Cannon shield**.
+  - **Timed Self-Opening Hazard Barrier (`Ap_vent_shield`):** `8,000 HP` PCO (`material 84`, `criticalDamage 8000`, `hpLostWhileCriticalDamage 400` → auto-opens after `20 s`) combining an `Obstacle` blocker with `SupplyDepot tabuzone` (`radius 2`, `workOnVehicles 1`, `workOnSoldiers 1`, `setHealth -1 -5 0`).
+  - **Scriptless Auto-Firing Planetary Ion Cannon (`ion_autofire`):** `1 HP` PCO (`criticalDamage 1`, `hpLostWhileCriticalDamage 1`, `explosionDamage 0`) triggering `addArmorEffect 1 e_ion_autofire` (`15 s` emitter) on a repeating `ObjectSpawner` timer so the Ion Cannon periodically fires skyward automatically.
 
 ---
 
@@ -85,6 +88,8 @@ Vanilla BF1942 Conquest allows any team to recapture any flag. `GC_Judicator_Pus
    - Map-local `R2D2` (`20 HP`, `VehicleFOV 1.8`) sets **`ObjectTemplate.destroyOnExit 1`** so abandoning the droid destroys it immediately instead of leaving abandoned droids clogging corridors.
 3. **Anti-Droid Corridor Barrier (`objects/droid_kill/Objects.con`):**
    - Embeds `SupplyDepot Droid_death` (`radius 20`, `workOnVehicles 1`, `workOnSoldiers 0`, `addVehicleType mouse_droid -1 -100 0`) inside an ammo-box prop to instantly destroy remote `mouse_droid`s attempting to enter restricted Star Destroyer zones.
+4. **Timed Self-Opening Laser Blast Door (`objects/jud_destr_door/Objects.con`):**
+   - `8,000 HP` PCO (`material 84`, **`criticalDamage 8000`**, **`hpLostWhileCriticalDamage 200`** → auto-opens after `40 s`) combining `Obstacle destr_door_obst` with `SupplyDepot tabuzone` (`radius 2`, `workOnVehicles 1`, `setHealth -1 -5 0`) to damage vehicles touching the energy barrier.
 
 ---
 
@@ -96,6 +101,13 @@ Transforms BF1942 into a Tatooine Boonta Eve Podracing arena complete with `pod_
   - **Main Turbine (`PodRacerEngine`):** `c_ETPlane`, **`setTorque 800`**, **`setDifferential 200`**, `c_PIThrottle`, attached to 4 invisible hover springs (`PodRacerFrontWheelR/L`, `BackSpringR/L`).
   - **Yaw Thruster (`PodRacerTailEngine`):** `c_ETPlane`, `setTorque 50`, `setDifferential 1`, `setInputToRoll c_PIYaw`, `±15°` range for aggressive drift steering.
   - **Booster / Downforce Engine (`PodRacerDEngine`):** `c_ETPlane`, `setTorque 250`, `setDifferential 30`, `minRotation 0/0/20` to `maxRotation 0/0/200` (`maxSpeed 0/0/6000`).
+- **On-Demand Mid-Race Self-Repair & Zero-Velocity Audio Triggers (`PodRacerV1/Weapons.con`):**
+  - `PodRacerV1` spawns at `hitpoints 500` out of `maxhitpoints 900`. Holding left-click (`c_PIFire`) triggers `PodRacerRepair`, firing a `0.04 s` `Projectile` (`PodRacerRepair_projectile`) carrying **`SupplyDepot PodRacer_repair_point`** (`radius 10`, `addVehicleType Podracer*V1 -1 6 0`) so racers can actively repair/overcharge their pods mid-race.
+  - Right-click (`c_PIAltFire`) triggers zero-velocity `FireArms` (`PodRacerTurboSound`, `PodRacerBrakeSound`) purely to fire synchronized cockpit sound scripts.
+- **Self-Opening 5-Second Race Start Gate (`pod_shieldgate`):**
+  - `20 HP` PCO (`criticalDamage 20`, `hpLostWhileCriticalDamage 4`, `timetoliveafterdeath 1`) that counts down `5 s` on spawn and triggers `addArmorEffect 0 e_pod_start` as the starting shield drops.
+- **`800 m` Boom-Arm Orbiting Ambient Traffic (`Rebrunner`, `Repaircraft`, `t16`, `tatooinebus`, `TIE`):**
+  - Uses nested `RotationalBundle`s (`setContinousRotationSpeed 1/0/0` / `-1/0/0`) offsetting static ship bundles `800 m` out (`setPosition 800/0/0`) to sweep ambient Star Wars traffic continuously above the canyon without AI bots.
 - **Live `.bik` Podracer Assets:** Mod `Movies/` includes `PodRacerCockpit.bik`, `Gasgano_EnergyClutch.bik`, and `Teemto_EnergyClutch.bik`, alongside `R2_projector2.bik` mapped inside `GC_Podrace/StandardMesh/Vehicles/R2D2x/R2D2x_Projector.rs`.
 
 ### 4.2 `GC_BonusRace.rfa` (`37.58 MB`, `20` Custom `.con`s)
@@ -106,7 +118,9 @@ Transforms BF1942 into a Tatooine Boonta Eve Podracing arena complete with `pod_
 ## 5. Mega-Custom Planetary Worlds
 
 - **`GC_Endor.rfa` (`59.26 MB`, `160` custom `.con`s):**
-  - Embeds an entire Endor forest moon object suite: breachable **`endor_bunkerdoor`** (`250 HP` `PlayerControlObject`, `material 811`, `timetoliveafterdeath 0`, hidden minimap icon), `endor_bunker_bottom`/`top`/`tunnel`, `Endor_Lift`, `endor_log`, `EwokGlider_static`, `ATAT_Static`, `Controldesk`, and dense custom redwood canopy.
+  - Embeds an entire Endor forest moon object suite: breachable **`endor_bunkerdoor`** (`250 HP` `PlayerControlObject`, `material 811`, `timetoliveafterdeath 0`, hidden minimap icon), `endor_bunker_bottom`/`top`/`tunnel`, `Endor_Lift`, `endor_log`, `ATAT_Static`, `Controldesk`, and dense custom redwood canopy.
+  - **Zero-Physics Multi-Floor Teleport Elevator (`Vehicles/Land/Lift_Cabine`):** A `9,999 HP` stationary PCO with floor-1 entry at `0/0/0` and child sub-PCO seats (`LiftCabine_Pos2` at `-0.5/21.55/0`, `LiftCabine_Pos3`) plus cameras offset to `Y = +500 m` displaying `Lifthud`. Players enter the lift, press `1`/`2`/`3` to pick a floor, and exit directly onto that deck — eliminating moving-platform physics glitches entirely.
+  - **Flyable VTOL `EwokGlider` Rock-Bomber (`Vehicles/Air/EwokGlider`):** `30 HP` glider combining `c_ETPlane` (`torque 70`), a tilting `EwokGliderVTOLEngineRack` (`torque 8`), and zero-velocity `RockWeapon` (`roundOfFire 3`, `material 544`, `radius 15`) dropping explosive boulders from the canopy.
 - **`GC_Mos_Eisley.rfa` (`54.11 MB`, `124` custom `.con`s):**
   - Urban desert combat across custom multi-story `ME_building_*` compounds, `sandcrawlerstatic`, `e_sandstorm` weather emitter, and map-local `Ewebstationary` turrets (`waterLevel -10` to keep the desert dry).
 - **`GC_Ryloth.rfa` (`56.62 MB`, `70` custom `.con`s):**
@@ -122,5 +136,10 @@ Transforms BF1942 into a Tatooine Boonta Eve Podracing arena complete with `pod_
 | **Timed Death Star / station assault** | `ObjectiveMode` combining `DestroyTargetObjective` (`ds_objective_new` `900 HP` `mat 821` PCO) + `ANDCompositeObjective` vs. `TimerObjective` (`900 s`) | `GC_DeathStar`, `GC_Tanaab`, `GC_Alaris_Prime` |
 | **Symmetric space fleet battle** | `objectiveManager.setDefender 1` **and** `2` with both fleets' flyable capital ships (`2` mobile spawns each) registered as `DestroyTargetObjective`s | `GC_Taskforce` |
 | **Targeted anti-vehicle zone barrier** | Hidden `SupplyDepot` (`workOnVehicles 1`, `workOnSoldiers 0`, `addVehicleType <target> -1 -100 0`) | `GC_Judicator_Push` (`droid_kill`) |
-| **Extreme-speed hover racing** | Triple `c_ETPlane` thruster stack (`torque 800` main + `torque 50` yaw + `torque 250` downforce/boost) on 4 invisible hover springs | `GC_Podrace` (`PodRacerV1`, `Gasgano`, `Teemto`) |
+| **Extreme-speed hover racing & mid-race self-repair** | Triple `c_ETPlane` thruster stack (`torque 800`/`50`/`250`) + `c_PIFire` `SupplyDepot`-carrying `0.04 s` repair projectile (`500/900 HP`) | `GC_Podrace` (`PodRacerV1`, `Gasgano`, `Teemto`) |
+| **Remote console-linked door / remote shield generator** | Mounting a distant `Bundle`/`Obstacle` (`156–536 m` offset!) inside a destructible console/generator PCO so wreck LOD drops the remote barrier | `GC_Alaris_Prime` (`consoledoor`, `Alaris_shieldgen`) |
+| **Zero-physics multi-floor teleport elevator** | Stationary `9,999 HP` PCO placing sub-PCO seats/exits at each floor's Y-height (`+21.55 m`) with `Y = +500 m` `Lifthud` camera | `GC_Endor` (`Lift_Cabine`) |
+| **Timed self-opening laser door / race start gate** | Self-draining PCO (`criticalDamage == hitpoints`) with `Obstacle` + `SupplyDepot tabuzone` (or `e_pod_start` at `0 HP`) | `GC_Judicator_Push` (`jud_destr_door`), `GC_Alaris_Prime` (`Ap_vent_shield`), `GC_Podrace` (`pod_shieldgate`) |
+| **Scriptless periodic skyward superweapon FX** | `1 HP` self-draining PCO (`criticalDamage 1`, `hpLostWhileCriticalDamage 1`) triggering `15 s` `addArmorEffect` on an `ObjectSpawner` loop | `GC_Alaris_Prime` (`ion_autofire`) |
+| **Orbiting ambient sky traffic** | Nested `RotationalBundle`s (`±1°/s`) carrying static ship bundles on `800 m` boom arms | `GC_Podrace` (`Rebrunner`, `Repaircraft`, `t16`, `tatooinebus`, `TIE`) |
 | **Breachable bunker door PCO** | Stationary `250 HP` `PlayerControlObject` (`hasMobilePhysics 0`, `timetoliveafterdeath 0`, blank minimap icon) | `GC_Endor` & `GC_Mini_Hoth` (`endor_bunkerdoor`) |
