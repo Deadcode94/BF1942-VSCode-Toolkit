@@ -32,14 +32,21 @@ Because Refractor 1 soldiers cannot natively impart strong controllable kick imp
 - As the ball reaches `4..0 HP`, `addArmorEffect` fires **`e_BallSupply`** (`Objects/Effects/e_BallSupply/Effects.con`), which spawns `BallSupply` (`BallSupplyDepot`, `radius 2`, `BallCatchDepot`, `radius 30`) to refill the catcher's `AmmoType 2` ammo — immediately enabling **`Put_Ball`** (visually holding the ball in hand via `soccer_ballLod` + `Free_Throw`).
 - **`Put_Ball` (`damage_system/put_ball.con`):** Aiming at the ground fires `attGroup 438` (`damageMod 0.0`, `setEffectTemplate e_put_soccer_ball`) to place a fresh live physics ball right where you point.
 
-### 1.5 Referee Tools & Multi-Sport Arsenal (`107` HandWeapon Folders)
+### 1.5 Goalkeeper Diving Shield (`gk_step`), Throttle-Triggered Sprint & Multi-Sport Arsenal (`107` HandWeapon Folders)
+- **Goalkeeper Lateral Dive & Physical Blocking Shield (`HandWeapons/gk_step/Objects.con`):**
+  - Mounts two zero-damage `FireArms` — **`jump_left` rotated `90/-65/0`** (`c_PIFire`) and **`jump_right` rotated `-90/-65/0`** (`c_PIAltFire`) — each firing `WhistleProjectile` with **`ObjectTemplate.fireingForce 10000`**. Left-click physically catapults the goalkeeper sideways-and-up (`65°` pitch) to the left, right-click dives to the right.
+  - Simultaneously attaches **`SimpleObject keeper_collision`** (`hasCollisionPhysics 1`, `geometry keeper_collision_blue`) directly onto the handweapon so equipping `gk_step` projects an expanded physical blocking hitbox in front of the goalkeeper's hands.
+- **Throttle-Triggered Infinite Sprint (`Items/Common/Objects.con`):**
+  - Unlike GCMOD's jetpack-button sprint, `ActiveKitPart sprint` binds **`ObjectTemplate.setTrigger PIThrottle`** (standard `W` forward key!) with `ActiveHeatIncrement 0` (no overheat), `burstFrequency 100`, `setInAirAnimOverride GrenadeAxisFire`, and `setActiveAcceleration 0/14.731/1` — turning normal forward movement into a continuous athletic sprint.
 - **Referee Suite:**
   - **Vanishing Free-Kick Foam (`vanishing_spray.con`):** `attGroup 314` stamps temporary white `e_vanishing_spray` foam lines onto grass/dirt.
   - **Offside Line (`offside.con`) & 10-Yard Marker (`10yards_marker.con`):** `attGroup 323 → defGroup 10` projects `e_offside` across the pitch; `RedCard`, `YellowCard`, `Whistle`, `RefereeFlag`, and `StarterPistol`.
   - **Randomized Bib Numbers:** Every `SoccerPlayer*` kit mounts `bibs_numbers` with **`ObjectTemplate.setRandomGeometries 15`**, automatically assigning random squad numbers (`1–15`) across players without needing 15 separate kits.
 - **Baseball (`Baseball_Bat`, `Bunt`, `Baseball_Pitching`, `Baseball_Catch`, `pitching_machine`):**
   - `Baseball_Bat` swings `KickProjectile` at **`velocity 2000`** (`roundOfFire 13`) for home-run hits, with alt-fire `Bunt` (`c_PIAltFire`) for soft taps; `pitching_machine` fires `velocity 45` pitches (`roundOfFire 5`).
-- **Additional Playable Sports:** **Volleyball** (`collision_Armor/volleyball.con`, `Volley_Ball_Throw`/`Receive`, `volleyball_net`), **Basketball** (`Basket_Ball_Throw`/`Catch`), **Tennis** (`Tennis_Racket`/`Serve`, `tennis_court`/`net`), **Bowling** (`collision_Armor/bowling.con`), **Kendo** (`Kendo_Shinai`, `budojo`), **Archery / Kyudo** (`damage_system/bow.con`, `kyudojo`), **Beam Rifle** (`beamrifle.con` + `crown.bik`), **Fishing** (`Vehicles/fishing/`), **Mölkky**, **Tamaire** (`tamaire.con`), **Jump Rope (`nawa`)**, **Hurdles**, **Vaulting Box**, and **Shuttle Run (`shuttle_run`)**.
+- **Single-Click 10-Pin Bowling & 12-Pin Mölkky Rack Setters (`HandWeapons/bowling/`, `molkky/`):**
+  - `bowling_pin_setting` registers `10` exact equilateral-triangle `(x, 0, z)` offsets via `addFireArmsPosition` (`0/0/0`, `±0.15/0/0.26`, ...) so one trigger pull spawns a geometrically exact 10-pin rack onto the lane; `molkky_setting` uses the same trick for Finnish Mölkky pins.
+- **Additional Playable Sports:** **Volleyball** (`collision_Armor/volleyball.con`, `Volley_Ball_Throw`/`Receive`, `volleyball_net`), **Basketball** (`Basket_Ball_Throw`/`Catch`), **Tennis** (`Tennis_Racket`/`Serve`, `tennis_court`/`net`), **Kendo** (`Kendo_Shinai`, `budojo`), **Archery / Kyudo** (`damage_system/bow.con`, `kyudojo`), **Beam Rifle** (`beamrifle.con` + `crown.bik`), **Fishing** (`Vehicles/fishing/`, `c_PIAltFire`-cast articulated rod + `setMinDev 10` random catch), **Tamaire** (`tamaire.con`), **Active Jump Rope (`Vehicles/nawa/`, `1 kg` PCO spinning `nawa_rot1` via `c_PIThrottle`)**, **Hurdles**, **Vaulting Box**, and **Suikawari (`watermelon_set` blindfolded watermelon smashing)**.
 
 ---
 
@@ -61,12 +68,18 @@ Because Refractor 1 soldiers cannot natively impart strong controllable kick imp
 
 Expanding beyond [Ohanami's bullet-played Vocaloid synthesizer](../ohanami/01-ohanami-architecture-and-mechanics.md), `Mods/soccer` ships an entire school music room (`piano`, `piano_d1`, `drumset`, `timpani`, `marimba`, `vibraphone`, `guitar`, `trumpet`, `recorder`, `tambourine`, `metronome`, `music_selecter.con`):
 - **3-Stage Linear-Slide Piano Bench (`Vehicles/piano/` & `piano_d1/`):** Because Refractor 1 seats only rotate (not translate linearly), `piano` and `piano_d1` chain **three nested `RotationalBundle` linkages** (`piano_chair_rotation1`, `piano_chair_rotation2`, `piano_chair_rotation3`, all bound to `c_PIMouseLookX`) so moving the mouse left/right glides the player smoothly sideways across the full keyboard width while `pianogunbase` (`c_PIMouseLookY`) aims at black vs. white keys (`damage_system/piano.con`).
+- **Vertical Straight-Line Stadiometer (`Vehicles/height_meter/`) & 2-Seat Optometry Chart (`Vehicles/eye_test/`):**
+  - `height_meter` applies the same 3-link geometry vertically — chaining **`height_meter_rotation1` (`-90..0°`), `rotation2` (`0..+180°`), and `rotation3` (`-90..0°`)** on `c_PIMouseLookY` (a mechanical **1:2:1 Scott-Russell straight-line scissor linkage**) to slide the height bar strictly vertically up and down.
+  - `eye_test` pairs a two-seat PCO (`eye_test` + `eye_test_pco`) where seat 1 points `eye_test_stick` (`±5°` yaw, `±15°` pitch) at a Japanese Landolt-C vision chart.
 
 ---
 
 ## 4. RC Vehicles, Gadgets, Animals & `The_Highschool.rfa`
 
-- **Pocket-Deployed RC Toys (`RC_Tiger_Controler`, `RC_CopterEagle_Controler`, `RC_Molcar_Controler`):** `HandFireArms` controllers spawn an `ObjectSpawner` projectile deploying drivable/flyable miniature vehicles (`RC_Tiger`, `CopterEagle`, `molcar`), alongside rideable **`bicycle_albelt`** (dual-engine `c_ETCar` bike), **`skebo`** (skateboard, `torque 2`, 4-spring deck), **`wheel_chair`**, **`pigeon`** (`pigeon_poop.con`), **`monkey`**, and **`rabbit`**.
+- **Pocket-Deployed RC Toys, Recoil-Hopping Animals & Rocket Furniture:**
+  - `RC_Tiger_Controler`, `RC_CopterEagle_Controler`, and `RC_Molcar_Controler` are `HandFireArms` controllers spawning `ObjectSpawner` projectiles that deploy miniature vehicles (`RC_Tiger`, `CopterEagle` with `c_ETPlane` + `c_ETRocket` hover lift, `molcar`).
+  - **Recoil-Powered Action Moves (`fireingForce`):** `skebo` skateboard **ollie jump** (`skebo_jump`, `fireingForce 200`), `monkey` tackle/leap (`200`/`220`), `rabbit` hop (`140`/`160`), `chair03` rocket office chair (`Boost`, `fireingForce 200`), and `school_buildings/tables` rocket-propelled flying school desk (`rocket_boost`, `fireingForce 100` + `e_rocketfumeback`).
+  - Also includes rideable `bicycle_albelt` (dual-engine `c_ETCar`), `jog` scooter (using **`setRandomGeometries 4`** on a `Bundle` for randomized vehicle paint variants!), `wheel_chair`, `Land/panjan` (WW2 Panjandrum rocket wheel), and flyable `pigeon` (`c_ETPlane` wings + alt-fire `pigeon_poop` `material 542`).
 - **DSLR Camera & Smartphone (`HandWeapons/D3400/`, `iphone*`):**
   - `D3400_24mm` uses **`ObjectTemplate.useScope 1`**, `setScopeIcon "camera.tga"`, `zoomFov 2.082`, `camera_af_1` autofocus overlay, and `Sounds/shatter.ssc` shutter click to function as a working in-game DSLR camera.
   - `iphone` provides dedicated `iphone_photo`, `iphone_movie`, and `iphone_selfie` handweapons.
@@ -80,12 +93,17 @@ Expanding beyond [Ohanami's bullet-played Vocaloid synthesizer](../ohanami/01-oh
 | Pattern | Mechanism | Where Used |
 |---|---|---|
 | **Asymmetric distributed leader election (anti-duplication merge)** | `10` indexed PCO templates (`_0.._9`, `2 HP`) where index `k` only damages `0..k-1`; `HP 1` spawns exactly 1 next-tier object + dual killer | `Suika Game` (`fruits/cherry..melon`) |
-| **Hardware RNG without scripting** | `FireArms` with `setMinDev 1` firing an invisible `velocity 1000` bullet into a multi-target selector array | `suika_randomer` |
+| **Sampling-without-replacement hardware RNG** | `136` destructible target slices arranged around a `360°` wheel at `2.647°` increments shot by a `setMinDev 10` gun (hit slice deals tile & self-destructs) | `mahjong/random` (`136` tiles), `daifugo` (`magSize 108`), `suika_randomer` |
 | **8-directional cellular automaton** | 8 compass wave-front PCOs + `radius 0.01` `destroyed 1` / `TTL 0.1` `SupplyDepot` logic pulses | `othello/piece_reversing` |
 | **High-precision digital clock / scoreboard register** | Single `3,100 HP` PCO binding `addArmorEffect` digit meshes at every integer (`11,425` lines) ticked at `-1 HP/s` | `timer/Timer` (`timer_time`), `othello_piece_rest` |
 | **HP-encoded color/channel memory bus with auto-reset** | Unique `-1..-7 HP` codes jump a `10,000 HP` PCO into color-specific `addArmorEffect` slots before a guard healer resets HP to `10,000` | `soccer_ball`, `pc_desk` (`40 HP` `.bik` channel switcher) |
 | **On-demand impulse kicking** | `4×` `addFireArmsPosition` `0.034 s` projectiles spawning `1 HP` `TTL 0.001` `KickCollision` PCOs behind a `1 kg` ball | `Kick` / `Shoot` / `Baseball_Bat` → `soccer_ball` |
 | **Catch-and-hold inventory handoff** | `Catch_Ball` `SupplyDepot` kills ball → ball death emits `e_BallSupply` refilling catcher's `Put_Ball` ammo | `Catch_Ball` → `e_BallSupply` → `Put_Ball` |
 | **Erasable 3D drawing & coin-op button mapping** | `roundOfFire 100` color-coded `attGroup`s stamping `MaterialManager.setEffectTemplate` decals (`defGroup 266`) destroyed by `Eraser` (`damageMod 1000`); per-button `.sm` `defGroup`s | `Chalks`, `Markers`, `Eraser`, `vanishing_spray`, `vending_machine` |
-| **3-stage linear-slide seat linkage** | Chaining `3` `RotationalBundle`s all bound to `c_PIMouseLookX` to translate a seated player laterally across an 88-key keyboard | `piano` / `piano_d1` |
-| **Randomized squad jersey numbers** | `KitPart` with `ObjectTemplate.setRandomGeometries 15` | `SoccerPlayer*` (`bibs_numbers`) |
+| **Goalkeeper lateral dive + handheld collision shield** | Dual angled `FireArms` (`±90/-65/0`, `fireingForce 10000`) on LMB/RMB + `SimpleObject` (`hasCollisionPhysics 1`) attached directly to the `HandFireArms` | `HandWeapons/gk_step` (`jump_left`, `jump_right`, `keeper_collision`) |
+| **Throttle-triggered infinite sprint** | `ActiveKitPart` with `setTrigger PIThrottle`, `ActiveHeatIncrement 0`, `setActiveAcceleration 0/14.731/1` | `Items/Common` (`ActiveKitPart sprint`) |
+| **Single-click geometric formation spawner** | `10` exact `(x, 0, z)` triangle offsets on `addFireArmsPosition` firing `ObjectSpawner` projectiles | `bowling_pin_setting`, `molkky_setting` |
+| **Accelerating pacer / countdown appliance** | Self-draining PCO (`criticalDamage == hitpoints - 1`) with shrinking `addArmorEffect` intervals (`9 s → 8 s → 7 s...`) or open/spin/ding states | `shuttle_run` (`1,460 HP`), `microwave` (`40 HP`) |
+| **3-stage horizontal & vertical straight-line linkages** | Chaining `3` `RotationalBundle`s (`-90°/+180°/-90°` Scott-Russell scissor or lateral slide) bound to `c_PIMouseLookX` / `Y` | `piano`/`piano_d1` bench, `height_meter` stadiometer |
+| **Recoil-driven vehicle jumps & rocket furniture** | Downward/rearward `WhistleProjectile` `FireArms` with `fireingForce 100–220` | `skebo` ollie, `monkey`/`rabbit` hop, `chair03`, flying school desks |
+| **Randomized squad jersey numbers & vehicle paint** | `KitPart` or `Bundle` with `ObjectTemplate.setRandomGeometries N` | `SoccerPlayer*` (`15`), `Vehicles/jog` (`4`) |

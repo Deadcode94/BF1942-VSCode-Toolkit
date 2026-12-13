@@ -44,7 +44,7 @@ BF1942's Refractor 1 engine provides **no runtime scripting language** (no Pytho
 | **Switch-Case Branch / Display Decoder** | `ObjectTemplate.addArmorEffect <exact_hp> <template> <offset>` | `timer_time` (`11,425` lines of digit effects for `HP 3100..0`), `pc_desk` (`HP 40..15` video channels) |
 | **One-Shot Logic Pulse** | `Bundle` with `ObjectTemplate.destroyed 1` + `ObjectTemplate.timeToLiveAfterDeath 0.1` wrapping a `SupplyDepot` | `othello_reverser`, `othello_reversing_killer` |
 | **Spatial Event Dispatch** | `MaterialManager.setEffectTemplate` on `(attGroup, defGroup)` collision | `vending_machine.con` (drink buttons `defGroup 333..335`), `Chalk_Draw.con`, `whiteboard.con`, `put_ball.con` |
-| **Hardware RNG (Entropy Source)** | `FireArms` with `ObjectTemplate.setMinDev 1` firing an invisible `velocity 1000` bullet into a target array | `suika_randomer` (`Objects/Vehicles/suika_game/Weapons.con`) |
+| **Hardware RNG (Sampling With & Without Replacement)** | `FireArms` with `setMinDev 1..10` firing an invisible bullet into a target array or a **360° circular roulette wheel of destructible slices** | `suika_randomer` (`setMinDev 1`), `mahjong_random` (`136` slices at `2.647°`, `setMinDev 10`), `daifugo` (`magSize 108`, `setMinDev 8`), `karuta`, `concent`, `fishing` |
 
 ---
 
@@ -92,7 +92,20 @@ To randomize which fruit drops next without a random-number API, `suika_game/Wea
 `Objects/Vehicles/othello/` implements automatic Reversi piece flipping across an `8 × 8` grid (`count`, `next`, `piece`, `piece_rest`, `piece_reverse`, `piece_reversing`, `start`):
 - **Directional Wave Tokens (`piece_reversing/Objects.con`):** Placing a stone spawns 8 directional wave-front PCOs (`othello_reversing_black_r / fr / f / fl / l / bl / b / br` and `_white_*`) that propagate one square at a time along all 8 compass rays.
 - **Micro-Radius Logic Pulses (`radius 0.01`):** Transient `Bundle`s (`destroyed 1`, `timeToLiveAfterDeath 0.1`) carrying `SupplyDepot othello_reverser_depot` (`radius 0.01`, `addVehicleType othello_black/white -1 -1 0`) and `othello_reversing_killer_depot` (`-1000`) probe adjacent squares, flip bracketed enemy stones, and self-terminate once a ray completes.
-- **Live Remaining-Piece Counter (`piece_rest/Objects.con`, `473` lines):** `othello_piece_rest` (`hitpoints 96`, `maxhitpoints 100`) displays the exact remaining piece count (`othello_66` down to `othello_0`) via per-integer `addArmorEffect` lines (`100 → othello_66`, `99 → othello_65`, ..., `95 → othello_61`, ...).
+### 4.2 Riichi Mahjong — `136`-Slice 360° Roulette Shuffler & 4-Seat Turn Locking (`Vehicles/mahjong/`)
+Across `281` files and `26` sub-directories (`dice`, `dora`, `kandora`, `yama`, `wanpai`, `chiicha`, `renchan`, `score`, `exposepoint`, `pickpoint`, `throwpoint`, `random`, `random_position`, `checker`, `button`, `tile`, `mount`), `mahjong/` implements full 4-player Japanese Riichi Mahjong:
+- **True Sampling-Without-Replacement Shuffler (`mahjong/random/Objects.con`):**
+  - Arranges all **`136` individual tile targets** (`1m..9m`, `1p..9p`, `1s..9s`, honors × 4 copies each) in a **complete `360°` circular roulette wheel** at exact **`2.647°` angular increments** (`360 / 136 = 2.6470588°`: `0°`, `2.647°`, `5.294°`, `7.941°`, ...).
+  - Drawing a tile fires a spread-deviated bullet (`setMinDev 10`) into the wheel; whichever `2.647°` target slice is hit deals that exact tile **and destroys that slice from the wheel**, guaranteeing true sampling without replacement (no 5th copy of any tile can ever be dealt).
+  - `cardgames/daifugo/Weapons.con` (`daifugo_random_start`, `magSize 108`, `setMinDev 8`), `cardgames/concent`, `karuta`, and `fishing` (`setMinDev 10`) reuse this exact ballistic-spread roulette architecture.
+- **4-Seat Turn-Order Lock & Closed-Hand Tracking (`mahjong/pickpoint/Objects.con`):**
+  - Places 4 seat stations around the table (`(0.28, -0.02)`, `(0.02, 0.28)`, `(-0.28, 0.02)`, `(-0.02, -0.28)`), holding 3 inactive seats on `mahjong_pickpoint_wait` while only the active player receives `mahjong_pickpoint`.
+  - Tracks per-player closed-hand eligibility (`mah_flag_menzen_spawner` — Menzenchin flag for Riichi) and open-meld positions (`exposepoint`), plus live `dora`/`kandora` dead-wall (`wanpai`) flips and `renchan` dealer-streak counters.
+
+### 4.3 Shogi — `30 HP` Piece-ID Register & 2-Player/4-Spectator Arena (`Vehicles/shogi/`)
+- **Piece-Type Encoding in `shogi_move` (`shogi/move/Objects.con`, `697` lines):** When moving a piece to a destination square, `shogi_move` (`30 HP` PCO) receives a specific damage code corresponding to piece type and side (`29` = Sente Pawn `fu`, `28` = Gote Pawn `fu`, `27` = Sente Lance `kyo`, down through all unpromoted and promoted pieces). The matching `addArmorEffect` spawns the exact `shogi_idle_*` piece at the destination square and fires `shogi_move_killer_spawner` to clean up the transient register.
+- **Left/Right-Click Promotion Choice (`shogi/Weapons.con`):** Left-click (`material 320`, `shogi_koma_select`) moves normally; right-click (`c_PIAltFire`, `material 321`, `shogi_koma_select_alt`) triggers the promotion (`reverse`) path.
+- **Built-in Multi-Seat Spectator Rig:** `shogi` (and `boardgame_spectator`) embeds 4 dedicated spectator sub-PCOs (`shogi_spectator1..4`) around the board with unobstructed overhead views so bystanders can watch matches live.
 
 ---
 
@@ -113,3 +126,7 @@ To randomize which fruit drops next without a random-number API, `suika_game/Wea
 - Combines **two** Refractor 1 tricks in one `100 HP` PCO (`criticalDamage 78`, `hpLostWhileCriticalDamage 2`):
   1. Right-click (`c_PIAltFire`, `vending_machine_100yen`, `attGroup 539`) inserts a 100-yen coin, dealing `damageMod 10` to `defGroup 538` to step the machine's credit/state.
   2. Left-click (`attGroup 540`) aims at **per-button collision materials** baked into `vending_machine.sm` (`defGroup 333`, `334`, `335`, ...) in `damage_system/vending_machine.con`, firing `MaterialManager.setEffectTemplate` (`e_vend_budou`, `e_vend_tropicana`, `e_vend_nashi`, etc.) to dispense each specific drink physically into the tray.
+
+### 5.5 Working 40-Second Microwave Oven (`Vehicles/microwave/`) & 20 m Shuttle Run Beep Test (`Vehicles/shuttle_run/`)
+- **Microwave Oven (`microwave/Objects.con`):** A `40 HP` PCO (`criticalDamage 39`, `hpLostWhileCriticalDamage 1`, `timeToLiveAfterDeath 10`). At `40 HP` it displays `microwave_open`; clicking drops it to `39 HP`, switching to `microwave_close` (closed door + glowing `microwave_orange` interior + continuously spinning `microwave_turntable_rotating` at `-30°/s`) and counting down `39 s` until **`0 HP` triggers `e_microwave` ("DING!")** and `e_rocketFumeBack` steam/smoke.
+- **Accelerating 20-Meter Shuttle Run Pacer Test (`shuttle_run/Objects.con`, `194` lines):** A `1,460 HP` (`24m 20s`) self-draining PCO (`criticalDamage 1459`, `hpLostWhileCriticalDamage 1`) that places `addArmorEffect` audio cues (`e_shuttle_run_0`, `_9`, `_18`, `_27`, `_36`, `_47`, `_54`, `_64`, `_74`, `_80`, `_87`, `_97`, ...) at **progressively shrinking HP intervals** (`9 s → 8 s → 7 s → 6 s...`) to reproduce the real accelerating Japanese school pacer beep test.
