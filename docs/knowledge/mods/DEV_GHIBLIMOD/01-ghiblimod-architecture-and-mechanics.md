@@ -2,7 +2,7 @@
 
 > **Scope & Provenance:** Archive-verified technical analysis of `Mods/DEV_GHIBLIMOD/` (version string `laputa_ohirome` — a Japanese *Castle in the Sky: Laputa* cinematic showcase mod built directly on top of vanilla `BF1942`). Every template, material ID, collision mesh record, skeleton bone, and physics value below was read directly from the mod's `.rfa` archives.
 >
-> **Related references:** [Vanilla BF1942 Vehicle Physics & Weapons](../../vanilla-bf1942/03-vehicle-physics-and-weapons.md) · [Vanilla Material Damage Matrix](../../vanilla-bf1942/03-material-damage-matrix.csv) · [Vanilla Animations](../../vanilla-bf1942/06-animations.md) · [XPack2 Vehicles & Mechanics](../xpack2/01-vehicles-and-mechanics.md) · [Interstate '82 Overview](../interstate/01-mod-overview-and-mechanics.md) · [Ohanami Architecture](../ohanami/01-ohanami-architecture-and-mechanics.md)
+> **Related references:** [Vanilla Objects & Archetypes](../../vanilla-bf1942/02-objects-and-archetypes.md) · [Vanilla Materials & Damage](../../vanilla-bf1942/03-materials-and-damage.md) · [Vanilla Material Damage Matrix](../../vanilla-bf1942/03-material-damage-matrix.csv) · [Vanilla Animations](../../vanilla-bf1942/06-animations.md) · [XPack2 Vehicles & Mechanics](../xpack2/01-vehicles-and-mechanics.md) · [Interstate '82 Overview](../interstate/01-mod-overview-and-mechanics.md) · [Ohanami Architecture](../ohanami/01-ohanami-architecture-and-mechanics.md)
 
 ---
 

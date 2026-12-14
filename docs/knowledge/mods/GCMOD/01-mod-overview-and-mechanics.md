@@ -2,7 +2,7 @@
 
 > **Scope & Provenance:** Archive-verified technical analysis of **Galactic Conquest 8.5** (`Mods/GCMOD/`), covering the base mod cascade, archive architecture, live `.bik` video shaders, custom armor/damage system, walkers, repulsorlift craft, VTOL starfighters, remote-controlled droids, and infantry sci-fi gadgets.
 >
-> **Companion document:** [GCMOD Levels, Space Objectives & Podracing](./02-levels-space-and-podrace.md) · **Related references:** [Vanilla Vehicle Physics & Weapons](../../vanilla-bf1942/03-vehicle-physics-and-weapons.md) · [XPack2 Vehicles & Mechanics](../xpack2/01-vehicles-and-mechanics.md) · [XPack2 Objectives & Levels](../xpack2/02-weapons-materials-objectives-and-levels.md) · [Interstate Epic `.bik` Shaders](../interstateEpic/01-interstate-epic-delta.md) · [Throw `ActiveKitPart`](../Throw/01-throw-architecture-and-mechanics.md)
+> **Companion document:** [GCMOD Levels, Space Objectives & Podracing](./02-levels-space-and-podrace.md) · **Related references:** [Vanilla Objects & Archetypes](../../vanilla-bf1942/02-objects-and-archetypes.md) · [Vanilla Materials & Damage](../../vanilla-bf1942/03-materials-and-damage.md) · [XPack2 Vehicles & Mechanics](../xpack2/01-vehicles-and-mechanics.md) · [XPack2 Objectives & Levels](../xpack2/02-weapons-materials-objectives-and-levels.md) · [Interstate Epic `.bik` Shaders](../interstateEpic/01-interstate-epic-delta.md) · [Throw `ActiveKitPart`](../Throw/01-throw-architecture-and-mechanics.md)
 
 ---
 
