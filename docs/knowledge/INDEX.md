@@ -4,7 +4,7 @@
 >
 > **Deterministic Authoring Workflow:**
 > 1. **Start here** — find your goal in the [Task-Oriented Pattern Matrix](#2-task-oriented-pattern--mechanic-matrix) below.
-> 2. **Ground syntax** in [bf1942-basics.md](./bf1942-basics.md) and the relevant [`vanilla-bf1942/`](#1-document-directory) engine spec (`01`–`09`), plus `reference/constants.txt` and `data/mdt-docs.json`.
+> 2. **Ground syntax & engine rules** in [bf1942-basics.md](./bf1942-basics.md) and [`vanilla-bf1942/`](#1-document-directory) (`01`–`12`, including MP networking, engine limits, and `.con`-vs-binary asset contracts), plus `reference/constants.txt` and `data/mdt-docs.json`.
 > 3. **Validate deterministically** with `Scripts/tools/bf42_tool.py` (checks template references, `BF1942_r.exe`-supported properties, constants, cross-level dependencies, and BF2 anti-poisoning). Never invent `.con` commands or introduce BF2 syntax (`.tweak`, `activeSafe`, `GenericFireArm`, `newCar2`, `import bf2`).
 
 ---
@@ -25,6 +25,9 @@
 | [07-sound-and-music.md](./vanilla-bf1942/07-sound-and-music.md) | WAV tiers, `.ssc` SoundScript syntax, `#templateLevel`, positional `newPatch`, envelopes, `.bik` music |
 | [08-shaders-and-materials.md](./vanilla-bf1942/08-shaders-and-materials.md) | DX8 shaders, DDS rules, complete `.rs` subshader reference & all 11 blend modes |
 | [09-ui-fonts-and-localization.md](./vanilla-bf1942/09-ui-fonts-and-localization.md) | `menu.rfa` Meme UI, HUD template bindings, `Font.rfa`, `lexiconAll.dat`, ControlMaps |
+| [10-networking-and-multiplayer.md](./vanilla-bf1942/10-networking-and-multiplayer.md) | `NetworkableInfo` census (`PMLinear`/`PMNone`/`PMUsePhysics`, `c_NIGhostAlways`), `if v_arg1 == host`, multi-crew `addPcoPosId`, MP desync checklist |
+| [11-engine-limits-and-debugging.md](./vanilla-bf1942/11-engine-limits-and-debugging.md) | Empirical ceilings, crash triggers (cross-level leakage, `setRandomGeometries`, `Spring` sub-objects, Linux case sensitivity), `BF1942_r.exe` & debug console commands |
+| [12-binary-formats-and-asset-pipeline.md](./vanilla-bf1942/12-binary-formats-and-asset-pipeline.md) | `.con` vs. binary boundary, `.rfa` patch layering, `.sm` v10 collision `matId`s, `.raw` heightmap/materialmap/pathfinding, `.ske`/`.baf`/`.tm`/`.dds`/`.wav`/`.bik` |
 
 ### Analyzed Expansions & Community Mods (`11` Mods, `16` Docs)
 | Mod | File(s) | Primary Technical Highlights |
