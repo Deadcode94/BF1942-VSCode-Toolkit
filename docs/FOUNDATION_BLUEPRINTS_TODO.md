@@ -1,0 +1,111 @@
+# Foundational Modding & Mapping Blueprints — TODO
+
+> **Purpose:** Complete inventory of everyday **Battlefield 1942 (Refractor 1)** modding and mapping tasks needed as a reliable foundation before building advanced recipes or running Phase 4 LLM evaluations.
+>
+> **Authoring Standard (Every Blueprint Must Meet All 4):**
+> 1. **Extracted from real working `.rfa`s** (vanilla `bf1942`, `XPack1`/`XPack2`, or clean community mods) and cross-checked against official MDT tutorials — never invented from memory.
+> 2. **Explicit `.con`-vs-binary asset contract** — clearly separates what can be authored purely in `.con`/`.ssc`/`.rs` text vs. what requires binary assets (`.sm`, `.dds`, `.raw`, `.wav`, `.ske`, `.baf`, `.bik`).
+> 3. **Deterministically verified** with [bf42_doc.py](../Scripts/tools/bf42_doc.py) (`BF1942_r.exe` type matrices, zero DICE vanilla typos/obsolete leftovers) and [bf42_tool.py](../Scripts/tools/bf42_tool.py) (zero missing templates, zero BF2 contamination).
+> 4. **Runtime-checkable in `BF1942_r.exe`** (via a minimal mod or `_999.rfa` patch layer) for trimmed skeletons where load order or engine assertions could break silently.
+
+---
+
+## 1. Mod Setup, Overrides, UI & Packaging
+
+- [ ] **01. Minimal Standalone Mod Skeleton** (`.con`)
+  - `Mods/<MyMod>/Init.con` (`game.CustomGameName`, `game.addModPath` cascade over `bf1942`), folder layout, `Mod.dll`, `Settings/`, `serverInfo.dds`.
+  - Existing reference: [01-architecture-and-archives.md](./knowledge/vanilla-bf1942/01-architecture-and-archives.md)
+- [ ] **02. Clean Vanilla Asset Override & Patch Layering** (`.con` + `.rfa`)
+  - Overriding a single vanilla `.con` / `.ssc` / `.rs` via mod cascade or `_001`/`_999.rfa` patch archive without duplicating whole base archives or breaking MP compatibility.
+  - Existing reference: [01-architecture-and-archives.md](./knowledge/vanilla-bf1942/01-architecture-and-archives.md), [12-binary-formats-and-asset-pipeline.md](./knowledge/vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
+- [ ] **03. Localization, HUD & Menu Icons** (`.dat` / `.con` + `.dds`)
+  - Adding `LexiconAll.dat` strings (map/kit/weapon/vehicle/killfeed names), HUD crosshairs, minimap, loading screen, and vehicle/kit icons.
+  - Existing reference: [09-ui-fonts-and-localization.md](./knowledge/vanilla-bf1942/09-ui-fonts-and-localization.md)
+- [ ] **04. Fast Pack, Test & `BF1942_r.exe` Debug Loop** (CLI / `.rfa`)
+  - Packing small delta `.rfa`s, launching `BF1942_r.exe +game <Mod> +level <Map> +restart 1 +hostServer 1`, capturing `Logs/`, Linux case-sensitivity checks, and `bf42_tool.py` pre-flight validation.
+  - Existing reference: [11-engine-limits-and-debugging.md](./knowledge/vanilla-bf1942/11-engine-limits-and-debugging.md)
+
+---
+
+## 2. Infantry, Kits & Weapons
+
+- [ ] **05. Clone or Create a HandWeapon + Projectile** (`.con`, optional `.sm`/`.rs`)
+  - `HandFireArms` + `Projectile`, fire rate, mag/reload, recoil & deviation (`setFireDev`, `setMiscDev`, `setMinDev`), velocity/gravity/TTL, zoom/scope, fire sound & muzzle flash hooks.
+  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+- [ ] **06. Wire a Weapon to Vanilla 1P/3P Animations** (`.con`, optional `.ske`/`.baf`)
+  - Reusing existing vanilla `AnimationStateMachine` bindings, reload/fire animation timings, and bone hooks without authoring custom `.baf` animations.
+  - Existing reference: [06-animations.md](./knowledge/vanilla-bf1942/06-animations.md)
+- [ ] **07. Configure Weapon Damage & Armor Penetration** (`.con`)
+  - `MaterialManager` `attGroup` vs `defGroup` multipliers, directional armor, splash damage (`explosionDamage`/`explosionRadius`/`explosionForce`), and impact FX (`setEffectTemplate`).
+  - Existing reference: [03-materials-and-damage.md](./knowledge/vanilla-bf1942/03-materials-and-damage.md), [03-material-damage-matrix.csv](./knowledge/vanilla-bf1942/03-material-damage-matrix.csv)
+- [ ] **08. Create or Edit a Kit & Soldier Loadout** (`.con`)
+  - `Kit` + `KitPart` + `itemIndex 1..5`, ammo pools, drop-on-death geometry, optional `ActiveKitPart` (parachute/jetpack/sprint), and `BFSoldier` tuning.
+  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+
+---
+
+## 3. Vehicles & Emplacements
+
+- [ ] **09. Clone or Build a Land Vehicle (Wheeled & Tracked)** (`.con`, optional `.sm`)
+  - `PlayerControlObject`, `Engine` (`c_ETCar` / `c_ETTank`), `Spring` wheels/treads (`c_PGFEngineGrip`, `c_PGFSteer`), `centerOfMassOffset`, `EntryPoint`, `Camera`, `SeatObject`, armor & wreck `LodObject`.
+  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+- [ ] **10. Build a Vehicle Turret, Mounted Weapon & Multi-Crew Seats** (`.con`)
+  - `RotationalBundle` yaw/pitch limits, primary + coax `FireArms` (`c_PIAltFire`), child PCO gunner/passenger positions, `addPcoPosId`, `setAsynchronyFire`, and `NetworkableInfo`.
+  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md), [10-networking-and-multiplayer.md](./knowledge/vanilla-bf1942/10-networking-and-multiplayer.md)
+- [ ] **11. Clone or Build an Aircraft** (`.con`, optional `.sm`)
+  - `c_ETPlane` engine, `Wing` lift/flaps/ailerons/rudder/elevator, `LandingGear`, bombs/rockets/MGs, stall and drag balance.
+  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+- [ ] **12. Clone or Build a Ship / Boat / Amphibious Craft** (`.con`, optional `.sm`)
+  - `FloatingBundle` (`setHullHeight`, `setFloatMinLift`/`MaxLift`), `c_ETShip` propeller, rudder `Wing`, multi-gun decks, and mobile `SpawnPoint` + global spawn group wiring.
+  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+- [ ] **13. Create a Stationary Emplacement** (`.con`)
+  - Fixed PCO (`hasMobilePhysics 0`), traverse/elevation `RotationalBundle`, gun shield collision, gunner entry/exit, and wreck LOD.
+  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+
+---
+
+## 4. Static Props, Effects, Sound & Shaders
+
+- [ ] **14. Add a StaticObject, Building or Destructible Prop** (`.con` + `.sm`/`.rs`/`.dds`)
+  - `Objects.con` + `Geometries.con`, static `SimpleObject` vs. destructible PCO wreck vs. `Obstacle` / `SupplyDepot` (ammo/repair crates), plus `.sm` `Col0`/`Col1` material ID rules.
+  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md), [12-binary-formats-and-asset-pipeline.md](./knowledge/vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
+- [ ] **15. Create or Edit Particle Effects** (`.con`, optional `.dds`)
+  - `EffectBundle` + `Emitter` + `SpriteParticle`/`Particle`, `CRD_*` distributions, `*OverTime` curves, blend modes, and `addWorkOnMaterial` terrain impacts.
+  - Existing reference: [13-effects-and-particles.md](./knowledge/vanilla-bf1942/13-effects-and-particles.md)
+- [ ] **16. Create or Edit SoundScripts & Music** (`.ssc` + `.wav`/`.bik`)
+  - Weapon fire/reload `.ssc`, vehicle engine RPM pitch/volume envelopes, `#templateLevel` tiers, ambient map sound emitters, `.wav` format rules, and `.bik` menu/loading music.
+  - Existing reference: [07-sound-and-music.md](./knowledge/vanilla-bf1942/07-sound-and-music.md)
+- [ ] **17. Author or Edit Shaders & Textures** (`.rs` + `.dds`)
+  - Diffuse, alpha-test (foliage/fences), additive/transparent (glass/particles), envmap/gloss, animated `.bik` mesh textures, and `.dds` DXT1/3/5 + mipmap rules.
+  - Existing reference: [08-shaders-and-materials.md](./knowledge/vanilla-bf1942/08-shaders-and-materials.md)
+
+---
+
+## 5. Level / Map Creation & Game Modes
+
+- [ ] **18. Create a Map Skeleton & `Init.con`** (`.con`)
+  - Level folder layout, `Init.con` (`Game.setTeamSkin`, `Game.addKit`, `Game.setTeamOnVehicle`, `game.setActiveCombatArea`, `if v_arg1 == host`), `SkyAndSun.con`, `Water.con`, `Menu/Init.con`.
+  - Existing reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md)
+- [ ] **19. Set up Terrain, Heightmap & MaterialMap** (`.con` + `.raw`/`.dds`)
+  - `.raw` heightmap/materialmap binary contracts, terrain textures, material IDs `0`–`15`, water level & deep-water damage.
+  - Existing reference: [03-materials-and-damage.md](./knowledge/vanilla-bf1942/03-materials-and-damage.md), [12-binary-formats-and-asset-pipeline.md](./knowledge/vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
+- [ ] **20. Place Static Objects & Ambient World Props** (`.con`)
+  - `StaticObjects.con` + `AmbientObjects.con`, `absolutePosition`/`rotation`, bridges/roads/foliage, ambient sound/particle emitters, and lightmap basics.
+  - Existing reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md)
+- [ ] **21. Configure Game Modes (`Conquest`, `CTF`, `TDM`, `ObjectiveMode`)** (`.con`)
+  - `ControlPoints` + `Soldierspawns` + `ObjectSpawns` & `setOSId` linking (`unableToChangeTeam`, `onlyTakeableByTeam`); `CTF` `FlagBase`/`Flag`; `TDM`; `ObjectiveMode` (`DestroyTargetObjective`, `TimerObjective`, `ANDCompositeObjective`).
+  - Existing reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md), [xpack2/02](./knowledge/mods/xpack2/02-weapons-materials-objectives-and-levels.md)
+- [ ] **22. Embed Map-Specific Custom Objects Safely** (`.con`)
+  - Shipping custom vehicles, weapons, or tweaks inside a single level `.rfa` via `Init.con` `run` without causing cross-level state leakage or map-transition crashes.
+  - Existing reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md), [11-engine-limits-and-debugging.md](./knowledge/vanilla-bf1942/11-engine-limits-and-debugging.md)
+- [ ] **23. Set up Coop / Singleplayer Bot AI** (`.con` + `.raw`)
+  - `AI/` folder (`Ai.con`, `StrategicAreas.con`, `AIPathFinding.con`), `aiTemplatePlugIn` for custom weapons/vehicles, and pathmap `.raw` contracts.
+  - Existing reference: [05-ai-and-pathfinding.md](./knowledge/vanilla-bf1942/05-ai-and-pathfinding.md)
+
+---
+
+## 6. Cross-Cutting Essentials
+
+- [ ] **24. Multiplayer & Dedicated Server Safety Checklist** (`.con`)
+  - `NetworkableInfo` on every moving/destructible/enterable template, `if v_arg1 == host` server/client splits, `ObjectSpawner` vs. static placement, pure-server content consistency, and Linux case sensitivity.
+  - Existing reference: [10-networking-and-multiplayer.md](./knowledge/vanilla-bf1942/10-networking-and-multiplayer.md), [11-engine-limits-and-debugging.md](./knowledge/vanilla-bf1942/11-engine-limits-and-debugging.md)
