@@ -51,8 +51,14 @@ Refractor 1 does not publish all hard internal caps in `.con` files, so the tabl
 - In mods that rapidly spawn and destroy PCOs (thrown vehicles in `Throw`, `KickCollision` in `soccer`, `LightningFX` in `Pirates`, `floor_opener` in `DEV_GHIBLIMOD`), forgetting **`ObjectTemplate.timeToLiveAfterDeath 0`** (and `ObjectTemplate.fadeAtTimeToLiveAfterDeath 0`) rapidly leaks entity slots and causes physics/network slowdowns or crashes.
 
 ### 2.7 Archive Flush & Mod Cascade Traps (`game.customGameFlushArchives`)
-- `game.customGameFlushArchives 1` (default) flushes vanilla archives when switching mods; `game.customGameFlushArchives 0` (used by `Throw`, `Pirates`, `soccer`) keeps base archives mounted so lightweight mods can inherit vanilla assets cleanly.
+- `game.customGameFlushArchives 1` (default) flushes vanilla archives when switching mods; `game.customGameFlushArchives 0` (used by `Throw`, `Pirates`, `soccer`, `Empires`) keeps base archives mounted so lightweight mods can inherit vanilla assets cleanly.
 - **Linux Dedicated Server (`bf1942_lnxded`) Case Sensitivity:** Windows ignores path casing (`Objects/Vehicles/` vs `objects/vehicles/`), but Linux dedicated servers enforce **exact case matching** on loose files, mod folder names (`Mods/bf1942/` vs `Mods/BF1942/`), and `.rfa` relative lookups. Always keep archive filenames and `run` paths consistently cased (prefer lowercase for cross-platform safety).
+
+### 2.8 >4 Active/Networked Tank Tread `Spring` Wheels Without `PreCache.con`
+- Documented in live MP testing in [Empires/02 §4](../mods/Empires/02-homing-dropship-infantry-and-engineering.md) (`changelog.txt` v0.194):
+  - When a map omits `PreCache.con` and a tank is instantiated dynamically mid-match (e.g., from a factory `ObjectSpawner` instead of at map boot), giving a tank tread **more than 4 active networked `Spring` wheels** (`setNetworkableInfo SpringInfo`) causes a runtime crash on spawn.
+  - **Prevention:** Keep only **4 corner driving `Spring` wheels** networked (`setNetworkableInfo SpringInfo`: FL/FR/BL/BR) and leave extra cosmetic roadwheels as non-networked dummy springs (omitting `setNetworkableInfo`) — or include the tank in `PreCache.con`.
+  - Related MP stability rules from `Empires`: give each dynamic PCO its own dedicated `NetworkableInfo`, use `PMNone` (no prediction) on static/logic PCOs, and guard position `1` (`PcoId 0`) on non-drivable menu/building PCOs so pressing `1` never crashes clients.
 
 ---
 
