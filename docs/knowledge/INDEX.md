@@ -4,8 +4,14 @@
 >
 > **Deterministic Authoring Workflow:**
 > 1. **Start here** — find your goal in the [Task-Oriented Pattern Matrix](#2-task-oriented-pattern--mechanic-matrix) below.
-> 2. **Ground syntax & engine rules** in [bf1942-basics.md](./bf1942-basics.md) and [`vanilla-bf1942/`](#1-document-directory) (`01`–`13`, including MP networking, engine limits, binary asset contracts, and effects/particles), plus `reference/constants.txt` and `data/mdt-docs.json`.
-> 3. **Validate deterministically** with `Scripts/tools/bf42_tool.py` (checks template references, `BF1942_r.exe`-supported properties, constants, cross-level dependencies, and BF2 anti-poisoning). Never invent `.con` commands or introduce BF2 syntax (`.tweak`, `activeSafe`, `GenericFireArm`, `newCar2`, `import bf2`).
+> 2. **Ground syntax & engine rules** in [bf1942-basics.md](./bf1942-basics.md) and [`vanilla-bf1942/`](#1-document-directory) (`01`–`13`, including MP networking, engine limits, binary asset contracts, and effects/particles).
+> 3. **Look up exact properties, types & constants** via the read-only CLI [bf42_doc.py](../../Scripts/tools/bf42_doc.py) (queries `data/mdt-docs.json` without loading the full 999 KB file):
+>    - `python Scripts/tools/bf42_doc.py doc <prop>` — signature, valid types, description, and arg ranges (`set`-prefix aware)
+>    - `python Scripts/tools/bf42_doc.py type <TypeName> [--filter <substr>]` — exact `BF1942_r.exe`-supported properties for a template type (`--list` for all 53 types)
+>    - `python Scripts/tools/bf42_doc.py const <substr>` — search all 254 `c_*` constants and enums
+>    - `python Scripts/tools/bf42_doc.py search <keyword> [--type <Type>] [--class <Class>]` — search property names, usage, and descriptions
+>    - `python Scripts/tools/bf42_doc.py check <TypeName> <prop>` — exit `0` if valid on that type in `BF1942_r.exe`, `1` if invalid (+ prints valid types)
+> 4. **Validate deterministically** with [bf42_tool.py](../../Scripts/tools/bf42_tool.py) (checks template references, `BF1942_r.exe`-supported properties, constants, cross-level dependencies, and BF2 anti-poisoning). Never invent `.con` commands or introduce BF2 syntax (`.tweak`, `activeSafe`, `GenericFireArm`, `newCar2`, `import bf2`).
 
 ---
 
