@@ -1377,9 +1377,20 @@ class BF42Analyzer:
                     resolved_target = self.vfs.resolve_relative_entry(entry, raw_target, in_level=(layer == "LEVEL"), allow_con_suffix=True)
                     if resolved_target is None:
                         if record_syntax_warnings:
-                            self.diagnostics.append(
-                                Diagnostic("UNRESOLVED_RUN", "ERROR", disp, line_no, f"Unresolved 'run'/'include' target: '{raw_target}'.", abs_str, rfa_str, rfa_mem)
+                            # Battlecraft 1942 emits `run ai` boilerplate inside MP-only mode scripts
+                            # (Conquest/TDM/CTF/ObjectiveMode) even when the level has no AI.con;
+                            # BF1942 ignores it harmlessly, whereas Coop/SinglePlayer genuinely need AI.con.
+                            target_token = raw_target.strip().strip('"').split()[0].lower() if raw_target.strip() else ""
+                            src_basename = os.path.basename(entry.rel_path.replace("\\", "/")).lower()
+                            is_optional_mp_ai = (
+                                layer == "LEVEL"
+                                and target_token in ("ai", "ai.con")
+                                and src_basename in ("conquest.con", "tdm.con", "ctf.con", "objectivemode.con")
                             )
+                            if not is_optional_mp_ai:
+                                self.diagnostics.append(
+                                    Diagnostic("UNRESOLVED_RUN", "ERROR", disp, line_no, f"Unresolved 'run'/'include' target: '{raw_target}'.", abs_str, rfa_str, rfa_mem)
+                                )
                     else:
                         discovered_runs.append(resolved_target)
                 continue
