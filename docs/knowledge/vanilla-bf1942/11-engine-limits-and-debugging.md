@@ -68,7 +68,20 @@ The official debug executable **`BF1942_r.exe`** (distributed with the Mod Devel
    console.echoErrors 1
    ```
    Logs write to `Mods/<mod>/Logs/` (or the game root `Logs/` directory), letting you inspect every warning after a single test run instead of clicking through hundreds of assertion boxes.
-2. **Common `BF1942_r.exe` Diagnostics to Watch For:**
+2. **Headless `.rfa` Packing & Fast Launch Flags (`BF1942_r.exe` CLI):**
+   - Stock `BF1942_r.exe` requires `Objects/`, `StandardMesh/`, `Texture/`, and `levels/` inside `.rfa` archives (`+overlayPath <dir>` only redirects `Settings/` and `Logs/` for multi-instance setups).
+   - You can pack a folder directly from the CLI without third-party GUI tools using DICE's built-in flag:
+     ```cmd
+     bf1942_r +makeArchive objects 1 1
+     ```
+     *(Gotcha: `bf1942_r` embeds the source folder name as the internal RFA root prefix — for `_001` patch archives, pack the folder without `_001` and rename the output `.rfa` afterward.)*
+   - Jump straight into a mod and map during dev:
+     ```cmd
+     BF1942_r.exe +game MyMod +level MyMap +restart 1 +hostServer 1
+     ```
+3. **Interactive Debug `.con` Scripting (`while`, `return`, `Utils.expr`):**
+   - Refractor 1 console scripts also support `while <var> ... endwhile`, `return`, `Utils.expr` (boolean/comparison expressions), and `Utils.mathExprI` (integer arithmetic), enabling one-key debug toggle cycles (e.g., cycling `ai.aiMeshRendering`, `portal.showStats`, `standardMesh.drawCollisionLods`, `renderer.wireframe`, `ai.attachCameraCycle`, `aiTools.sensingMode`, and batch `ai.createMaps` — verified in [PoE/01 §4](../mods/PoE/01-poe-dcu-architecture-and-mechanics.md)).
+4. **Common `BF1942_r.exe` Diagnostics to Watch For:**
    - *"Unknown property `<prop>` on `<TemplateType>`"* → Typo, wrong template class, or BF2 construct.
    - *"Template `<name>` not found"* → Missing `run`, wrong load order, or `setRandomGeometries` `1..N` suffix mismatch.
    - *"Geometry `<name>` not found / could not load `.sm`"* → Missing `Geometries.con`, wrong `.rfa` path, or broken `.rs` subshader name.
@@ -77,20 +90,22 @@ The official debug executable **`BF1942_r.exe`** (distributed with the Mod Devel
 
 ---
 
-## 4. Verified Diagnostic Console Commands (`data/mdt-docs.json`)
+## 4. Verified Diagnostic Console Commands (`data/mdt-docs.json` & `BF1942_r.exe`)
 
-Every command below is verified directly against the Refractor 1 MDT command registry:
+Every command below is verified directly against the Refractor 1 MDT command registry and `BF1942_r.exe`:
 
 | Namespace | Verified Commands | Purpose |
 |---|---|---|
-| **`debug.*`** | `debug.turnOnDebug`, `debug.turnOffDebug`, `debug.turnOnAllDebug`, `debug.turnOffAllDebug`, `debug.doNotDisplayErrorWindow`, `debug.outputLoadStats`, `debug.resetLoadStats`, `debug.setDebugFreeCameraEnter`, `debug.useFrustumGrid` | Toggle assertion windows, load profiling, free-cam entry, and frustum culling debug |
+| **`debug.*`** | `debug.turnOnDebug`, `debug.turnOffDebug`, `debug.turnOnAllDebug`, `debug.turnOffAllDebug`, `debug.doNotDisplayErrorWindow`, `debug.debugOutputMessage`, `debug.outputLoadStats`, `debug.resetLoadStats`, `debug.setDebugFreeCameraEnter`, `debug.useFrustumGrid` | Toggle assertion windows, HUD debug messages, load profiling, free-cam entry, and frustum culling debug |
 | **`console.*`** | `console.debugOutputOnlyToFile`, `console.echoErrors`, `console.showFps`, `console.drawFpsGraph`, `console.showStats`, `console.showNetGraph`, `console.showClientPredictionStatus`, `console.listConstants`, `console.listVariables` | Dump active engine constants/variables, FPS/net/prediction graphs, and file-only error logs |
-| **`game.*`** | `game.debugDamage`, `game.drawDebug`, `game.clearDebugLines`, `game.aiPathfindingDebuggingActive`, `game.aiSensingDebuggingActive`, `game.showNetworkInfo` | Visualize live hit/damage calculations, debug lines, network ghost stats, and AI pathfinding/sensing |
-| **`renderer.*`** | `renderer.wireframe`, `renderer.drawObjects`, `renderer.drawTerrain`, `renderer.drawSky`, `renderer.drawTrees`, `renderer.drawOpaqueObjects`, `renderer.drawTranslucent`, `renderer.lockFps` | Isolate rendering/culling/shader bugs (wireframe, layer toggles, FPS cap) |
-| **`ai.*`** | `ai.debug`, `ai.showBotStats`, `ai.showStrategicAreas`, `ai.getBotBehaviourList`, `ai.listSaiStrategies` | Inspect live Strategic Areas, bot goals, and behaviour trees in Coop/SP |
+| **`game.*`** | `game.debugDamage`, `game.drawDebug`, `game.clearDebugLines`, `game.aiPathfindingDebuggingActive`, `game.aiSensingDebuggingActive`, `game.showNetworkInfo`, `game.showAIStats` | Visualize live hit/damage calculations, debug lines, network ghost stats, and AI pathfinding/sensing |
+| **`renderer.*` / `standardMesh.*` / `portal.*`** | `renderer.wireframe`, `renderer.drawObjects`, `renderer.drawTerrain`, `renderer.drawSky`, `renderer.drawTrees`, `renderer.drawOpaqueObjects`, `renderer.drawTranslucent`, `renderer.lockFps`, `standardMesh.drawCollisionLods`, `portal.showStats` | Isolate rendering, collision LOD, portal culling, and shader bugs |
+| **`ai.*` / `aiTools.*`** | `ai.debug`, `ai.showBotStats`, `ai.showStrategicAreas`, `ai.getBotBehaviourList`, `ai.listSaiStrategies`, `ai.attachCamera`, `ai.attachCameraCycle`, `ai.aiMeshRendering`, `ai.createMaps`, `aiTools.sensingMode` | Inspect live Strategic Areas, spectate bots, render AI meshes, generate pathmaps, and debug bot sensing |
 | **`sound.*`** | `sound.drawSoundObjects`, `sound.showSoundInfo` | Draw 3D sound emitter spheres and active voice/channel counts |
 | **`objectgrid.*`** | `objectgrid.getMinMaxObject`, `objectgrid.getMinMaxTrack`, `objectgrid.listObjectsOutsideMinMax` | Find objects placed or flung outside the spatial grid bounds |
-| **`physics.*`** | `physics.listProperties`, `physics.airDensityZeroAtHeight` | Inspect runtime physics globals and atmospheric ceiling |
+| **`physics.*`** | `physics.gravity`, `physics.listProperties`, `physics.airDensityZeroAtHeight` | Tune world gravity (e.g., `-5` moon gravity) and inspect physics globals |
+| **`Utils.*`** | `Utils.expr`, `Utils.mathExprI` | Boolean/comparison and integer math expressions inside `.con` scripts (`-> v_*`) |
+| **`Weather.*` / `WPart.*` / `skidMark.*`** | `Weather.initWeather`, `WPart.*`, `skidMark.enable`, `skidMark.setTexture`, `skidMark.setBumpTexture`, `skidMark.setMaterialTrigLevels` | Compiled-in Refractor 1 weather particle & bump-mapped skidmark subsystems (experimental in BF1942 — see [PoE/01 §1](../mods/PoE/01-poe-dcu-architecture-and-mechanics.md)) |
 
 ---
 
