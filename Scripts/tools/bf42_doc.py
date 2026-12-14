@@ -365,6 +365,17 @@ def cmd_check(args: argparse.Namespace, data: Dict[str, Any]) -> int:
             if bare in tprops or alt in tprops:
                 supporting.append(t_entry.get("name", "?"))
 
+    # Look up MDT note when a property isn't in BF1942_r.exe (e.g. obsolete/deprecated DICE commands)
+    mdt_note: Optional[str] = None
+    if not supporting:
+        props_db = data.get("properties", {})
+        prefix = matrix_name.lower()
+        for candidate in (f"{prefix}.{bare}", f"{prefix}.{alt}"):
+            if candidate in props_db and props_db[candidate].get("description"):
+                desc = str(props_db[candidate]["description"]).replace("\n", " ").strip()
+                mdt_note = desc[:180] + "..." if len(desc) > 180 else desc
+                break
+
     result = {
         "valid": False,
         "matrix": matrix_name,
@@ -372,6 +383,8 @@ def cmd_check(args: argparse.Namespace, data: Dict[str, Any]) -> int:
         "property": raw_prop,
         "supportedOn": sorted(supporting),
     }
+    if mdt_note:
+        result["mdtNote"] = mdt_note
     if args.json:
         print(json.dumps(result, indent=2))
     else:
@@ -380,6 +393,8 @@ def cmd_check(args: argparse.Namespace, data: Dict[str, Any]) -> int:
             print(f"  Supported on ({len(supporting)}): {', '.join(sorted(supporting))}")
         else:
             print("  Not found on any ObjectTemplate or GeometryTemplate type.")
+            if mdt_note:
+                print(f"  MDT note: {mdt_note}")
     return 1
 
 
