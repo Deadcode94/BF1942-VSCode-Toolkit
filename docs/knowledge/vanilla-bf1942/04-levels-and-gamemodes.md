@@ -287,3 +287,40 @@ Released late in BF1942's lifecycle (v1.6), `Liberation_of_Caen` showcases sever
 3. **Never put `ControlPoints.con` outside `if v_arg1 == host`**, and keep `ObjectSpawns.con` readable by clients (without `if v_arg1 == host`) if you rely on `PreCache.con` / client precaching.
 4. **Watch cross-level dependencies**: Because `Battle_of_Britain`, `Coral_Sea`, and `Liberation_of_Caen` define level-local objects (`Ju88A`, `PAK40`, `Hornet`, etc.), referencing those templates from another level creates a hidden cross-level dependency unless you copy the object folder into your own map or mod `Objects.rfa`.
 5. **Leverage `textureManager.alternativePath` and `cullRadius.con`**: Rather than duplicating stock vehicles/buildings just to reskin or extend draw distance, stack a level-local `alternativePath` in `Init.con` and override `cullRadiusScale` via `ObjectTemplate.active` in `cullRadius.con`.
+
+---
+
+## 6. Battlecraft 1942 Editor Integration (`.cfg` & `.lst`)
+
+Custom mods can register their archives, factions, skies, and placeable objects inside **Battlecraft 1942** using two plain-text configuration files (verified against `BFHeroes`'s `bfheroes.cfg` + `bfheroes.lst`):
+
+### 6.1 `<mod>.cfg` — Mod Mounts & New-Level Defaults
+- **`[Editor Paths]`:** Sets `GamePath`, `ModsPath=Mods\<mod>\`, base `bf1942` fallback paths (`ObjectsPath`, `StandardMeshPath`, `TreeMeshPath`, `TexturePath`), `ObjectsList=<mod>.lst`, and repeatable **`OpenMODArchive=Mods\<mod>\Archives\<Archive>.rfa`** entries (`Objects.rfa`, `StandardMesh.rfa`, `texture.rfa`, `treeMesh.rfa`).
+- **`[Defaults]`:** Default parameters written into a new map's `Init.con` and `Init/Terrain.con` (`LevelName`, `MaterialSize`, `WorldSize`, `HeightScale`, `TexOffsetX/Y`, `WaterLevel`, `AlternativePath`, `ShadowColor`, `renderer.*` fog/ambient/diffuse/specular colors, and `water.*` scrolling/color/alpha depth).
+- **`[Theatres]` & `[GameModes]`:** New-map wizard options (`Coop`, `Conquest`, `TDM`, `CTF`).
+- **`[Skies]`:** 3-line presets mapping directly to `Init/SkyAndSun.con` (`Sky.changeOfsSkyHeight`, `sky.setRotAngle`, `sky.sunLightDirectionVec`):
+  ```ini
+  Sky=SkyDome
+  SkyMesh=Skydome_m1
+  SkyDefaults=<HeightOffset>/<RotAngle>/<SunDirX>/<SunDirY>/<SunDirZ>
+  ```
+- **`[Teams]`:** 7-line faction presets mapping to `Init.con` (`game.setTeamSkin`, `game.setKit 1/2 0..4`) and CTF flag bases:
+  ```ini
+  Team=<FactionName>/<FlagTemplate>/<SoldierTemplate>
+  TeamBase=<CTFFlagBaseTemplate>
+  TeamKit=<Kit0>
+  ... (5 kits total)
+  ```
+- Terminated by `[END]`.
+
+### 6.2 `<mod>.lst` — Placeable Object Palette
+- Organized into editor categories (`[BUILDINGS]`, `[LADDERS]`, `[PROPS]`, `[SYSTEMS]`, `[VEGETATION]`, `[UNDERGROWTH]`, `[VEHICLES]`, `[EFFECTS]`, `[FLAGS]`, `[AMBIENTS]`).
+- Each line binds an **`ObjectTemplate` name** to the **3D viewport preview mesh wrapper** Battlecraft renders when placing `Object.create <TemplateName>`:
+  - `<Template>=StandardMesh(<MeshStem>)`
+  - `<Template>=AnimatedMesh(<MeshStem>)`
+  - `<Template>=TreeMesh(<MeshStem>)`
+  - `<Template>=StandardMesh()` *(empty parentheses for meshless `AreaObject` sound emitters)*
+
+### 6.3 Known Battlecraft Boilerplate Quirks
+- Battlecraft unconditionally writes `run ai` into `Conquest.con`, `GameTypes/Conquest.con`, and `tdm.con` even on MP-only maps with no `AI.con` (harmlessly ignored by BF1942 in human-only modes; bots only run in `Coop.con` and `SinglePlayer*.con`).
+- Battlecraft may also emit `run Sounds/Environment` in `Init.con` even before ambient sound scripts are created.

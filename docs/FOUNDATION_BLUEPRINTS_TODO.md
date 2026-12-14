@@ -83,8 +83,8 @@
 
 ## 5. Level / Map Creation & Game Modes
 
-- [ ] **18. Create a Map Skeleton & `Init.con`** (`.con`)
-  - Level folder layout, `Init.con` (`Game.setTeamSkin`, `Game.addKit`, `Game.setTeamOnVehicle`, `game.setActiveCombatArea`, `if v_arg1 == host`), `SkyAndSun.con`, `Water.con`, `Menu/Init.con`.
+- [ ] **18. Create a Map Skeleton, `Init.con` & Battlecraft `.cfg`/`.lst` Support** (`.con` + `.cfg`/`.lst`)
+  - Level folder layout, `Init.con` (`Game.setTeamSkin`, `Game.addKit`, `Game.setTeamOnVehicle`, `game.setActiveCombatArea`, `if v_arg1 == host`), `SkyAndSun.con`, `Water.con`, `Menu/Init.con`, plus optional Battlecraft 1942 `<mod>.cfg` / `<mod>.lst` integration.
   - Existing reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md)
 - [ ] **19. Set up Terrain, Heightmap & MaterialMap** (`.con` + `.raw`/`.dds`)
   - `.raw` heightmap/materialmap binary contracts, terrain textures, material IDs `0`–`15`, water level & deep-water damage.
