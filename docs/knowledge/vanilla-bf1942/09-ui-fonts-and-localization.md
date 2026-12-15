@@ -102,9 +102,10 @@ Because `menu/InGame` is compiled binary, vehicles, seats, and weapons drive HUD
 **Critical Format Warning:** Despite containing readable UTF-16LE strings, `Mods/bf1942/lexiconAll.dat` (`1,981,590` bytes) is **NOT plain tab-delimited text**—it is a **binary-framed null-terminated UTF-16LE table**:
 
 ```text
-Offset 0x00 (4 bytes): uint32 LE = 1693  (0x0000069D — total rows, including header)
-Offset 0x04 (4 bytes): uint32 LE = 9     (0x00000009 — total columns: Key + 8 languages)
-Offset 0x08..EOF     : 1693 × 9 null-terminated (0x0000) UTF-16LE strings packed sequentially
+Offset 0x00 (4 bytes)       : uint32 LE = 1693  (0x0000069D — total rows, including header)
+Offset 0x04 (4 bytes)       : uint32 LE = 9     (0x00000009 — total columns: Key + 8 languages)
+Offset 0x08..EOF - 4*cols   : 1693 × 9 null-terminated (0x0000) UTF-16LE strings packed sequentially
+Last 4*cols bytes (36 B)    : 9 × uint32 LE column pool sizes (col 0 = ASCII char count incl. NULs; cols 1..8 = UTF-16LE byte count incl. NULs)
 ```
 
 - **9 Columns (Row 0 Header)**:

@@ -12,18 +12,20 @@
 
 ## 1. Mod Setup, Overrides, UI & Packaging
 
-- [ ] **01. Minimal Standalone Mod Skeleton** (`.con`)
-  - `Mods/<MyMod>/Init.con` (`game.CustomGameName`, `game.addModPath` cascade over `bf1942`), folder layout, `Mod.dll`, `Settings/`, `serverInfo.dds`.
-  - Existing reference: [01-architecture-and-archives.md](./knowledge/vanilla-bf1942/01-architecture-and-archives.md)
-- [ ] **02. Clean Vanilla Asset Override & Patch Layering** (`.con` + `.rfa`)
+> **Completed Blueprint:** [01-mod-setup-overrides-and-debug-loop.md](./knowledge/blueprints/01-mod-setup-overrides-and-debug-loop.md)
+
+- [x] **01. Minimal Standalone Mod Skeleton** (`.con`)
+  - `Mods/<MyMod>/Init.con` (`game.setCustomGameName`, `game.addModPath` cascade over `bf1942`, `game.customGameFlushArchives 0`), folder layout, optional `Mod.dll`, `Settings/`, `serverInfo.dds`.
+  - Blueprint: [01-mod-setup-overrides-and-debug-loop.md](./knowledge/blueprints/01-mod-setup-overrides-and-debug-loop.md#01--minimal-standalone-mod-skeleton) · Reference: [01-architecture-and-archives.md](./knowledge/vanilla-bf1942/01-architecture-and-archives.md)
+- [x] **02. Clean Vanilla Asset Override & Patch Layering** (`.con` + `.rfa`)
   - Overriding a single vanilla `.con` / `.ssc` / `.rs` via mod cascade or `_001`/`_999.rfa` patch archive without duplicating whole base archives or breaking MP compatibility.
-  - Existing reference: [01-architecture-and-archives.md](./knowledge/vanilla-bf1942/01-architecture-and-archives.md), [12-binary-formats-and-asset-pipeline.md](./knowledge/vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
-- [ ] **03. Localization, HUD & Menu Icons** (`.dat` / `.con` + `.dds`)
-  - Adding `LexiconAll.dat` strings (map/kit/weapon/vehicle/killfeed names), HUD crosshairs, minimap, loading screen, and vehicle/kit icons.
-  - Existing reference: [09-ui-fonts-and-localization.md](./knowledge/vanilla-bf1942/09-ui-fonts-and-localization.md)
-- [ ] **04. Fast Pack, Test & `BF1942_r.exe` Debug Loop** (CLI / `.rfa`)
-  - Packing small delta `.rfa`s, launching `BF1942_r.exe +game <Mod> +level <Map> +restart 1 +hostServer 1`, capturing `Logs/`, Linux case-sensitivity checks, and `bf42_tool.py` pre-flight validation.
-  - Existing reference: [11-engine-limits-and-debugging.md](./knowledge/vanilla-bf1942/11-engine-limits-and-debugging.md)
+  - Blueprint: [01-mod-setup-overrides-and-debug-loop.md](./knowledge/blueprints/01-mod-setup-overrides-and-debug-loop.md#02--clean-vanilla-asset-override--_001_999-patch-layering) · Reference: [01-architecture-and-archives.md](./knowledge/vanilla-bf1942/01-architecture-and-archives.md), [12-binary-formats-and-asset-pipeline.md](./knowledge/vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
+- [x] **03. Localization, HUD & Menu Icons** (`.dat` / `.con` + `.dds`)
+  - Adding `lexiconAll.dat` strings (with byte-exact 36-byte column-pool trailer), HUD crosshairs, minimap, loading screen, and vehicle/kit icons.
+  - Blueprint: [01-mod-setup-overrides-and-debug-loop.md](./knowledge/blueprints/01-mod-setup-overrides-and-debug-loop.md#03--localization-hud--menu-icons) · Reference: [09-ui-fonts-and-localization.md](./knowledge/vanilla-bf1942/09-ui-fonts-and-localization.md)
+- [x] **04. Fast Pack, Test & `BF1942_r.exe` Debug Loop** (CLI / `.rfa`)
+  - Packing small delta `.rfa`s (`bf1942_r +makeArchive`), launching `BF1942_r.exe +game <Mod> +level <Map> +restart 1 +hostServer 1`, capturing `Logs/`, `+getContentCRC 1`, Linux case-sensitivity checks, and `bf42_tool.py` pre-flight validation.
+  - Blueprint: [01-mod-setup-overrides-and-debug-loop.md](./knowledge/blueprints/01-mod-setup-overrides-and-debug-loop.md#04--fast-pack-test--bf1942_rexe-debug-loop) · Reference: [11-engine-limits-and-debugging.md](./knowledge/vanilla-bf1942/11-engine-limits-and-debugging.md)
 
 ---
 
