@@ -72,18 +72,20 @@
 
 ## 4. Static Props, Effects, Sound & Shaders
 
-- [ ] **14. Add a StaticObject, Building or Destructible Prop** (`.con` + `.sm`/`.rs`/`.dds`)
+> **Completed Blueprint:** [04-props-effects-sound-and-shaders.md](./knowledge/blueprints/04-props-effects-sound-and-shaders.md)
+
+- [x] **14. Add a StaticObject, Building or Destructible Prop** (`.con` + `.sm`/`.rs`/`.dds`)
   - `Objects.con` + `Geometries.con`, static `SimpleObject` vs. destructible PCO wreck vs. `Obstacle` / `SupplyDepot` (ammo/repair crates), plus `.sm` `Col0`/`Col1` material ID rules.
-  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md), [12-binary-formats-and-asset-pipeline.md](./knowledge/vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
-- [ ] **15. Create or Edit Particle Effects** (`.con`, optional `.dds`)
+  - Blueprint: [04-props-effects-sound-and-shaders.md](./knowledge/blueprints/04-props-effects-sound-and-shaders.md#14--staticobject-building-destructible-prop-obstacle--supplydepot) · Reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md), [12-binary-formats-and-asset-pipeline.md](./knowledge/vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
+- [x] **15. Create or Edit Particle Effects** (`.con`, optional `.dds`)
   - `EffectBundle` + `Emitter` + `SpriteParticle`/`Particle`, `CRD_*` distributions, `*OverTime` curves, blend modes, and `addWorkOnMaterial` terrain impacts.
-  - Existing reference: [13-effects-and-particles.md](./knowledge/vanilla-bf1942/13-effects-and-particles.md)
-- [ ] **16. Create or Edit SoundScripts & Music** (`.ssc` + `.wav`/`.bik`)
-  - Weapon fire/reload `.ssc`, vehicle engine RPM pitch/volume envelopes, `#templateLevel` tiers, ambient map sound emitters, `.wav` format rules, and `.bik` menu/loading music.
-  - Existing reference: [07-sound-and-music.md](./knowledge/vanilla-bf1942/07-sound-and-music.md)
-- [ ] **17. Author or Edit Shaders & Textures** (`.rs` + `.dds`)
+  - Blueprint: [04-props-effects-sound-and-shaders.md](./knowledge/blueprints/04-props-effects-sound-and-shaders.md#15--create-or-edit-particle-effects-effectbundle--emitter--spriteparticle--particle) · Reference: [13-effects-and-particles.md](./knowledge/vanilla-bf1942/13-effects-and-particles.md)
+- [x] **16. Create or Edit SoundScripts & Music** (`.ssc` + `.wav`/`.bik`)
+  - Weapon fire/reload `.ssc`, vehicle engine RPM pitch/volume envelopes, `#templateLevel` tiers, ambient map sound emitters (`AreaObject`), `.wav` format rules, and `.bik` menu/loading music.
+  - Blueprint: [04-props-effects-sound-and-shaders.md](./knowledge/blueprints/04-props-effects-sound-and-shaders.md#16--soundscripts-ssc-ambient-map-audio--music-bik) · Reference: [07-sound-and-music.md](./knowledge/vanilla-bf1942/07-sound-and-music.md)
+- [x] **17. Author or Edit Shaders & Textures** (`.rs` + `.dds`)
   - Diffuse, alpha-test (foliage/fences), additive/transparent (glass/particles), envmap/gloss, animated `.bik` mesh textures, and `.dds` DXT1/3/5 + mipmap rules.
-  - Existing reference: [08-shaders-and-materials.md](./knowledge/vanilla-bf1942/08-shaders-and-materials.md)
+  - Blueprint: [04-props-effects-sound-and-shaders.md](./knowledge/blueprints/04-props-effects-sound-and-shaders.md#17--author-or-edit-shaders-rs--textures-dds) · Reference: [08-shaders-and-materials.md](./knowledge/vanilla-bf1942/08-shaders-and-materials.md)
 
 ---
 
