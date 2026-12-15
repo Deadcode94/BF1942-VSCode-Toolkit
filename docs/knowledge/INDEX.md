@@ -22,6 +22,7 @@
 |---|---|
 | [01-mod-setup-overrides-and-debug-loop.md](./blueprints/01-mod-setup-overrides-and-debug-loop.md) | Minimal mod skeleton (`Init.con`), clean single-file `.rfa` & `_001`/`_999` overrides, `lexiconAll.dat` binary format + HUD icons, `bf1942_r +makeArchive` & `BF1942_r.exe` debug loop (`#01`–`#04` of [FOUNDATION_BLUEPRINTS_TODO.md](../FOUNDATION_BLUEPRINTS_TODO.md)) |
 | [02-weapons-animations-damage-and-kits.md](./blueprints/02-weapons-animations-damage-and-kits.md) | Clean `HandFireArms` + `Projectile` (SMG/rocket/sniper), zero-`.baf` `copyState` 1P/3P animation hooks, `MaterialManager` damage & penetration, `Kit`/`ActiveKitPart`/`BFSoldier` loadouts (`#05`–`#08`) |
+| [03-vehicles-and-emplacements.md](./blueprints/03-vehicles-and-emplacements.md) | Wheeled (`c_ETCar`) & tracked (`c_ETTank`) land vehicles, turrets/coax/multi-crew (`addPcoPosId`, `setAsynchronyFire`), aircraft (`c_ETPlane`/`Wing`/`LandingGear`), ships (`FloatingBundle`/`c_ETShip`/mobile `SpawnPoint`), stationary emplacements (`#09`–`#13`) |
 
 ### Core Engine Reference (Vanilla BF1942)
 | File | Scope |

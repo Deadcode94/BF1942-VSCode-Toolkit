@@ -50,21 +50,23 @@
 
 ## 3. Vehicles & Emplacements
 
-- [ ] **09. Clone or Build a Land Vehicle (Wheeled & Tracked)** (`.con`, optional `.sm`)
-  - `PlayerControlObject`, `Engine` (`c_ETCar` / `c_ETTank`), `Spring` wheels/treads (`c_PGFEngineGrip`, `c_PGFSteer`), `centerOfMassOffset`, `EntryPoint`, `Camera`, `SeatObject`, armor & wreck `LodObject`.
-  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
-- [ ] **10. Build a Vehicle Turret, Mounted Weapon & Multi-Crew Seats** (`.con`)
-  - `RotationalBundle` yaw/pitch limits, primary + coax `FireArms` (`c_PIAltFire`), child PCO gunner/passenger positions, `addPcoPosId`, `setAsynchronyFire`, and `NetworkableInfo`.
-  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md), [10-networking-and-multiplayer.md](./knowledge/vanilla-bf1942/10-networking-and-multiplayer.md)
-- [ ] **11. Clone or Build an Aircraft** (`.con`, optional `.sm`)
+> **Completed Blueprint:** [03-vehicles-and-emplacements.md](./knowledge/blueprints/03-vehicles-and-emplacements.md)
+
+- [x] **09. Clone or Build a Land Vehicle (Wheeled & Tracked)** (`.con`, optional `.sm`)
+  - `PlayerControlObject`, `Engine` (`c_ETCar` / `c_ETTank`), `Spring` wheels/treads (`c_PGFEngineGrip`, `c_PGFRollGrip`, `c_PGFEngineDummyGrip`), `centerOfMassOffset`, `EntryPoint`, `Camera`, `SeatObject`, armor & wreck `LodObject`, and the `>4` networked tread-wheel crash rule.
+  - Blueprint: [03-vehicles-and-emplacements.md](./knowledge/blueprints/03-vehicles-and-emplacements.md#09--clone-or-build-a-land-vehicle-wheeled--tracked) · Reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+- [x] **10. Build a Vehicle Turret, Mounted Weapon & Multi-Crew Seats** (`.con`)
+  - `RotationalBundle` yaw/pitch limits, primary + coax `FireArms` (`c_PIAltFire`), child PCO gunner/passenger positions, `addPcoPosId`, `setAsynchronyFire`, and dedicated `NetworkableInfo`.
+  - Blueprint: [03-vehicles-and-emplacements.md](./knowledge/blueprints/03-vehicles-and-emplacements.md#10--vehicle-turret-mounted-weapon--multi-crew-seats) · Reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md), [10-networking-and-multiplayer.md](./knowledge/vanilla-bf1942/10-networking-and-multiplayer.md)
+- [x] **11. Clone or Build an Aircraft** (`.con`, optional `.sm`)
   - `c_ETPlane` engine, `Wing` lift/flaps/ailerons/rudder/elevator, `LandingGear`, bombs/rockets/MGs, stall and drag balance.
-  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
-- [ ] **12. Clone or Build a Ship / Boat / Amphibious Craft** (`.con`, optional `.sm`)
-  - `FloatingBundle` (`setHullHeight`, `setFloatMinLift`/`MaxLift`), `c_ETShip` propeller, rudder `Wing`, multi-gun decks, and mobile `SpawnPoint` + global spawn group wiring.
-  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
-- [ ] **13. Create a Stationary Emplacement** (`.con`)
-  - Fixed PCO (`hasMobilePhysics 0`), traverse/elevation `RotationalBundle`, gun shield collision, gunner entry/exit, and wreck LOD.
-  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+  - Blueprint: [03-vehicles-and-emplacements.md](./knowledge/blueprints/03-vehicles-and-emplacements.md#11--clone-or-build-an-aircraft-c_etplane-wing--landinggear) · Reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+- [x] **12. Clone or Build a Ship / Boat / Amphibious Craft** (`.con`, optional `.sm`)
+  - `FloatingBundle` (`setHullHeight`, `setFloatMinLift`/`MaxLift`), `c_ETShip` propeller, rudder `Wing`, amphibious combination, and mobile `SpawnPoint` + global spawn group wiring (`64`–`83`).
+  - Blueprint: [03-vehicles-and-emplacements.md](./knowledge/blueprints/03-vehicles-and-emplacements.md#12--clone-or-build-a-ship-boat-or-amphibious-craft) · Reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+- [x] **13. Create a Stationary Emplacement** (`.con`)
+  - Fixed PCO (without `hasMobilePhysics 1`), traverse/elevation `RotationalBundle`, gun shield collision, gunner entry/exit, and wreck LOD.
+  - Blueprint: [03-vehicles-and-emplacements.md](./knowledge/blueprints/03-vehicles-and-emplacements.md#13--create-a-stationary-emplacement-flak38--defgun-pattern) · Reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
 
 ---
 
