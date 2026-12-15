@@ -31,18 +31,20 @@
 
 ## 2. Infantry, Kits & Weapons
 
-- [ ] **05. Clone or Create a HandWeapon + Projectile** (`.con`, optional `.sm`/`.rs`)
+> **Completed Blueprint:** [02-weapons-animations-damage-and-kits.md](./knowledge/blueprints/02-weapons-animations-damage-and-kits.md)
+
+- [x] **05. Clone or Create a HandWeapon + Projectile** (`.con`, optional `.sm`/`.rs`)
   - `HandFireArms` + `Projectile`, fire rate, mag/reload, recoil & deviation (`setFireDev`, `setMiscDev`, `setMinDev`), velocity/gravity/TTL, zoom/scope, fire sound & muzzle flash hooks.
-  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
-- [ ] **06. Wire a Weapon to Vanilla 1P/3P Animations** (`.con`, optional `.ske`/`.baf`)
-  - Reusing existing vanilla `AnimationStateMachine` bindings, reload/fire animation timings, and bone hooks without authoring custom `.baf` animations.
-  - Existing reference: [06-animations.md](./knowledge/vanilla-bf1942/06-animations.md)
-- [ ] **07. Configure Weapon Damage & Armor Penetration** (`.con`)
-  - `MaterialManager` `attGroup` vs `defGroup` multipliers, directional armor, splash damage (`explosionDamage`/`explosionRadius`/`explosionForce`), and impact FX (`setEffectTemplate`).
-  - Existing reference: [03-materials-and-damage.md](./knowledge/vanilla-bf1942/03-materials-and-damage.md), [03-material-damage-matrix.csv](./knowledge/vanilla-bf1942/03-material-damage-matrix.csv)
-- [ ] **08. Create or Edit a Kit & Soldier Loadout** (`.con`)
+  - Blueprint: [02-weapons-animations-damage-and-kits.md](./knowledge/blueprints/02-weapons-animations-damage-and-kits.md#05--clone-or-create-a-handweapon--projectile) · Reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+- [x] **06. Wire a Weapon to Vanilla 1P/3P Animations** (`.con`, optional `.ske`/`.baf`)
+  - Reusing existing vanilla `AnimationStateMachine` bindings (`copyState` via `multiShotWeaponsMod.inc` / `singleShotWeaponsMod.inc`), reload/fire animation timings, and bone hooks without authoring custom `.baf` animations.
+  - Blueprint: [02-weapons-animations-damage-and-kits.md](./knowledge/blueprints/02-weapons-animations-damage-and-kits.md#06--wire-a-weapon-to-vanilla-1p3p-animations-zero-baf-files) · Reference: [06-animations.md](./knowledge/vanilla-bf1942/06-animations.md)
+- [x] **07. Configure Weapon Damage & Armor Penetration** (`.con`)
+  - `MaterialManager` `attGroup` vs `defGroup` multipliers, directional armor, splash damage (`damageType 1` + `material2` + `radius` + `ForceOnExplosion`), and impact FX (`setEffectTemplate`).
+  - Blueprint: [02-weapons-animations-damage-and-kits.md](./knowledge/blueprints/02-weapons-animations-damage-and-kits.md#07--configure-weapon-damage-armor-penetration--impact-fx) · Reference: [03-materials-and-damage.md](./knowledge/vanilla-bf1942/03-materials-and-damage.md), [03-material-damage-matrix.csv](./knowledge/vanilla-bf1942/03-material-damage-matrix.csv)
+- [x] **08. Create or Edit a Kit & Soldier Loadout** (`.con`)
   - `Kit` + `KitPart` + `itemIndex 1..5`, ammo pools, drop-on-death geometry, optional `ActiveKitPart` (parachute/jetpack/sprint), and `BFSoldier` tuning.
-  - Existing reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
+  - Blueprint: [02-weapons-animations-damage-and-kits.md](./knowledge/blueprints/02-weapons-animations-damage-and-kits.md#08--create-or-edit-a-kit-activekitpart--bfsoldier-loadout) · Reference: [02-objects-and-archetypes.md](./knowledge/vanilla-bf1942/02-objects-and-archetypes.md)
 
 ---
 

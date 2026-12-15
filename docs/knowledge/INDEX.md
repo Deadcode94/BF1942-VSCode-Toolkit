@@ -21,6 +21,7 @@
 | File | Scope |
 |---|---|
 | [01-mod-setup-overrides-and-debug-loop.md](./blueprints/01-mod-setup-overrides-and-debug-loop.md) | Minimal mod skeleton (`Init.con`), clean single-file `.rfa` & `_001`/`_999` overrides, `lexiconAll.dat` binary format + HUD icons, `bf1942_r +makeArchive` & `BF1942_r.exe` debug loop (`#01`–`#04` of [FOUNDATION_BLUEPRINTS_TODO.md](../FOUNDATION_BLUEPRINTS_TODO.md)) |
+| [02-weapons-animations-damage-and-kits.md](./blueprints/02-weapons-animations-damage-and-kits.md) | Clean `HandFireArms` + `Projectile` (SMG/rocket/sniper), zero-`.baf` `copyState` 1P/3P animation hooks, `MaterialManager` damage & penetration, `Kit`/`ActiveKitPart`/`BFSoldier` loadouts (`#05`–`#08`) |
 
 ### Core Engine Reference (Vanilla BF1942)
 | File | Scope |
