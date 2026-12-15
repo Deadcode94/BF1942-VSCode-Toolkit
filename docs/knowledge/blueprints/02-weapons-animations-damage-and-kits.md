@@ -15,7 +15,7 @@ You can create a **fully working custom weapon, projectile, damage profile, and 
 | Cloned / custom-tuned `HandFireArms` + `Projectile` | **Yes** | Reuse vanilla `.sm`/`.rs` geometry, `.ske` rig, and `.ssc` sound script (packed in `Mods/MyMod/Archives/objects.rfa`). |
 | 1P & 3P animation wiring for a new weapon name | **Yes** | Use DICE's `copyState` hook in `Mods/MyMod/Archives/animations.rfa` — **zero `.baf` files required**. |
 | Custom damage multipliers, armor penetration & impact FX | **Yes** | `MaterialManager` scripts in `Mods/MyMod/Archives/bf1942/Game.rfa` (or reuse vanilla material IDs for zero `Game.rfa` override). |
-| Custom `Kit`, `KitPart`, `ActiveKitPart` & `BFSoldier` tuning | **Yes** | Packed in `Mods/MyMod/Archives/objects.rfa` + registered via `Game.addKit` in level `Init.con`. |
+| Custom `Kit`, `KitPart`, `ActiveKitPart` & `BFSoldier` tuning | **Yes** | Packed in `Mods/MyMod/Archives/objects.rfa` + registered via `game.setKit` in level `Init.con`. |
 | Brand-new 3D weapon/kit mesh | No | Requires `.sm` + `.rs` in `standardMesh.rfa` and mipmapped DXT1 `.dds` in `texture.rfa`. |
 | Brand-new 1P/3P weapon animations | No | Requires `.ske` + `.baf` clips in `animations.rfa`. |
 | Custom gunfire / reload audio samples | No | Requires PCM `.wav` tiers (`11kHz`/`22kHz`/`44kHz`) in `sound.rfa` + `.ssc` script. |
@@ -364,10 +364,12 @@ ObjectTemplate.aiTemplate Assault
 ```
 
 **Wiring the Kit Into a Map (`bf1942/levels/<Map>/Init.con`):**
-Replace one of the 5 kit slots (`0` = Scout, `1` = Assault, `2` = AT, `3` = Medic, `4` = Engineer) for Team `1` (Axis) or Team `2` (Allies):
+Set each team's soldier model (`game.setTeamSkin`) and assign one of the 5 kit slots (`0` = Scout, `1` = Assault, `2` = AT, `3` = Medic, `4` = Engineer) for Team `1` (Axis) or Team `2` (Allies):
 ```con
-rem Syntax: Game.addKit <team 1|2> <slot 0..4> <KitTemplateName> <SoldierTemplateName>
-Game.addKit 2 1 MyMod_US_Assault USSoldier
+rem Syntax: game.setTeamSkin <team 1|2> <SoldierTemplateName>
+rem         game.setKit <team 1|2> <slot 0..4> <KitTemplateName>
+game.setTeamSkin 2 USSoldier
+game.setKit 2 1 MyMod_US_Assault
 ```
 
 ### 8.3 Optional `ActiveKitPart` (Jetpack / Sprint / Air-Control)

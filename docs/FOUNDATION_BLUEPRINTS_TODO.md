@@ -91,29 +91,31 @@
 
 ## 5. Level / Map Creation & Game Modes
 
-- [ ] **18. Create a Map Skeleton, `Init.con` & Battlecraft `.cfg`/`.lst` Support** (`.con` + `.cfg`/`.lst`)
-  - Level folder layout, `Init.con` (`Game.setTeamSkin`, `Game.addKit`, `Game.setTeamOnVehicle`, `game.setActiveCombatArea`, `if v_arg1 == host`), `SkyAndSun.con`, `Water.con`, `Menu/Init.con`, plus optional Battlecraft 1942 `<mod>.cfg` / `<mod>.lst` integration.
-  - Existing reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md)
-- [ ] **19. Set up Terrain, Heightmap & MaterialMap** (`.con` + `.raw`/`.dds`)
-  - `.raw` heightmap/materialmap binary contracts, terrain textures, material IDs `0`–`15`, water level & deep-water damage.
-  - Existing reference: [03-materials-and-damage.md](./knowledge/vanilla-bf1942/03-materials-and-damage.md), [12-binary-formats-and-asset-pipeline.md](./knowledge/vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
-- [ ] **20. Place Static Objects & Ambient World Props** (`.con`)
-  - `StaticObjects.con` + `AmbientObjects.con`, `absolutePosition`/`rotation`, bridges/roads/foliage, ambient sound/particle emitters, and lightmap basics.
-  - Existing reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md)
-- [ ] **21. Configure Game Modes (`Conquest`, `CTF`, `TDM`, `ObjectiveMode`)** (`.con`)
-  - `ControlPoints` + `Soldierspawns` + `ObjectSpawns` & `setOSId` linking (`unableToChangeTeam`, `onlyTakeableByTeam`); `CTF` `FlagBase`/`Flag`; `TDM`; `ObjectiveMode` (`DestroyTargetObjective`, `TimerObjective`, `ANDCompositeObjective`).
-  - Existing reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md), [xpack2/02](./knowledge/mods/xpack2/02-weapons-materials-objectives-and-levels.md)
-- [ ] **22. Embed Map-Specific Custom Objects Safely** (`.con`)
-  - Shipping custom vehicles, weapons, or tweaks inside a single level `.rfa` via `Init.con` `run` without causing cross-level state leakage or map-transition crashes.
-  - Existing reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md), [11-engine-limits-and-debugging.md](./knowledge/vanilla-bf1942/11-engine-limits-and-debugging.md)
-- [ ] **23. Set up Coop / Singleplayer Bot AI** (`.con` + `.raw`)
-  - `AI/` folder (`Ai.con`, `StrategicAreas.con`, `AIPathFinding.con`), `aiTemplatePlugIn` for custom weapons/vehicles, and pathmap `.raw` contracts.
-  - Existing reference: [05-ai-and-pathfinding.md](./knowledge/vanilla-bf1942/05-ai-and-pathfinding.md)
+> **Completed Blueprints:** [05-levels-and-gamemodes.md](./knowledge/blueprints/05-levels-and-gamemodes.md) (`#18`–`#22`) · [06-ai-and-multiplayer-safety.md](./knowledge/blueprints/06-ai-and-multiplayer-safety.md) (`#23`–`#24`)
+
+- [x] **18. Create a Map Skeleton, `Init.con` & Battlecraft `.cfg`/`.lst` Support** (`.con` + `.cfg`/`.lst`)
+  - Level folder layout, `Init.con` (`game.setTeamSkin`, `game.setKit`, `game.setActiveCombatArea`, water shader, spawn cameras), `SkyAndSun.con`, `Menu/Init.con`, plus Battlecraft 1942 `<mod>.cfg` / `<mod>.lst` integration and `bc42.exe` quirks.
+  - Blueprint: [05-levels-and-gamemodes.md](./knowledge/blueprints/05-levels-and-gamemodes.md#18--map-skeleton-initcon--battlecraft-cfglst-support) · Reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md)
+- [x] **19. Set up Terrain, Heightmap & MaterialMap** (`.con` + `.raw`/`.dds`)
+  - `.raw` heightmap/materialmap binary contracts, terrain textures, material IDs `0`–`15`, `createNotInGrid 1`, water level & deep-water damage.
+  - Blueprint: [05-levels-and-gamemodes.md](./knowledge/blueprints/05-levels-and-gamemodes.md#19--terrain-heightmap-materialmap--water) · Reference: [03-materials-and-damage.md](./knowledge/vanilla-bf1942/03-materials-and-damage.md), [12-binary-formats-and-asset-pipeline.md](./knowledge/vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
+- [x] **20. Place Static Objects & Ambient World Props** (`.con`)
+  - `StaticObjects.con` + `AmbientObjects.con`, `absolutePosition`/`rotation`, foliage scale/color, collision-scale rules, and ambient emitters.
+  - Blueprint: [05-levels-and-gamemodes.md](./knowledge/blueprints/05-levels-and-gamemodes.md#20--placing-static-objects--ambient-world-props) · Reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md)
+- [x] **21. Configure Game Modes (`Conquest`, `CTF`, `TDM`, `ObjectiveMode`)** (`.con`)
+  - `ControlPoints` + `SoldierSpawns` + `ObjectSpawns` & `setOSId` linking (`unableToChangeTeam`, `onlyTakeableByTeam`); `CTF` `FlagBase`/`Flag`; `TDM`; `ObjectiveMode` (`DestroyTargetObjective`, `TimerObjective`, `ANDCompositeObjective`).
+  - Blueprint: [05-levels-and-gamemodes.md](./knowledge/blueprints/05-levels-and-gamemodes.md#21--configuring-game-modes-conquest-ctf-tdm-objectivemode) · Reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md), [xpack2/02](./knowledge/mods/xpack2/02-weapons-materials-objectives-and-levels.md)
+- [x] **22. Embed Map-Specific Custom Objects Safely** (`.con`)
+  - Shipping custom vehicles, weapons, or props inside a single level `.rfa` via `Init.con` `run objects/objects` without cross-level state leakage or map-transition crashes.
+  - Blueprint: [05-levels-and-gamemodes.md](./knowledge/blueprints/05-levels-and-gamemodes.md#22--embedding-map-specific-custom-objects-safely) · Reference: [04-levels-and-gamemodes.md](./knowledge/vanilla-bf1942/04-levels-and-gamemodes.md), [11-engine-limits-and-debugging.md](./knowledge/vanilla-bf1942/11-engine-limits-and-debugging.md)
+- [x] **23. Set up Coop / Singleplayer Bot AI** (`.con` + `.raw`)
+  - Host-only `Coop.con` → `run ai`, `AI.con`, `AI/StrategicAreas.con`, `AIPathFinding.con`, `weaponTemplate` & `aiTemplatePlugIn` for custom weapons/vehicles, and pathmap `.raw` contracts.
+  - Blueprint: [06-ai-and-multiplayer-safety.md](./knowledge/blueprints/06-ai-and-multiplayer-safety.md#23--setting-up-coop--singleplayer-bot-ai) · Reference: [05-ai-and-pathfinding.md](./knowledge/vanilla-bf1942/05-ai-and-pathfinding.md)
 
 ---
 
 ## 6. Cross-Cutting Essentials
 
-- [ ] **24. Multiplayer & Dedicated Server Safety Checklist** (`.con`)
-  - `NetworkableInfo` on every moving/destructible/enterable template, `if v_arg1 == host` server/client splits, `ObjectSpawner` vs. static placement, pure-server content consistency, and Linux case sensitivity.
-  - Existing reference: [10-networking-and-multiplayer.md](./knowledge/vanilla-bf1942/10-networking-and-multiplayer.md), [11-engine-limits-and-debugging.md](./knowledge/vanilla-bf1942/11-engine-limits-and-debugging.md)
+- [x] **24. Multiplayer & Dedicated Server Safety Checklist** (`.con`)
+  - 10-point dedicated-server checklist: `NetworkableInfo`, `PMLinear`/`PMNone`/`c_NIGhostAlways`, `if v_arg1 == host` splits, `ObjectSpawner` vs. `StaticObjects.con`, `>4` tread-wheel crash rule, `timeToLiveAfterDeath 0`, pure-server CRC, and Linux case sensitivity.
+  - Blueprint: [06-ai-and-multiplayer-safety.md](./knowledge/blueprints/06-ai-and-multiplayer-safety.md#24--multiplayer--dedicated-server-safety-checklist) · Reference: [10-networking-and-multiplayer.md](./knowledge/vanilla-bf1942/10-networking-and-multiplayer.md), [11-engine-limits-and-debugging.md](./knowledge/vanilla-bf1942/11-engine-limits-and-debugging.md)

@@ -24,6 +24,8 @@
 | [02-weapons-animations-damage-and-kits.md](./blueprints/02-weapons-animations-damage-and-kits.md) | Clean `HandFireArms` + `Projectile` (SMG/rocket/sniper), zero-`.baf` `copyState` 1P/3P animation hooks, `MaterialManager` damage & penetration, `Kit`/`ActiveKitPart`/`BFSoldier` loadouts (`#05`–`#08`) |
 | [03-vehicles-and-emplacements.md](./blueprints/03-vehicles-and-emplacements.md) | Wheeled (`c_ETCar`) & tracked (`c_ETTank`) land vehicles, turrets/coax/multi-crew (`addPcoPosId`, `setAsynchronyFire`), aircraft (`c_ETPlane`/`Wing`/`LandingGear`), ships (`FloatingBundle`/`c_ETShip`/mobile `SpawnPoint`), stationary emplacements (`#09`–`#13`) |
 | [04-props-effects-sound-and-shaders.md](./blueprints/04-props-effects-sound-and-shaders.md) | Static/destructible props, `Obstacle` & `SupplyDepot`, `EffectBundle`/`Emitter`/`SpriteParticle` (`CRD_*`, `addWorkOnMaterial`), `.ssc` weapon/engine/ambient audio, `.rs` shaders & `.dds` format contracts (`#14`–`#17`) |
+| [05-levels-and-gamemodes.md](./blueprints/05-levels-and-gamemodes.md) | Map skeleton & `Init.con`, Battlecraft `.cfg`/`.lst`, `Terrain.con`/`.raw`, `StaticObjects.con`, `Conquest`/`CTF`/`TDM`/`ObjectiveMode`, safe map-embedded custom objects (`#18`–`#22`) |
+| [06-ai-and-multiplayer-safety.md](./blueprints/06-ai-and-multiplayer-safety.md) | Host-only `Coop.con`/`AI.con`/`StrategicAreas`/`AIPathFinding`, custom `weaponTemplate` & `aiTemplatePlugIn`, 10-point dedicated-server & Linux MP safety checklist (`#23`–`#24`) |
 
 ### Core Engine Reference (Vanilla BF1942)
 | File | Scope |
