@@ -25,6 +25,9 @@ if _THIS_DIR not in sys.path:
 from rfa_bridge import (  # noqa: E402
     RfaBridge,
     RfaBridgeError,
+    collect_packable_files,
+    compute_next_patch_name,
+    diff_dir_against_rfas,
     discover_game_archive_layers,
     discover_level_rfas,
     discover_mod_levels,
@@ -32,6 +35,7 @@ from rfa_bridge import (  # noqa: E402
     list_installed_mods,
     load_local_paths_config,
     normalize_rfa_member,
+    parse_rfa_patch_key,
     resolve_unpacked_mod_root,
     sort_rfa_paths,
 )
@@ -3129,6 +3133,20 @@ def main() -> int:
     p_rfa_read.add_argument("archive", type=Path, help="Path to .rfa file.")
     p_rfa_read.add_argument("internal_path", help="Internal relative path inside the .rfa archive.")
 
+    p_rfa_diff = subparsers.add_parser("rfa-diff", help="Byte-hash an unpacked directory against a base .rfa (+ _00x.rfa) stack for delta patching.")
+    p_rfa_diff.add_argument("source_dir", type=Path, help="Unpacked directory on disk.")
+    p_rfa_diff.add_argument("--base-rfa", type=Path, action="append", required=True, help="Base .rfa and existing _00x.rfa patch archive(s) (repeatable).")
+    p_rfa_diff.add_argument("--prefix", type=str, default="", help="Internal VFS prefix (e.g. bf1942/levels/MyMap or Objects).")
+    p_rfa_diff.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_rfa_pack = subparsers.add_parser("rfa-pack", help="Pack an unpacked directory (or delta diff against base .rfa stack) into a LZO .rfa archive.")
+    p_rfa_pack.add_argument("source_dir", type=Path, help="Unpacked directory to pack.")
+    p_rfa_pack.add_argument("-o", "--output", type=Path, required=True, help="Output .rfa archive path.")
+    p_rfa_pack.add_argument("--prefix", type=str, default="", help="Internal VFS prefix (e.g. bf1942/levels/MyMap).")
+    p_rfa_pack.add_argument("--base-rfa", type=Path, action="append", default=[], help="Optional base .rfa (+ _00x.rfa) stack to pack ONLY added/modified delta files.")
+    p_rfa_pack.add_argument("--uncompressed", action="store_true", help="Write uncompressed .rfa instead of LZO-compressed.")
+    p_rfa_pack.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
     p_vfs_res = subparsers.add_parser("vfs-resolve", help="Show which exact .rfa or disk layer wins for a relative path.")
     p_vfs_res.add_argument("rel_path", help="Relative BF1942 path (e.g., Objects/Vehicles/Land/Willy/Objects.con or Init.con).")
     p_vfs_res.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
@@ -3174,6 +3192,108 @@ def main() -> int:
             print(f"[{exc.code}] {exc.message}", file=sys.stderr)
             return 2
         sys.stdout.write(txt.replace("\r\n", "\n"))
+        return 0
+
+    if args.command == "rfa-diff":
+        if not args.source_dir.is_dir():
+            msg = f"Source directory not found: {args.source_dir}"
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": "SOURCE_NOT_FOUND", "error": msg}))
+            else:
+                print(f"[SOURCE_NOT_FOUND] {msg}", file=sys.stderr)
+            return 2
+        try:
+            diff_res = diff_dir_against_rfas(bridge, args.source_dir, args.prefix, args.base_rfa)
+        except RfaBridgeError as exc:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}))
+            else:
+                print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+            return 2
+        sorted_base = sort_rfa_paths([p.resolve() for p in args.base_rfa if p.is_file()])
+        base_stem = parse_rfa_patch_key(sorted_base[0])[0] if sorted_base else args.source_dir.name
+        # Preserve original stem casing from first base .rfa
+        if sorted_base:
+            first_stem = sorted_base[0].stem
+            m_st = re.match(r"^(.*?)(?:_\d{1,4})?$", first_stem)
+            if m_st and m_st.group(1):
+                base_stem = m_st.group(1)
+        sibling_rfas = list(sorted_base[0].parent.glob("*.rfa")) if sorted_base else []
+        diff_res["ok"] = True
+        diff_res["suggested_patch_name"] = compute_next_patch_name(base_stem, sibling_rfas or sorted_base)
+        if args.as_json:
+            print(json.dumps(diff_res, separators=(",", ":")))
+        else:
+            print(
+                f"Delta diff vs {len(sorted_base)} archive(s): "
+                f"{len(diff_res['added'])} added, {len(diff_res['modified'])} modified, "
+                f"{diff_res['unchanged_count']} unchanged, {diff_res['missing_from_disk_count']} missing from disk "
+                f"-> suggested: {diff_res['suggested_patch_name']}"
+            )
+        return 0
+
+    if args.command == "rfa-pack":
+        if not args.source_dir.is_dir():
+            msg = f"Source directory not found: {args.source_dir}"
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": "SOURCE_NOT_FOUND", "error": msg}))
+            else:
+                print(f"[SOURCE_NOT_FOUND] {msg}", file=sys.stderr)
+            return 2
+        try:
+            diff_summary = None
+            if args.base_rfa:
+                diff_summary = diff_dir_against_rfas(bridge, args.source_dir, args.prefix, args.base_rfa)
+                file_pairs = [
+                    (item["internal_path"], Path(item["disk_path"]))
+                    for item in (diff_summary["added"] + diff_summary["modified"])
+                ]
+                skipped_junk = diff_summary["skipped_junk"]
+            else:
+                file_pairs, skipped_junk = collect_packable_files(args.source_dir, args.prefix)
+
+            if not file_pairs:
+                msg = "No changed or packable files found to write into .rfa archive."
+                if args.as_json:
+                    print(json.dumps({
+                        "ok": False,
+                        "code": "NOTHING_TO_PACK",
+                        "error": msg,
+                        "diff": diff_summary,
+                    }))
+                else:
+                    print(f"[NOTHING_TO_PACK] {msg}", file=sys.stderr)
+                return 2
+
+            pack_res = bridge.pack_files(args.output, file_pairs, compressed=not args.uncompressed)
+        except RfaBridgeError as exc:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}))
+            else:
+                print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+            return 2
+        out_payload = {
+            "ok": True,
+            "dest_path": pack_res["dest_path"],
+            "vfs_prefix": args.prefix.replace("\\", "/").strip("/"),
+            "file_count": pack_res["file_count"],
+            "size": pack_res["size"],
+            "compressed": not args.uncompressed,
+            "skipped_junk_count": len(skipped_junk),
+            "skipped_junk": skipped_junk[:30],
+            "files": [p[0] for p in file_pairs],
+        }
+        if diff_summary is not None:
+            out_payload["diff"] = {
+                "added": len(diff_summary["added"]),
+                "modified": len(diff_summary["modified"]),
+                "unchanged": diff_summary["unchanged_count"],
+                "missing_from_disk": diff_summary["missing_from_disk_count"],
+            }
+        if args.as_json:
+            print(json.dumps(out_payload, separators=(",", ":")))
+        else:
+            print(f"Packed {pack_res['file_count']} file(s) ({pack_res['size']} bytes) -> {pack_res['dest_path']}")
         return 0
 
     if args.command == "probe-rfa":

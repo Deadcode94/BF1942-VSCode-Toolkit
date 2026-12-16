@@ -2,7 +2,7 @@
     "name": "bf1942-toolkit",
     "displayName": "Battlefield 1942 Toolkit",
     "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts, sound scripts, and shaders.",
-    "version": "0.5.1",
+    "version": "0.5.2",
     "publisher": "local-dev",
     "license": "MIT",
     "engines": {
@@ -61,8 +61,28 @@
                 "category": "BF1942"
             },
             {
+                "command": "bf1942.packLevel",
+                "title": "Pack Level (.rfa)...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.packPatch",
+                "title": "Pack Delta Patch (_00x.rfa)...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.manageBackups",
+                "title": "Manage / Clean Backups...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.showOperationLog",
+                "title": "Show Operation Log",
+                "category": "BF1942"
+            },
+            {
                 "command": "bf1942.configurePaths",
-                "title": "Configure Paths & RFA Engine...",
+                "title": "Configure Paths, Engine & Storage...",
                 "category": "BF1942"
             },
             {
@@ -100,6 +120,35 @@
                     "type": "string",
                     "default": "",
                     "description": "Python executable path (e.g. from a conda/venv environment with python-lzo installed). Leave blank to use 'python' from PATH."
+                },
+                "bf1942.backupsMode": {
+                    "type": "string",
+                    "enum": ["ask", "workspace", "system", "custom", "disabled"],
+                    "default": "ask",
+                    "description": "Backup policy when overwriting an existing .rfa in your game directory: ask on first overwrite (Git-aware), save in workspace/backup, VS Code system storage, custom folder, or disable."
+                },
+                "bf1942.backupsCustomPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Custom directory for .rfa backups when bf1942.backupsMode is set to 'custom'."
+                },
+                "bf1942.maxRollingBackups": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 20,
+                    "default": 3,
+                    "description": "Maximum number of rolling timestamped backup snapshots to retain per archive in addition to the immutable .original copy (0 = keep .original only)."
+                },
+                "bf1942.operationLogMode": {
+                    "type": "string",
+                    "enum": ["ask", "workspace", "system", "custom", "disabled"],
+                    "default": "ask",
+                    "description": "Where to write the BF1942 Toolkit persistent Operation Audit Log (packs, patches, deploys, backup restores)."
+                },
+                "bf1942.operationLogCustomPath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Custom folder or file path for the Operation Audit Log when bf1942.operationLogMode is set to 'custom'."
                 }
             }
         },

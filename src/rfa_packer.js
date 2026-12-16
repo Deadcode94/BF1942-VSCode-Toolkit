@@ -1,0 +1,1062 @@
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const backupMgr = require("./backup_manager");
+const opLog = require("./operation_log");
+
+/**
+ * Derive a sensible project root folder for local build/, backup/, and log/ folders.
+ */
+function resolveProjectRoot(vscode, sourcePathOrNull, currentModRoot) {
+    if (sourcePathOrNull) {
+        const gitRoot = backupMgr.findGitRepoRoot(sourcePathOrNull);
+        if (gitRoot) return gitRoot;
+    }
+    if (currentModRoot) {
+        const base = path.basename(currentModRoot).toLowerCase();
+        return base === "src" ? path.dirname(currentModRoot) : currentModRoot;
+    }
+    if (Array.isArray(vscode.workspace.workspaceFolders) && vscode.workspace.workspaceFolders.length > 0) {
+        return vscode.workspace.workspaceFolders[0].uri.fsPath;
+    }
+    if (sourcePathOrNull) {
+        return path.dirname(path.resolve(sourcePathOrNull));
+    }
+    return null;
+}
+
+function getStorageSettings(vscode) {
+    const cfg = vscode.workspace.getConfiguration("bf1942");
+    return {
+        backupsMode: String(cfg.get("backupsMode", "ask") || "ask").trim().toLowerCase(),
+        backupsCustomPath: String(cfg.get("backupsCustomPath", "") || "").trim(),
+        maxRollingBackups: Math.max(0, Math.min(20, Number(cfg.get("maxRollingBackups", 3)) || 0)),
+        operationLogMode: String(cfg.get("operationLogMode", "ask") || "ask").trim().toLowerCase(),
+        operationLogCustomPath: String(cfg.get("operationLogCustomPath", "") || "").trim()
+    };
+}
+
+/**
+ * Find all base + _NNN.rfa files matching a base stem in targetDir (e.g. El_Alamein.rfa, El_Alamein_001.rfa).
+ */
+function findMatchingArchiveStack(targetDir, baseStem) {
+    if (!targetDir || !fs.existsSync(targetDir) || !baseStem) return [];
+    const want = baseStem.toLowerCase();
+    const rePatch = /^(.*?)(?:_(\d{1,4}))?$/;
+    const found = [];
+    try {
+        for (const e of fs.readdirSync(targetDir, { withFileTypes: true })) {
+            if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
+            const stem = e.name.slice(0, -4);
+            const m = rePatch.exec(stem);
+            const base = (m && m[2] !== undefined && m[1]) ? m[1] : stem;
+            if (base.toLowerCase() === want) {
+                found.push(path.join(targetDir, e.name));
+            }
+        }
+    } catch (_err) {
+        return [];
+    }
+    return found.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+}
+
+function registerRfaPacker(vscode, context, vfsCtrl) {
+    const globalStorageDir = context.globalStorageUri.fsPath;
+
+    function getResolvedStorage(sourcePathOrNull = null) {
+        const s = getStorageSettings(vscode);
+        const projectRoot = resolveProjectRoot(vscode, sourcePathOrNull, vfsCtrl.getCurrentModRoot());
+        const backupRoot = backupMgr.resolveBackupRoot(s.backupsMode, s.backupsCustomPath, projectRoot, globalStorageDir);
+        const logFilePath = opLog.resolveOperationLogPath(s.operationLogMode, s.operationLogCustomPath, projectRoot, globalStorageDir);
+        return {
+            settings: s,
+            projectRoot,
+            backupRoot,
+            logFilePath
+        };
+    }
+
+    async function maybeOfferGitignoreUpdate(projectRoot, folderNames) {
+        const gitRoot = backupMgr.findGitRepoRoot(projectRoot);
+        if (!gitRoot) return;
+        const missing = backupMgr.findMissingGitignoreEntries(gitRoot, folderNames);
+        if (missing.length === 0) return;
+        const choice = await vscode.window.showInformationMessage(
+            `Git repository detected. Add ${missing.map((x) => `'${x}'`).join(", ")} to .gitignore so large .rfa builds/backups aren't committed?`,
+            "Add to .gitignore",
+            "Not Now"
+        );
+        if (choice === "Add to .gitignore") {
+            backupMgr.appendGitignoreEntries(gitRoot, missing);
+            vscode.window.showInformationMessage(`Added ${missing.join(", ")} to ${path.join(gitRoot, ".gitignore")}.`);
+        }
+    }
+
+    async function configureBackupsMenu(sourcePathOrNull = null, isFirstTimePrompt = false) {
+        const { settings, projectRoot, backupRoot } = getResolvedStorage(sourcePathOrNull);
+        const gitRoot = backupMgr.findGitRepoRoot(projectRoot || sourcePathOrNull || "");
+        const hasGit = Boolean(gitRoot);
+        const wsPreview = projectRoot ? path.join(projectRoot, "backup") : path.join(globalStorageDir, "backups");
+        const sysPreview = path.join(globalStorageDir, "backups");
+
+        const items = [];
+        const disableItem = {
+            label: `$(circle-slash) Disable Backups${hasGit ? " (Recommended — Git repo detected)" : ""}`,
+            description: settings.backupsMode === "disabled" ? "Current" : "No backup copies written",
+            detail: hasGit
+                ? `Git detected at ${gitRoot}; skip redundant archive copies when you track source in Git`
+                : "You manage original .rfa backups manually",
+            action: "disabled"
+        };
+        const originalOnlyItem = {
+            label: "$(shield) Keep Pristine Original Only (.original, 0 rolling)",
+            description: "Smallest backup footprint",
+            detail: `Saves 1 copy the first time a game .rfa is ever overwritten (protects vanilla/mod files not in Git) -> ${wsPreview}`,
+            action: "original-only"
+        };
+        const wsFullItem = {
+            label: `$(folder) Enable Backups in Workspace Folder${!hasGit ? " (Recommended — no Git detected)" : ""}`,
+            description: settings.backupsMode === "workspace" ? "Current" : `${settings.maxRollingBackups || 3} rolling + .original`,
+            detail: `Stored visibly alongside build/ & src/: ${wsPreview}`,
+            action: "workspace"
+        };
+        const sysFullItem = {
+            label: "$(database) Enable Backups in VS Code System Storage",
+            description: settings.backupsMode === "system" ? "Current" : `${settings.maxRollingBackups || 3} rolling + .original`,
+            detail: `Shared across all projects: ${sysPreview}`,
+            action: "system"
+        };
+        const customItem = {
+            label: "$(folder-opened) Enable Backups in Custom Folder...",
+            description: settings.backupsMode === "custom" ? (settings.backupsCustomPath || "Current") : "Choose any drive/folder",
+            detail: "Great if your C: drive is small and you want backups on another drive",
+            action: "custom"
+        };
+
+        if (hasGit) {
+            items.push(disableItem, originalOnlyItem, wsFullItem, sysFullItem, customItem);
+        } else {
+            items.push(wsFullItem, sysFullItem, customItem, originalOnlyItem, disableItem);
+        }
+
+        if (!isFirstTimePrompt) {
+            items.push({ label: "Options", kind: vscode.QuickPickItemKind.Separator });
+            items.push({
+                label: `$(list-ordered) Change Max Rolling Backups (Currently: ${settings.maxRollingBackups})`,
+                description: "0 = keep .original only, 3 = recommended default, up to 20",
+                action: "set-cap"
+            });
+            if (backupRoot && fs.existsSync(backupRoot)) {
+                items.push({
+                    label: "$(folder) Reveal Current Backups Folder in Explorer",
+                    description: backupRoot,
+                    action: "reveal"
+                });
+            }
+        }
+
+        const picked = await vscode.window.showQuickPick(items, {
+            title: isFirstTimePrompt
+                ? "BF1942: Backup Preference (Before Overwriting Existing .rfa)"
+                : "BF1942: Configure .rfa Backups",
+            placeHolder: isFirstTimePrompt
+                ? "Choose whether to back up existing .rfa files before overwriting (changeable anytime in Configure)"
+                : "Choose backup mode, storage folder, or rolling snapshot limit"
+        });
+        if (!picked) return null;
+
+        const cfg = vscode.workspace.getConfiguration("bf1942");
+        if (picked.action === "reveal" && backupRoot) {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(backupRoot));
+            return getResolvedStorage(sourcePathOrNull);
+        }
+        if (picked.action === "set-cap") {
+            const raw = await vscode.window.showInputBox({
+                title: "Max Rolling Backup Snapshots per Archive",
+                value: String(settings.maxRollingBackups),
+                prompt: "Enter 0 (keep .original only) through 20 (recommended: 3)",
+                validateInput: (v) => (/^\d+$/.test(v.trim()) && Number(v) >= 0 && Number(v) <= 20) ? null : "Enter an integer between 0 and 20"
+            });
+            if (raw !== undefined) {
+                await cfg.update("maxRollingBackups", Number(raw.trim()), vscode.ConfigurationTarget.Global);
+            }
+            return getResolvedStorage(sourcePathOrNull);
+        }
+
+        if (picked.action === "disabled") {
+            await cfg.update("backupsMode", "disabled", vscode.ConfigurationTarget.Global);
+        } else if (picked.action === "original-only") {
+            await cfg.update("backupsMode", projectRoot ? "workspace" : "system", vscode.ConfigurationTarget.Global);
+            await cfg.update("maxRollingBackups", 0, vscode.ConfigurationTarget.Global);
+            if (projectRoot) await maybeOfferGitignoreUpdate(projectRoot, ["backup/", "build/"]);
+        } else if (picked.action === "workspace") {
+            await cfg.update("backupsMode", "workspace", vscode.ConfigurationTarget.Global);
+            if (settings.maxRollingBackups === 0) {
+                await cfg.update("maxRollingBackups", 3, vscode.ConfigurationTarget.Global);
+            }
+            if (projectRoot) await maybeOfferGitignoreUpdate(projectRoot, ["backup/", "build/"]);
+        } else if (picked.action === "system") {
+            await cfg.update("backupsMode", "system", vscode.ConfigurationTarget.Global);
+            if (settings.maxRollingBackups === 0) {
+                await cfg.update("maxRollingBackups", 3, vscode.ConfigurationTarget.Global);
+            }
+        } else if (picked.action === "custom") {
+            const dlg = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Backup Folder"
+            });
+            if (!dlg || dlg.length === 0) return null;
+            await cfg.update("backupsCustomPath", dlg[0].fsPath, vscode.ConfigurationTarget.Global);
+            await cfg.update("backupsMode", "custom", vscode.ConfigurationTarget.Global);
+        }
+
+        return getResolvedStorage(sourcePathOrNull);
+    }
+
+    async function configureOperationLogMenu(sourcePathOrNull = null, isFirstTimePrompt = false) {
+        const { settings, projectRoot, logFilePath } = getResolvedStorage(sourcePathOrNull);
+        const wsPreview = projectRoot ? path.join(projectRoot, "log", "bf42-operations.jsonl") : path.join(globalStorageDir, "bf42-operations.jsonl");
+        const sysPreview = path.join(globalStorageDir, "bf42-operations.jsonl");
+
+        const items = [
+            {
+                label: "$(output) Enable Operation Log in Workspace Folder",
+                description: settings.operationLogMode === "workspace" ? "Current" : "Tiny text log (~KB)",
+                detail: wsPreview,
+                action: "workspace"
+            },
+            {
+                label: "$(database) Enable Operation Log in VS Code System Storage",
+                description: settings.operationLogMode === "system" ? "Current" : "Shared across all projects",
+                detail: sysPreview,
+                action: "system"
+            },
+            {
+                label: "$(folder-opened) Enable Operation Log in Custom Folder...",
+                description: settings.operationLogMode === "custom" ? (settings.operationLogCustomPath || "Current") : "Choose folder",
+                action: "custom"
+            },
+            {
+                label: "$(circle-slash) Disable Operation Log",
+                description: settings.operationLogMode === "disabled" ? "Current" : "No log file written",
+                action: "disabled"
+            }
+        ];
+
+        if (!isFirstTimePrompt && logFilePath && fs.existsSync(logFilePath)) {
+            items.push({ label: "Actions", kind: vscode.QuickPickItemKind.Separator });
+            items.push({ label: "$(file-text) Show Operation Log", description: logFilePath, action: "show" });
+        }
+
+        const picked = await vscode.window.showQuickPick(items, {
+            title: isFirstTimePrompt
+                ? "BF1942: Operation Audit Log Preference"
+                : "BF1942: Configure Operation Log",
+            placeHolder: "Record every pack, patch, deploy, and backup restore? (Changeable anytime in Configure)"
+        });
+        if (!picked) return null;
+
+        const cfg = vscode.workspace.getConfiguration("bf1942");
+        if (picked.action === "show") {
+            await showOperationLogCommand();
+            return getResolvedStorage(sourcePathOrNull);
+        }
+        if (picked.action === "disabled") {
+            await cfg.update("operationLogMode", "disabled", vscode.ConfigurationTarget.Global);
+        } else if (picked.action === "workspace") {
+            await cfg.update("operationLogMode", "workspace", vscode.ConfigurationTarget.Global);
+            if (projectRoot) await maybeOfferGitignoreUpdate(projectRoot, ["log/"]);
+        } else if (picked.action === "system") {
+            await cfg.update("operationLogMode", "system", vscode.ConfigurationTarget.Global);
+        } else if (picked.action === "custom") {
+            const dlg = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Operation Log Folder"
+            });
+            if (!dlg || dlg.length === 0) return null;
+            await cfg.update("operationLogCustomPath", dlg[0].fsPath, vscode.ConfigurationTarget.Global);
+            await cfg.update("operationLogMode", "custom", vscode.ConfigurationTarget.Global);
+        }
+        return getResolvedStorage(sourcePathOrNull);
+    }
+
+    async function ensureLogPathForOp(sourcePathOrNull) {
+        const cur = getResolvedStorage(sourcePathOrNull);
+        if (cur.settings.operationLogMode === "ask") {
+            const updated = await configureOperationLogMenu(sourcePathOrNull, true);
+            return updated ? updated.logFilePath : null;
+        }
+        return cur.logFilePath;
+    }
+
+    async function runPrePackLevelValidation(levelDir, modName, modRootPath) {
+        const cfg = vfsCtrl.getEffectiveConfig();
+        const args = vfsCtrl.buildCliArgs(cfg, modName, modRootPath);
+        args.push("--level", levelDir, "check", "--json");
+        const res = await vfsCtrl.execTool(args);
+        try {
+            const payload = JSON.parse(res.stdout);
+            if (payload && payload.summary) {
+                return {
+                    ok: true,
+                    errors: Number(payload.summary.errors) || 0,
+                    warnings: Number(payload.summary.warnings) || 0
+                };
+            }
+        } catch (_err) {
+            // ignore parse error; fall through
+        }
+        return { ok: false, errors: 0, warnings: 0 };
+    }
+
+    async function pickPackDestination({ suggestedFilename, modName, gameSubdirParts, projectRoot, isDelta }) {
+        const cfg = vfsCtrl.getEffectiveConfig();
+        const localBuildDir = projectRoot ? path.join(projectRoot, "build") : path.join(globalStorageDir, "build");
+        const localDest = path.join(localBuildDir, suggestedFilename);
+
+        const items = [
+            {
+                label: `$(package) Safe Local Build: build/${suggestedFilename}`,
+                description: "Recommended — always writable",
+                detail: localDest,
+                destPath: localDest,
+                isGameDir: false
+            }
+        ];
+
+        if (cfg.gameInstallPath) {
+            const gameDestDir = path.join(cfg.gameInstallPath, "Mods", modName, "Archives", ...gameSubdirParts);
+            const gameDest = path.join(gameDestDir, suggestedFilename);
+            const existsNow = fs.existsSync(gameDest);
+            items.push({
+                label: `$(rocket) Direct Deploy to Game: Mods/${modName}/Archives/${gameSubdirParts.concat(suggestedFilename).join("/")}`,
+                description: existsNow ? "Overwrites existing .rfa (backup check)" : (isDelta ? "New _00x patch file" : "New .rfa file"),
+                detail: gameDest,
+                destPath: gameDest,
+                isGameDir: true
+            });
+        }
+
+        items.push({
+            label: "$(folder-opened) Choose Custom Output Location...",
+            description: "Save As dialog",
+            action: "custom"
+        });
+
+        const pick = await vscode.window.showQuickPick(items, {
+            title: `BF1942: Choose Output Destination (${suggestedFilename})`,
+            placeHolder: "Pack safely to local build/, deploy directly to game Archives/, or choose a custom path"
+        });
+        if (!pick) return null;
+
+        if (pick.action === "custom") {
+            const uri = await vscode.window.showSaveDialog({
+                defaultUri: vscode.Uri.file(localDest),
+                filters: { "BF1942 Archive": ["rfa"] },
+                saveLabel: "Pack .rfa Here"
+            });
+            if (!uri) return null;
+            return { destPath: uri.fsPath, isGameDir: false, fellBackFromProtected: false };
+        }
+
+        if (pick.isGameDir) {
+            const probe = backupMgr.probeDirectoryWritable(path.dirname(pick.destPath));
+            if (!probe.writable) {
+                const choice = await vscode.window.showWarningMessage(
+                    `Cannot write directly into '${path.dirname(pick.destPath)}' (likely Windows Program Files / UAC: ${probe.error}). Pack into safe local folder '${localDest}' instead?`,
+                    "Pack to Local build/",
+                    "Cancel"
+                );
+                if (choice !== "Pack to Local build/") return null;
+                return {
+                    destPath: localDest,
+                    isGameDir: false,
+                    fellBackFromProtected: true,
+                    blockedGameDir: path.dirname(pick.destPath)
+                };
+            }
+        }
+
+        return { destPath: pick.destPath, isGameDir: pick.isGameDir, fellBackFromProtected: false };
+    }
+
+    async function maybeBackupExistingTarget(destPath, modName, sourcePathOrNull, isGameDir) {
+        if (!fs.existsSync(destPath)) {
+            return { created: false, tier: "none", backupPath: "", exceedsSoftLimit: false };
+        }
+        // Only trigger backup prompt when overwriting inside game dir OR when backups are explicitly enabled
+        let storage = getResolvedStorage(sourcePathOrNull);
+        if (storage.settings.backupsMode === "ask") {
+            if (!isGameDir) {
+                return { created: false, tier: "skipped", backupPath: "", exceedsSoftLimit: false };
+            }
+            const updated = await configureBackupsMenu(sourcePathOrNull, true);
+            if (!updated) return null; // user cancelled backup prompt -> abort overwrite safely!
+            storage = updated;
+        }
+        if (!storage.backupRoot) {
+            return { created: false, tier: "disabled", backupPath: "", exceedsSoftLimit: false };
+        }
+        return backupMgr.createBackupBeforeOverwrite(
+            destPath,
+            modName,
+            storage.backupRoot,
+            storage.settings.maxRollingBackups
+        );
+    }
+
+    // --- Command 1: BF1942: Pack Level (.rfa)... ---
+    async function packLevelCommand() {
+        const cfg = vfsCtrl.getEffectiveConfig();
+        const curLevelDir = vfsCtrl.getCurrentLevelDir();
+        const curModRoot = vfsCtrl.getCurrentModRoot();
+
+        let levelDir = curLevelDir;
+        if (curLevelDir) {
+            const pick = await vscode.window.showQuickPick([
+                {
+                    label: `$(map) Active Level: ${path.basename(curLevelDir)}`,
+                    description: curLevelDir,
+                    kind: "active"
+                },
+                {
+                    label: "$(folder-opened) Browse Another Unpacked Level Folder...",
+                    kind: "browse"
+                }
+            ], {
+                title: "BF1942: Pack Level (.rfa) — Step 1: Select Unpacked Level",
+                placeHolder: "Pack the active level or choose another unpacked level directory"
+            });
+            if (!pick) return;
+            if (pick.kind === "browse") levelDir = null;
+        }
+
+        if (!levelDir) {
+            const dlg = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Unpacked Level Folder"
+            });
+            if (!dlg || dlg.length === 0) return;
+            levelDir = dlg[0].fsPath;
+        }
+
+        const levelName = path.basename(levelDir);
+        const mods = vfsCtrl.listInstalledMods();
+        let modName = vfsCtrl.getActiveMod() || "bf1942";
+        if (mods.length > 1) {
+            const modPick = await vscode.window.showQuickPick(
+                mods.map((m) => ({
+                    label: `${m.folder.toLowerCase() === modName.toLowerCase() ? "$(check) " : "$(layers) "}${m.folder}`,
+                    description: m.version ? `v${m.version}` : "",
+                    modFolder: m.folder
+                })),
+                {
+                    title: `BF1942: Pack Level '${levelName}' — Step 2: Target Mod`,
+                    placeHolder: "Select which mod this level belongs to (for validation & deploy path)"
+                }
+            );
+            if (!modPick) return;
+            modName = modPick.modFolder;
+        }
+
+        // Pre-pack Validation Gate
+        const validation = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: `BF1942: Validating '${levelName}' before packing...` },
+            () => runPrePackLevelValidation(levelDir, modName, curModRoot)
+        );
+        if (validation.ok && validation.errors > 0) {
+            const proceed = await vscode.window.showWarningMessage(
+                `Pre-pack validation found ${validation.errors} error(s) and ${validation.warnings} warning(s) in '${levelName}'.`,
+                { modal: false },
+                "Cancel & Fix First",
+                "Pack Anyway"
+            );
+            if (proceed !== "Pack Anyway") return;
+        }
+
+        const projectRoot = resolveProjectRoot(vscode, levelDir, curModRoot);
+        const destChoice = await pickPackDestination({
+            suggestedFilename: `${levelName}.rfa`,
+            modName,
+            gameSubdirParts: ["bf1942", "levels"],
+            projectRoot,
+            isDelta: false
+        });
+        if (!destChoice) return;
+
+        const backupRes = await maybeBackupExistingTarget(destChoice.destPath, modName, levelDir, destChoice.isGameDir);
+        if (backupRes === null) return; // cancelled
+
+        const logFilePath = await ensureLogPathForOp(levelDir);
+        const vfsPrefix = `bf1942/levels/${levelName}`;
+
+        const packPayload = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: `BF1942: Packing '${levelName}.rfa' (${vfsPrefix}/)...` },
+            async () => {
+                const args = [];
+                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
+                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
+                args.push("rfa-pack", levelDir, "--output", destChoice.destPath, "--prefix", vfsPrefix, "--json");
+                const res = await vfsCtrl.execTool(args);
+                try {
+                    return JSON.parse(res.stdout);
+                } catch (_err) {
+                    return { ok: false, error: (res.stderr || res.stdout || "Pack failed").trim() };
+                }
+            }
+        );
+
+        if (!packPayload || packPayload.ok === false) {
+            const errMsg = (packPayload && packPayload.error) || "Unknown error packing .rfa";
+            opLog.appendOperationEntry(logFilePath, {
+                op: "Pack Level (.rfa)",
+                mod: modName,
+                source: levelDir,
+                output: destChoice.destPath,
+                vfsPrefix,
+                validation,
+                status: "error",
+                note: errMsg
+            });
+            vscode.window.showErrorMessage(`BF1942 Pack failed: ${errMsg}`);
+            return;
+        }
+
+        if (destChoice.isGameDir) {
+            vfsCtrl.invalidateAfterPack();
+        }
+
+        opLog.appendOperationEntry(logFilePath, {
+            op: "Pack Level (.rfa)",
+            mod: modName,
+            source: levelDir,
+            output: packPayload.dest_path,
+            vfsPrefix,
+            fileCount: packPayload.file_count,
+            sizeBytes: packPayload.size,
+            validation,
+            backupPath: backupRes.backupPath || "",
+            backupTier: backupRes.tier || "",
+            status: "ok",
+            note: packPayload.skipped_junk_count ? `Skipped ${packPayload.skipped_junk_count} junk file(s)` : ""
+        });
+
+        const btns = ["Reveal in Explorer", "Inspect .rfa"];
+        if (destChoice.fellBackFromProtected && destChoice.blockedGameDir) {
+            btns.push("Open Game Archives Folder");
+        }
+        const clicked = await vscode.window.showInformationMessage(
+            `Packed '${path.basename(packPayload.dest_path)}' (${packPayload.file_count} files, ${backupMgr.formatBytes(packPayload.size)})${backupRes.created ? ` · Backup saved (${backupRes.tier})` : ""}.`,
+            ...btns
+        );
+        if (clicked === "Reveal in Explorer") {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(packPayload.dest_path));
+        } else if (clicked === "Inspect .rfa") {
+            await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(packPayload.dest_path), "bf1942.rfaInspector");
+        } else if (clicked === "Open Game Archives Folder" && destChoice.blockedGameDir) {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(destChoice.blockedGameDir));
+        }
+
+        if (backupRes.exceedsSoftLimit) {
+            const mPick = await vscode.window.showInformationMessage(
+                `BF1942 backups now use ${backupMgr.formatBytes(backupRes.totalBackupBytes)} on disk.`,
+                "Manage Backups"
+            );
+            if (mPick === "Manage Backups") await manageBackupsCommand();
+        }
+    }
+
+    // --- Command 2: BF1942: Pack Delta Patch (_00x.rfa)... ---
+    async function packPatchCommand() {
+        const cfg = vfsCtrl.getEffectiveConfig();
+        const curLevelDir = vfsCtrl.getCurrentLevelDir();
+        const curModRoot = vfsCtrl.getCurrentModRoot();
+
+        const kindPick = await vscode.window.showQuickPick([
+            {
+                label: "$(map) Patch a Level (<MapName>_00x.rfa)",
+                description: "Diff an unpacked level (or tiny override folder) against an installed level .rfa stack",
+                detail: "Automatically computes SHA-256 diff and packs ONLY added/modified files with bf1942/levels/<Map>/",
+                kind: "level"
+            },
+            {
+                label: "$(package) Patch a Mod Archive (Objects_00x.rfa, StandardMesh_00x.rfa, ...)",
+                description: "Diff an unpacked folder (e.g. objects/) against an installed mod archive stack",
+                detail: "Packs ONLY added/modified files into the next _00x.rfa patch",
+                kind: "mod-archive"
+            }
+        ], {
+            title: "BF1942: Pack Delta Patch (_00x.rfa) — Step 1: Patch Type",
+            placeHolder: "Choose whether to patch a level or a mod archive"
+        });
+        if (!kindPick) return;
+
+        let sourceDir = null;
+        let modName = vfsCtrl.getActiveMod() || "bf1942";
+        let baseRfas = [];
+        let vfsPrefix = "";
+        let gameSubdirParts = [];
+        const mods = vfsCtrl.listInstalledMods();
+
+        if (kindPick.kind === "level") {
+            if (curLevelDir) {
+                const sp = await vscode.window.showQuickPick([
+                    { label: `$(map) Active Level Folder: ${path.basename(curLevelDir)}`, description: curLevelDir, useActive: true },
+                    { label: "$(folder-opened) Browse Unpacked Level / Override Folder...", useActive: false }
+                ], { title: "BF1942: Pack Level Patch — Step 2: Unpacked Source Folder" });
+                if (!sp) return;
+                if (sp.useActive) sourceDir = curLevelDir;
+            }
+            if (!sourceDir) {
+                const dlg = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    openLabel: "Select Unpacked Level or Override Folder"
+                });
+                if (!dlg || dlg.length === 0) return;
+                sourceDir = dlg[0].fsPath;
+            }
+
+            if (mods.length > 0) {
+                const modPick = await vscode.window.showQuickPick(
+                    mods.map((m) => ({
+                        label: `${m.folder.toLowerCase() === modName.toLowerCase() ? "$(check) " : "$(layers) "}${m.folder}`,
+                        description: `${m.levelRfaCount} level .rfa(s)`,
+                        modFolder: m.folder
+                    })),
+                    { title: "BF1942: Pack Level Patch — Step 3: Installed Mod Containing Base Level" }
+                );
+                if (!modPick) return;
+                modName = modPick.modFolder;
+            }
+
+            const installedLevels = cfg.gameInstallPath ? vfsCtrl.listLevelsInMod(modName) : [];
+            const levelItems = installedLevels.map((l) => ({
+                label: `$(file-zip) ${l.name}`,
+                description: `${l.rfaCount} .rfa(s)`,
+                detail: l.archives.join(", "),
+                levelName: l.name,
+                browse: false
+            }));
+            levelItems.push({ label: "$(folder-opened) Browse for Base Level .rfa File...", browse: true });
+
+            const basePick = await vscode.window.showQuickPick(levelItems, {
+                title: `BF1942: Pack Level Patch — Step 4: Base Level to Diff Against (${modName})`,
+                placeHolder: "Pick the base level .rfa stack (base + existing _00x.rfa patches)"
+            });
+            if (!basePick) return;
+
+            let baseLevelName = path.basename(sourceDir);
+            if (basePick.browse) {
+                const dlg = await vscode.window.showOpenDialog({
+                    canSelectFiles: true,
+                    canSelectFolders: false,
+                    canSelectMany: false,
+                    filters: { "BF1942 Archive": ["rfa"] },
+                    openLabel: "Select Base Level .rfa"
+                });
+                if (!dlg || dlg.length === 0) return;
+                const chosenRfa = dlg[0].fsPath;
+                const stem = path.basename(chosenRfa, ".rfa").replace(/_\d{1,4}$/, "");
+                baseLevelName = stem;
+                baseRfas = findMatchingArchiveStack(path.dirname(chosenRfa), stem);
+                if (baseRfas.length === 0) baseRfas = [chosenRfa];
+            } else {
+                baseLevelName = basePick.levelName;
+                const lvlsDir = path.join(cfg.gameInstallPath, "Mods", modName, "Archives", "bf1942", "levels");
+                baseRfas = findMatchingArchiveStack(lvlsDir, baseLevelName);
+            }
+            vfsPrefix = `bf1942/levels/${baseLevelName}`;
+            gameSubdirParts = ["bf1942", "levels"];
+        } else {
+            // Mod archive patch (Objects_00x.rfa, StandardMesh_00x.rfa, etc.)
+            const dlgSrc = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Unpacked Mod Subfolder (e.g. objects/ or standardmesh/)"
+            });
+            if (!dlgSrc || dlgSrc.length === 0) return;
+            sourceDir = dlgSrc[0].fsPath;
+
+            const dlgBase = await vscode.window.showOpenDialog({
+                canSelectFiles: true,
+                canSelectFolders: false,
+                canSelectMany: false,
+                filters: { "BF1942 Archive": ["rfa"] },
+                openLabel: "Select Base Archive .rfa (e.g. Objects.rfa)"
+            });
+            if (!dlgBase || dlgBase.length === 0) return;
+            const chosenRfa = dlgBase[0].fsPath;
+            const stem = path.basename(chosenRfa, ".rfa").replace(/_\d{1,4}$/, "");
+            baseRfas = findMatchingArchiveStack(path.dirname(chosenRfa), stem);
+            if (baseRfas.length === 0) baseRfas = [chosenRfa];
+
+            const defaultPrefix = stem.toLowerCase() === "game" ? "bf1942/game" : stem;
+            const enteredPrefix = await vscode.window.showInputBox({
+                title: "Internal VFS Prefix for Archive Patch",
+                value: defaultPrefix,
+                prompt: "Prefix inside the .rfa (e.g. Objects, StandardMesh, bf1942/game — leave blank if source folder already starts with it)"
+            });
+            if (enteredPrefix === undefined) return;
+            vfsPrefix = enteredPrefix.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+            gameSubdirParts = stem.toLowerCase() === "game" ? ["bf1942"] : [];
+        }
+
+        if (baseRfas.length === 0) {
+            vscode.window.showWarningMessage("Could not locate any base .rfa archive to diff against.");
+            return;
+        }
+
+        // Compute SHA-256 delta diff
+        const diffPayload = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: `BF1942: Computing SHA-256 delta diff against ${baseRfas.length} archive(s)...` },
+            async () => {
+                const args = [];
+                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
+                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
+                args.push("rfa-diff", sourceDir, "--prefix", vfsPrefix, "--json");
+                for (const b of baseRfas) args.push("--base-rfa", b);
+                const res = await vfsCtrl.execTool(args);
+                try {
+                    return JSON.parse(res.stdout);
+                } catch (_err) {
+                    return { ok: false, error: (res.stderr || res.stdout || "Diff failed").trim() };
+                }
+            }
+        );
+
+        if (!diffPayload || diffPayload.ok === false) {
+            vscode.window.showErrorMessage(`BF1942 Delta Diff failed: ${(diffPayload && diffPayload.error) || "Unknown error"}`);
+            return;
+        }
+
+        const addedCount = (diffPayload.added || []).length;
+        const modCount = (diffPayload.modified || []).length;
+        const deltaCount = addedCount + modCount;
+        if (deltaCount === 0) {
+            vscode.window.showInformationMessage(
+                `No changed or added files found (${diffPayload.unchanged_count || 0} file(s) match the base .rfa stack byte-for-byte). Nothing to patch!`
+            );
+            return;
+        }
+
+        // Confirmation preview Quick Pick listing changed/added files
+        const suggestedName = diffPayload.suggested_patch_name || `${path.basename(sourceDir)}_001.rfa`;
+        const previewItems = [
+            {
+                label: `$(check) Pack ${deltaCount} Changed/Added File(s) into ${suggestedName}`,
+                description: `${addedCount} added · ${modCount} modified · ${diffPayload.unchanged_count || 0} unchanged skipped`,
+                detail: diffPayload.missing_from_disk_count > 0
+                    ? `Note: ${diffPayload.missing_from_disk_count} base file(s) are absent on disk (_00x.rfa patches overlay files and cannot delete base files)`
+                    : `Internal VFS prefix: ${vfsPrefix || "(root)"}/`,
+                confirm: true
+            },
+            { label: "Cancel", confirm: false },
+            { label: `Delta File Preview (${deltaCount} files)`, kind: vscode.QuickPickItemKind.Separator }
+        ];
+        for (const a of (diffPayload.added || []).slice(0, 40)) {
+            previewItems.push({ label: `$(diff-added) ${a.internal_path}`, description: `Added · ${backupMgr.formatBytes(a.size)}`, confirm: true });
+        }
+        for (const m of (diffPayload.modified || []).slice(0, 40)) {
+            previewItems.push({ label: `$(diff-modified) ${m.internal_path}`, description: `Modified (was in ${m.base_rfa}) · ${backupMgr.formatBytes(m.size)}`, confirm: true });
+        }
+
+        const confirmPick = await vscode.window.showQuickPick(previewItems, {
+            title: `BF1942 Delta Patch Preview — ${suggestedName}`,
+            placeHolder: "Review added/modified files and select the top item to proceed"
+        });
+        if (!confirmPick || !confirmPick.confirm) return;
+
+        const projectRoot = resolveProjectRoot(vscode, sourceDir, curModRoot);
+        const destChoice = await pickPackDestination({
+            suggestedFilename: suggestedName,
+            modName,
+            gameSubdirParts,
+            projectRoot,
+            isDelta: true
+        });
+        if (!destChoice) return;
+
+        const backupRes = await maybeBackupExistingTarget(destChoice.destPath, modName, sourceDir, destChoice.isGameDir);
+        if (backupRes === null) return;
+
+        const logFilePath = await ensureLogPathForOp(sourceDir);
+
+        const packPayload = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: `BF1942: Packing delta patch '${path.basename(destChoice.destPath)}'...` },
+            async () => {
+                const args = [];
+                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
+                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
+                args.push("rfa-pack", sourceDir, "--output", destChoice.destPath, "--prefix", vfsPrefix, "--json");
+                for (const b of baseRfas) args.push("--base-rfa", b);
+                const res = await vfsCtrl.execTool(args);
+                try {
+                    return JSON.parse(res.stdout);
+                } catch (_err) {
+                    return { ok: false, error: (res.stderr || res.stdout || "Pack failed").trim() };
+                }
+            }
+        );
+
+        if (!packPayload || packPayload.ok === false) {
+            const errMsg = (packPayload && packPayload.error) || "Unknown error packing delta patch";
+            opLog.appendOperationEntry(logFilePath, {
+                op: "Pack Delta Patch (_00x.rfa)",
+                mod: modName,
+                source: sourceDir,
+                output: destChoice.destPath,
+                vfsPrefix,
+                status: "error",
+                note: errMsg
+            });
+            vscode.window.showErrorMessage(`BF1942 Delta Patch failed: ${errMsg}`);
+            return;
+        }
+
+        if (destChoice.isGameDir) {
+            vfsCtrl.invalidateAfterPack();
+        }
+
+        opLog.appendOperationEntry(logFilePath, {
+            op: "Pack Delta Patch (_00x.rfa)",
+            mod: modName,
+            source: sourceDir,
+            output: packPayload.dest_path,
+            vfsPrefix,
+            fileCount: packPayload.file_count,
+            sizeBytes: packPayload.size,
+            diff: packPayload.diff || null,
+            backupPath: backupRes.backupPath || "",
+            backupTier: backupRes.tier || "",
+            status: "ok"
+        });
+
+        const clicked = await vscode.window.showInformationMessage(
+            `Packed delta patch '${path.basename(packPayload.dest_path)}' (${packPayload.file_count} changed files, ${backupMgr.formatBytes(packPayload.size)}).`,
+            "Reveal in Explorer",
+            "Inspect .rfa"
+        );
+        if (clicked === "Reveal in Explorer") {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(packPayload.dest_path));
+        } else if (clicked === "Inspect .rfa") {
+            await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(packPayload.dest_path), "bf1942.rfaInspector");
+        }
+    }
+
+    // --- Command 3: BF1942: Manage / Clean Backups... ---
+    async function manageBackupsCommand() {
+        const { settings, backupRoot } = getResolvedStorage();
+        if (!backupRoot) {
+            const pick = await vscode.window.showInformationMessage(
+                `BF1942 backups are currently ${settings.backupsMode === "disabled" ? "disabled" : "not configured yet"}. Configure backup storage now?`,
+                "Configure Backups",
+                "Cancel"
+            );
+            if (pick === "Configure Backups") await configureBackupsMenu(null, false);
+            return;
+        }
+
+        const info = backupMgr.inspectBackups(backupRoot);
+        const totalRolling = info.targets.reduce((sum, t) => sum + t.rolling.length, 0);
+        const items = [
+            {
+                label: "$(folder-opened) Reveal Backups Folder in Explorer",
+                description: backupRoot,
+                action: "reveal"
+            },
+            {
+                label: "$(gear) Change Backup Settings (Mode / Folder / Cap)...",
+                description: `${settings.backupsMode} · max ${settings.maxRollingBackups} rolling`,
+                action: "config"
+            }
+        ];
+        if (totalRolling > 0) {
+            items.push({
+                label: `$(trash) Clean All Rolling Snapshots (${totalRolling} files, keep .original)`,
+                description: "Frees disk space while preserving pristine originals",
+                action: "clean-all-rolling"
+            });
+        }
+        if (info.targets.length > 0) {
+            items.push({ label: `Backed-Up Archives (${info.targets.length})`, kind: vscode.QuickPickItemKind.Separator });
+            for (const t of info.targets) {
+                const parts = [];
+                if (t.original) parts.push("1 .original");
+                if (t.rolling.length > 0) parts.push(`${t.rolling.length} rolling`);
+                items.push({
+                    label: `$(file-zip) ${t.modName} / ${t.archiveName}`,
+                    description: `${backupMgr.formatBytes(t.totalBytes)} (${parts.join(", ")})`,
+                    detail: t.dir,
+                    action: "target",
+                    target: t
+                });
+            }
+        } else {
+            items.push({ label: "No backup files stored yet", description: "0 B", action: "noop" });
+        }
+
+        const chosen = await vscode.window.showQuickPick(items, {
+            title: `BF1942 Backups — ${backupMgr.formatBytes(info.totalBytes)} (${settings.backupsMode})`,
+            placeHolder: "Inspect backup sizes, clean rolling snapshots, or restore an archive"
+        });
+        if (!chosen || chosen.action === "noop") return;
+
+        if (chosen.action === "reveal") {
+            fs.mkdirSync(backupRoot, { recursive: true });
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(backupRoot));
+            return;
+        }
+        if (chosen.action === "config") {
+            await configureBackupsMenu(null, false);
+            return;
+        }
+        if (chosen.action === "clean-all-rolling") {
+            const res = backupMgr.cleanRollingBackups(backupRoot);
+            vscode.window.showInformationMessage(`Cleaned ${res.deletedCount} rolling snapshot(s), freed ${backupMgr.formatBytes(res.freedBytes)} (.original files kept).`);
+            return;
+        }
+        if (chosen.action === "target" && chosen.target) {
+            const t = chosen.target;
+            const subItems = [];
+            if (t.original) {
+                subItems.push({
+                    label: `$(history) Restore Pristine Original (${t.original.name})`,
+                    description: backupMgr.formatBytes(t.original.size),
+                    action: "restore",
+                    filePath: t.original.fsPath
+                });
+            }
+            for (const r of t.rolling) {
+                subItems.push({
+                    label: `$(history) Restore Rolling Snapshot (${r.name})`,
+                    description: backupMgr.formatBytes(r.size),
+                    action: "restore",
+                    filePath: r.fsPath
+                });
+            }
+            if (t.rolling.length > 0) {
+                subItems.push({
+                    label: `$(trash) Clean Rolling Snapshots for ${t.archiveName} (keep .original)`,
+                    action: "clean-rolling"
+                });
+            }
+            subItems.push({
+                label: `$(warning) Delete ALL Backups for ${t.archiveName} (including .original)`,
+                description: backupMgr.formatBytes(t.totalBytes),
+                action: "delete-all"
+            });
+
+            const sub = await vscode.window.showQuickPick(subItems, {
+                title: `BF1942 Backup: ${t.modName} / ${t.archiveName}`,
+                placeHolder: "Choose a snapshot to restore or clean"
+            });
+            if (!sub) return;
+
+            if (sub.action === "clean-rolling") {
+                const r = backupMgr.cleanRollingBackups(backupRoot, t.dir);
+                vscode.window.showInformationMessage(`Deleted ${r.deletedCount} rolling snapshot(s), freed ${backupMgr.formatBytes(r.freedBytes)}.`);
+            } else if (sub.action === "delete-all") {
+                const confirm = await vscode.window.showWarningMessage(
+                    `Permanently delete ALL backups (including .original) for ${t.modName}/${t.archiveName}?`,
+                    "Delete",
+                    "Cancel"
+                );
+                if (confirm === "Delete") {
+                    const r = backupMgr.deleteTargetBackups(t.dir);
+                    vscode.window.showInformationMessage(`Deleted ${r.deletedCount} backup file(s), freed ${backupMgr.formatBytes(r.freedBytes)}.`);
+                }
+            } else if (sub.action === "restore") {
+                const cfg = vfsCtrl.getEffectiveConfig();
+                const defaultDest = cfg.gameInstallPath
+                    ? path.join(cfg.gameInstallPath, "Mods", t.modName, "Archives", t.archiveName)
+                    : t.archiveName;
+                const saveUri = await vscode.window.showSaveDialog({
+                    defaultUri: vscode.Uri.file(defaultDest),
+                    filters: { "BF1942 Archive": ["rfa"] },
+                    saveLabel: "Restore Backup Here"
+                });
+                if (!saveUri) return;
+                const probe = backupMgr.probeDirectoryWritable(path.dirname(saveUri.fsPath));
+                if (!probe.writable) {
+                    vscode.window.showErrorMessage(`Cannot write to '${saveUri.fsPath}': ${probe.error}`);
+                    return;
+                }
+                backupMgr.restoreBackupFile(sub.filePath, saveUri.fsPath);
+                vfsCtrl.invalidateAfterPack();
+                const { logFilePath } = getResolvedStorage();
+                opLog.appendOperationEntry(logFilePath, {
+                    op: "Restore Backup",
+                    mod: t.modName,
+                    source: sub.filePath,
+                    output: saveUri.fsPath,
+                    status: "ok"
+                });
+                vscode.window.showInformationMessage(`Restored '${path.basename(sub.filePath)}' -> ${saveUri.fsPath}`);
+            }
+        }
+    }
+
+    // --- Command 4: BF1942: Show Operation Log ---
+    async function showOperationLogCommand() {
+        const { settings, logFilePath } = getResolvedStorage();
+        if (!logFilePath) {
+            const pick = await vscode.window.showInformationMessage(
+                `BF1942 Operation Log is currently ${settings.operationLogMode === "disabled" ? "disabled" : "not configured yet"}. Configure it now?`,
+                "Configure Operation Log",
+                "Cancel"
+            );
+            if (pick === "Configure Operation Log") await configureOperationLogMenu(null, false);
+            return;
+        }
+        const entries = opLog.readOperationEntries(logFilePath, 200);
+        const md = opLog.formatOperationLogMarkdown(entries, logFilePath);
+        const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
+        await vscode.window.showTextDocument(doc, { preview: false });
+    }
+
+    function getStorageStatusSummary() {
+        const { settings, backupRoot, logFilePath } = getResolvedStorage();
+        const backupInfo = backupRoot ? backupMgr.inspectBackups(backupRoot) : { totalBytes: 0, targetCount: 0 };
+        return {
+            backupsMode: settings.backupsMode,
+            maxRollingBackups: settings.maxRollingBackups,
+            backupRoot: backupRoot || "",
+            backupTotalBytes: backupInfo.totalBytes,
+            backupTotalLabel: backupMgr.formatBytes(backupInfo.totalBytes),
+            backupTargetCount: backupInfo.targetCount,
+            operationLogMode: settings.operationLogMode,
+            logFilePath: logFilePath || ""
+        };
+    }
+
+    const subPackLevel = vscode.commands.registerCommand("bf1942.packLevel", packLevelCommand);
+    const subPackPatch = vscode.commands.registerCommand("bf1942.packPatch", packPatchCommand);
+    const subManageBackups = vscode.commands.registerCommand("bf1942.manageBackups", manageBackupsCommand);
+    const subShowOpLog = vscode.commands.registerCommand("bf1942.showOperationLog", showOperationLogCommand);
+
+    context.subscriptions.push(subPackLevel, subPackPatch, subManageBackups, subShowOpLog);
+
+    return {
+        configureBackupsMenu,
+        configureOperationLogMenu,
+        manageBackupsCommand,
+        showOperationLogCommand,
+        getStorageStatusSummary
+    };
+}
+
+module.exports = {
+    resolveProjectRoot,
+    findMatchingArchiveStack,
+    registerRfaPacker
+};

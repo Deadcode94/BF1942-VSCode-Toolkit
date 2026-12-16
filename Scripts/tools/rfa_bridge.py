@@ -10,7 +10,9 @@ patch layer discovery.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -23,11 +25,11 @@ RE_RFA_PATCH_STEM = re.compile(r"^(.*?)(?:_(\d{1,4}))?$")
 # Inline runner executed ONLY inside the external subprocess using the user's
 # configured Python interpreter + external BF1942-Extraction-Readout-Scripts dir.
 _SUBPROCESS_WORKER = r"""
-import json, sys
+import hashlib, json, os, sys
 req = json.loads(sys.stdin.read())
 sys.path.insert(0, req["readout_dir"])
 try:
-    from refractor_flat_archive import RefractorFlatArchive
+    from refractor_flat_archive import RefractorFlatArchive, RefractorFlatArchiveEntry
 except ModuleNotFoundError as exc:
     print(json.dumps({"ok": False, "code": "RFA_BACKEND_UNAVAILABLE", "error": str(exc)}))
     sys.exit(0)
@@ -101,6 +103,49 @@ try:
                     rfa_out[norm] = txt
             out[rfa_path] = rfa_out
         print(json.dumps({"ok": True, "data": out}))
+    elif op == "hash_multi":
+        out = {}
+        for rfa_path, wanted_list in req["jobs"].items():
+            try:
+                rfa = RefractorFlatArchive(rfa_path, read=True)
+            except Exception:
+                out[rfa_path] = {}
+                continue
+            by_norm = {}
+            for fe in rfa.file_list:
+                by_norm[fe.path.replace("\\", "/").lstrip("/").lower()] = fe
+            rfa_out = {}
+            for wanted in wanted_list:
+                norm = wanted.replace("\\", "/").lstrip("/").lower()
+                fe = by_norm.get(norm)
+                if fe is None:
+                    continue
+                try:
+                    raw = rfa.extract_block(fe.file_info, destination_path=None, as_bytes=True)
+                except Exception:
+                    raw = False
+                if raw is not False:
+                    rfa_out[norm] = hashlib.sha256(raw).hexdigest()
+            out[rfa_path] = rfa_out
+        print(json.dumps({"ok": True, "data": out}))
+    elif op == "pack_files":
+        dest_path = req["dest_path"]
+        compressed = bool(req.get("compressed", True))
+        pairs = req["files"]
+        parent = os.path.dirname(dest_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_path = dest_path + ".bf42tmp"
+        rfa = RefractorFlatArchive(dest_path, read=False)
+        for internal_path, disk_path in pairs:
+            clean_int = internal_path.replace("\\", "/").lstrip("/")
+            rfa.file_list.append(
+                RefractorFlatArchiveEntry(clean_int, is_external=True, external_filepath=disk_path)
+            )
+        rfa.write(dest_path=tmp_path, compressed=compressed)
+        os.replace(tmp_path, dest_path)
+        size = os.path.getsize(dest_path) if os.path.isfile(dest_path) else 0
+        print(json.dumps({"ok": True, "data": {"dest_path": dest_path, "file_count": len(pairs), "size": size}}))
     else:
         print(json.dumps({"ok": False, "code": "UNKNOWN_OP", "error": f"Unknown op: {op}"}))
 except Exception as exc:
@@ -678,3 +723,189 @@ class RfaBridge:
         if not serialized:
             return {}
         return dict(self._invoke({"op": "read_multi_batch", "jobs": serialized}))
+
+    def hash_files_multi(self, jobs: Dict[Path, List[str]]) -> Dict[str, Dict[str, str]]:
+        if not jobs:
+            return {}
+        serialized = {str(p.resolve()): list(paths) for p, paths in jobs.items() if paths}
+        if not serialized:
+            return {}
+        return dict(self._invoke({"op": "hash_multi", "jobs": serialized}))
+
+    def pack_files(
+        self,
+        dest_rfa: Path,
+        file_pairs: List[Tuple[str, Path]],
+        compressed: bool = True,
+    ) -> Dict[str, Any]:
+        """Atomically pack [(internal_vfs_path, disk_path), ...] into dest_rfa via Readout Scripts."""
+        serialized = [[internal_p.replace("\\", "/").lstrip("/"), str(disk_p.resolve())] for internal_p, disk_p in file_pairs]
+        return dict(
+            self._invoke({
+                "op": "pack_files",
+                "dest_path": str(dest_rfa.resolve()),
+                "compressed": compressed,
+                "files": serialized,
+            })
+        )
+
+
+JUNK_DIR_NAMES = {".git", ".vscode", "__pycache__", ".cache", "node_modules"}
+JUNK_FILE_NAMES = {"thumbs.db", ".ds_store", "desktop.ini"}
+JUNK_EXTENSIONS = {".bak", ".tmp", ".lst", ".pid", ".bf42tmp", ".original"}
+
+
+def is_junk_pack_path(rel_posix: str) -> bool:
+    """Return True for build/VCS/OS junk files that must never be packed into a BF1942 .rfa."""
+    parts = [p for p in rel_posix.replace("\\", "/").split("/") if p]
+    if not parts:
+        return True
+    for part in parts[:-1]:
+        if part.lower() in JUNK_DIR_NAMES:
+            return True
+    fname = parts[-1].lower()
+    if fname in JUNK_FILE_NAMES:
+        return True
+    for ext in JUNK_EXTENSIONS:
+        if fname.endswith(ext):
+            return True
+    return False
+
+
+def collect_packable_files(
+    source_dir: Path,
+    vfs_prefix: str = "",
+) -> Tuple[List[Tuple[str, Path]], List[str]]:
+    """
+    Collect all non-junk files under source_dir and map each to a canonical forward-slash
+    internal .rfa path under vfs_prefix (e.g. 'bf1942/levels/MyMap').
+    Returns ([(internal_path, disk_path), ...], skipped_junk_rel_paths).
+    """
+    src = source_dir.resolve()
+    clean_prefix = vfs_prefix.replace("\\", "/").strip("/")
+    prefix_lower = (clean_prefix.lower() + "/") if clean_prefix else ""
+
+    packed: List[Tuple[str, Path]] = []
+    skipped: List[str] = []
+
+    for root, dirs, files in os.walk(src):
+        # Prune junk directories in-place for speed
+        dirs[:] = sorted(d for d in dirs if d.lower() not in JUNK_DIR_NAMES)
+        root_path = Path(root)
+        for fname in sorted(files):
+            fpath = root_path / fname
+            rel_posix = fpath.relative_to(src).as_posix()
+            if is_junk_pack_path(rel_posix):
+                skipped.append(rel_posix)
+                continue
+            if clean_prefix and not rel_posix.lower().startswith(prefix_lower):
+                internal_path = f"{clean_prefix}/{rel_posix}"
+            else:
+                internal_path = rel_posix
+            packed.append((internal_path, fpath))
+
+    packed.sort(key=lambda pair: pair[0].lower())
+    return packed, skipped
+
+
+def compute_next_patch_name(base_stem: str, existing_rfa_paths: List[Path]) -> str:
+    """
+    Given a base archive stem (e.g. 'El_Alamein' or 'Objects') and existing .rfa files
+    in the target directory, return the next unused numeric patch filename (e.g. 'El_Alamein_001.rfa').
+    """
+    want = base_stem.lower()
+    max_num = 0
+    for p in existing_rfa_paths:
+        stem_key, patch_num, _ = parse_rfa_patch_key(p)
+        if stem_key == want and patch_num >= 0:
+            if patch_num > max_num:
+                max_num = patch_num
+    return f"{base_stem}_{max_num + 1:03d}.rfa"
+
+
+def _sha256_disk_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def diff_dir_against_rfas(
+    bridge: RfaBridge,
+    source_dir: Path,
+    vfs_prefix: str,
+    base_rfas: List[Path],
+) -> Dict[str, Any]:
+    """
+    Compare all packable files in source_dir against the effective VFS contents of base_rfas
+    (sorted base -> _000 -> _001 -> ...). Only decompresses/hashes base members that also exist
+    on disk so delta diffing stays fast even on 200 MB archives.
+    """
+    sorted_base = sort_rfa_paths([p.resolve() for p in base_rfas if p.is_file()])
+    disk_pairs, skipped_junk = collect_packable_files(source_dir, vfs_prefix)
+
+    # 1. Header-only listing of base stack to find the winning .rfa for every base member
+    listings = bridge.list_entries_multi(sorted_base) if sorted_base else {}
+    base_winner: Dict[str, Tuple[Path, str, int]] = {}  # norm -> (rfa_path, orig_member, size)
+    for rfa_p in sorted_base:
+        for item in listings.get(str(rfa_p), []):
+            base_winner[item["norm"]] = (rfa_p, item["path"], int(item.get("size") or 0))
+
+    # 2. Partition disk files into definitely-added vs candidates needing byte-hash comparison
+    added: List[Dict[str, Any]] = []
+    candidates: List[Tuple[str, str, Path, Path, str]] = []  # (internal_path, norm, disk_path, base_rfa, base_member)
+    disk_norms: Set[str] = set()
+
+    for internal_p, disk_p in disk_pairs:
+        norm = internal_p.lower()
+        disk_norms.add(norm)
+        if norm not in base_winner:
+            added.append({
+                "internal_path": internal_p,
+                "disk_path": str(disk_p),
+                "size": disk_p.stat().st_size,
+            })
+        else:
+            b_rfa, b_orig, _ = base_winner[norm]
+            candidates.append((internal_p, norm, disk_p, b_rfa, b_orig))
+
+    # 3. Batch-hash only the winning base members that overlap with disk files
+    hash_jobs: Dict[Path, List[str]] = {}
+    for _, norm, _, b_rfa, _ in candidates:
+        hash_jobs.setdefault(b_rfa, []).append(norm)
+    base_hashes = bridge.hash_files_multi(hash_jobs) if hash_jobs else {}
+
+    modified: List[Dict[str, Any]] = []
+    unchanged_count = 0
+    for internal_p, norm, disk_p, b_rfa, _ in candidates:
+        base_sha = base_hashes.get(str(b_rfa), {}).get(norm)
+        disk_sha = _sha256_disk_file(disk_p)
+        if base_sha is None or disk_sha != base_sha:
+            modified.append({
+                "internal_path": internal_p,
+                "disk_path": str(disk_p),
+                "size": disk_p.stat().st_size,
+                "base_rfa": b_rfa.name,
+            })
+        else:
+            unchanged_count += 1
+
+    # 4. Detect base files missing on disk (note: _00x.rfa patches cannot delete base files)
+    missing_from_disk = sorted(
+        orig for norm, (_, orig, _) in base_winner.items() if norm not in disk_norms
+    )
+
+    return {
+        "source_dir": str(source_dir.resolve()),
+        "vfs_prefix": vfs_prefix.replace("\\", "/").strip("/"),
+        "base_rfas": [str(p) for p in sorted_base],
+        "added": added,
+        "modified": modified,
+        "unchanged_count": unchanged_count,
+        "skipped_junk": skipped_junk,
+        "missing_from_disk_count": len(missing_from_disk),
+        "missing_from_disk_sample": missing_from_disk[:25],
+        "total_disk_files": len(disk_pairs),
+        "total_base_files": len(base_winner),
+    }
