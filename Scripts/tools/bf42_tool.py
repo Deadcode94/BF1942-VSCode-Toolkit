@@ -2560,17 +2560,21 @@ def run_audit_mod(
     mod_name: Optional[str] = None,
     mod_root: Optional[Path] = None,
     strict_mdt: bool = False,
+    include_levels: bool = False,
 ) -> Dict[str, Any]:
     """
     Audit a mod's own Objects/, bf1942/game/, AI/ scripts and Init.con manifest (either packed
     under Mods/<Mod>/ or unpacked/hybrid via --mod-root) while resolving references against
     the full parent + vanilla BF1942 VFS cascade.
+    When include_levels=True, also audits every unpacked and/or packed level belonging to the
+    mod in the same pass (reusing the already-loaded base+mod VFS & analyzer snapshot).
     """
     base_dir_layers: List[Tuple[str, Path]] = []
     rfa_layers: List[Tuple[str, List[Path]]] = []
     target_layers: List[str] = []
     manifest_init_path: Optional[Path] = None
     manifest_mods_dir: Optional[Path] = None
+    resolved_root: Optional[Path] = None
     source_label = ""
     active_mod = mod_name or "bf1942"
 
@@ -2747,20 +2751,157 @@ def run_audit_mod(
             "diagnostics": dlist,
         })
 
+    # 6. Optional: also audit all levels belonging to this mod reusing the already-built VFS & analyzer snapshot!
+    level_targets: List[Tuple[str, List[Path], Optional[Path]]] = []
+    installed_levels: Set[str] = set()
+    dep_graph: List[Dict[str, Any]] = []
+    levels_with_cross_deps = 0
+
+    if include_levels:
+        seen_level_keys: Set[str] = set()
+        if resolved_root is not None:
+            bf_sub = next((p for p in resolved_root.iterdir() if p.is_dir() and p.name.lower() == "bf1942"), None)
+            lvls_sub = next((p for p in bf_sub.iterdir() if p.is_dir() and p.name.lower() == "levels"), None) if bf_sub else None
+            if lvls_sub and lvls_sub.is_dir():
+                for child in sorted(lvls_sub.iterdir(), key=lambda p: p.name.lower()):
+                    if not child.is_dir():
+                        continue
+                    if any(p.is_file() and p.name.lower() == "init.con" for p in child.iterdir()):
+                        key = child.name.lower()
+                        seen_level_keys.add(key)
+                        installed_levels.add(key)
+                        level_targets.append((child.name, [], child.resolve()))
+            # Also pick up any packed level .rfa inside a hybrid mod root (for maps not unpacked)
+            if manifest_mods_dir is not None:
+                grouped_local, inst_local = discover_mod_levels(resolved_root, active_mod)
+                installed_levels.update(inst_local)
+                for lvl_name, rfas in grouped_local:
+                    if lvl_name.lower() not in seen_level_keys:
+                        seen_level_keys.add(lvl_name.lower())
+                        level_targets.append((lvl_name, rfas, None))
+            if game_dir is not None:
+                _, inst_game = discover_mod_levels(game_dir, active_mod)
+                installed_levels.update(inst_game)
+        elif game_dir is not None:
+            grouped_mod, inst_mod = discover_mod_levels(game_dir, active_mod)
+            installed_levels.update(inst_mod)
+            for lvl_name, rfas in grouped_mod:
+                level_targets.append((lvl_name, rfas, None))
+
+        total_lvls = len(level_targets)
+        all_lvl_rfas: List[Path] = []
+        for _, rfas, _ in level_targets:
+            all_lvl_rfas.extend(rfas)
+        lvl_rfa_listings: Dict[str, List[Dict[str, Any]]] = {}
+        if all_lvl_rfas:
+            print(f"PROGRESS 0/{max(1, total_lvls)} Listing {len(all_lvl_rfas)} level archive headers...", file=sys.stderr, flush=True)
+            lvl_rfa_listings = bridge.list_entries_multi(all_lvl_rfas)
+
+        chunk_size = 12
+        done_lvls = 0
+        for start_idx in range(0, total_lvls, chunk_size):
+            chunk = level_targets[start_idx:start_idx + chunk_size]
+            chunk_jobs: Dict[Path, List[str]] = defaultdict(list)
+            for lvl_name, rfas, _ in chunk:
+                if not rfas:
+                    continue
+                winning: Dict[str, Tuple[Path, str]] = {}
+                for rfa_p in rfas:
+                    rfa_str = str(rfa_p.resolve())
+                    for item in lvl_rfa_listings.get(rfa_str, []):
+                        norm_m = item["norm"]
+                        rel = RE_LEVEL_RFA_PREFIX.sub("", norm_m)
+                        if rel.endswith((".con", ".inc", ".rcm")):
+                            winning[rel] = (rfa_p, norm_m)
+                by_rfa: Dict[Path, Set[str]] = defaultdict(set)
+                for rfa_p, norm_m in winning.values():
+                    by_rfa[rfa_p].add(norm_m)
+                for rfa_p, members in by_rfa.items():
+                    chunk_jobs[rfa_p].extend(sorted(members))
+
+            chunk_texts: Dict[str, Dict[str, str]] = bridge.read_files_multi_batch(chunk_jobs) if chunk_jobs else {}
+
+            for lvl_name, rfas, disk_dir in chunk:
+                done_lvls += 1
+                print(f"PROGRESS {done_lvls}/{max(1, total_lvls)} Level: {lvl_name}", file=sys.stderr, flush=True)
+                lvl_vfs = VFSIndex(
+                    level_dir=disk_dir,
+                    level_rfas=rfas,
+                    rfa_bridge=bridge,
+                    cache_mgr=cache_mgr,
+                    preloaded_base=vfs,
+                    preloaded_rfa_listings=lvl_rfa_listings if rfas else None,
+                    preloaded_rfa_texts=chunk_texts if rfas else None,
+                )
+                if not lvl_vfs.level_name:
+                    lvl_vfs.level_name = lvl_name
+                lvl_analyzer = BF42Analyzer(lvl_vfs, ref=ref_data, strict_mdt=strict_mdt, base_snapshot=analyzer)
+                if lvl_vfs.level_files:
+                    lvl_analyzer.load_level()
+                    lvl_analyzer.validate_references()
+
+                diags_dicts: List[Dict[str, Any]] = []
+                cross_dep_counts: Dict[str, int] = defaultdict(int)
+                cross_dep_names: Dict[str, str] = {}
+                for d in lvl_analyzer.diagnostics:
+                    if d.code == "CROSS_LEVEL_DEPENDENCY":
+                        m_ref = RE_CROSS_LEVEL_REF.search(d.message)
+                        ref_lvl = m_ref.group(2) if m_ref else ""
+                        if ref_lvl:
+                            rl_key = ref_lvl.lower()
+                            cross_dep_counts[rl_key] += 1
+                            cross_dep_names.setdefault(rl_key, ref_lvl)
+                    if mode == "errors" and d.severity != "ERROR" and d.code != "CROSS_LEVEL_DEPENDENCY":
+                        continue
+                    dd = d.to_dict()
+                    if d.code == "CROSS_LEVEL_DEPENDENCY":
+                        m_ref = RE_CROSS_LEVEL_REF.search(d.message)
+                        if m_ref:
+                            rl = m_ref.group(2)
+                            dd["target_level"] = rl
+                            dd["target_installed"] = rl.lower() in installed_levels
+                    diags_dicts.append(dd)
+
+                dep_entries = [
+                    {
+                        "target": cross_dep_names[k],
+                        "installed": k in installed_levels,
+                        "count": cross_dep_counts[k],
+                    }
+                    for k in sorted(cross_dep_counts.keys())
+                ]
+                if dep_entries:
+                    levels_with_cross_deps += 1
+                    dep_graph.append({"level": lvl_name, "depends_on": dep_entries})
+
+                if diags_dicts:
+                    err_cnt = sum(1 for d in diags_dicts if d["severity"] == "ERROR")
+                    warn_cnt = sum(1 for d in diags_dicts if d["severity"] == "WARN")
+                    total_errors += err_cnt
+                    total_warnings += warn_cnt
+                    results.append({
+                        "level": f"Level: {lvl_name}",
+                        "archives": [p.name for p in rfas] if rfas else [str(disk_dir)],
+                        "errors": err_cnt,
+                        "warnings": warn_cnt,
+                        "depends_on": dep_entries,
+                        "diagnostics": diags_dicts,
+                    })
+
     return {
         "ok": True,
-        "audit_kind": "mod",
+        "audit_kind": "full-mod" if include_levels else "mod",
         "mod": active_mod,
         "source": source_label,
         "mode": mode,
         "scripts_scanned": total_scripts,
         "overrides_count": overrides_count,
-        "total_levels": total_scripts,
+        "total_levels": len(level_targets) if include_levels else total_scripts,
         "levels_with_issues": len(results),
-        "levels_with_cross_deps": 0,
+        "levels_with_cross_deps": levels_with_cross_deps,
         "total_errors": total_errors,
         "total_warnings": total_warnings,
-        "dependency_graph": [],
+        "dependency_graph": dep_graph,
         "results": results,
     }
 
@@ -2920,8 +3061,9 @@ def main() -> int:
     p_audit.add_argument("--only-level", type=str, action="append", default=[], help="Audit only the specified level name(s) (repeatable, case-insensitive).")
     p_audit.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
-    p_audit_mod = subparsers.add_parser("audit-mod", help="Audit a mod's own Objects/, bf1942/game/, AI/ scripts and Init.con manifest (packed or --mod-root).")
+    p_audit_mod = subparsers.add_parser("audit-mod", help="Audit a mod's own Objects/, bf1942/game/, AI/ scripts and Init.con manifest (packed or --mod-root), optionally including all mod levels.")
     p_audit_mod.add_argument("--mode", choices=["errors", "all"], default="all", help="Audit mode: 'errors' (errors only) or 'all' (errors + warnings).")
+    p_audit_mod.add_argument("--include-levels", action="store_true", help="Also audit all unpacked/packed levels belonging to this mod in the same pass.")
     p_audit_mod.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
     args = parser.parse_args()
@@ -3056,6 +3198,7 @@ def main() -> int:
                 mod_name=args.mod,
                 mod_root=args.mod_root,
                 strict_mdt=args.strict_mdt,
+                include_levels=args.include_levels,
             )
         except (RfaBridgeError, ValueError) as exc:
             code = exc.code if isinstance(exc, RfaBridgeError) else "AUDIT_ERROR"
@@ -3068,11 +3211,12 @@ def main() -> int:
         if args.as_json:
             print(json.dumps(report, separators=(",", ":")))
         else:
+            lvl_note = f", {report['total_levels']} level(s)" if report.get("audit_kind") == "full-mod" else ""
             print(
-                f"Audited mod '{report['mod']}' ({report['scripts_scanned']} script(s), "
+                f"Audited mod '{report['mod']}' ({report['scripts_scanned']} script(s){lvl_note}, "
                 f"{report['overrides_count']} vanilla override(s)): "
                 f"{report['total_errors']} error(s), {report['total_warnings']} warning(s) "
-                f"across {report['levels_with_issues']} category(ies)."
+                f"across {report['levels_with_issues']} section(s)."
             )
         return 0
 

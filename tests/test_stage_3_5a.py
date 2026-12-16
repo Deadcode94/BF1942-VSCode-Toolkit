@@ -177,6 +177,27 @@ class TestUnifiedAudit(unittest.TestCase):
             self.assertIn("Objects/Vehicles", categories)
             self.assertIn("Mod Manifest", categories)
 
+            # Also verify --include-levels audits unpacked levels under bf1942/levels/ in the same pass
+            lvl_dir = root / "bf1942" / "levels" / "TestArena"
+            lvl_dir.mkdir(parents=True)
+            (lvl_dir / "Init.con").write_text(
+                "ObjectTemplate.create Bundle ArenaProp\n"
+                "ObjectTemplate.addTemplate MissingArenaChild\n",
+                encoding="utf-8",
+            )
+            full_report = bf42_tool.run_audit_mod(
+                bridge=bridge,
+                cache_mgr=cache_mgr,
+                mode="all",
+                mod_root=root,
+                include_levels=True,
+            )
+            self.assertEqual(full_report["audit_kind"], "full-mod")
+            self.assertEqual(full_report["total_levels"], 1)
+            full_cats = {grp["level"] for grp in full_report["results"]}
+            self.assertIn("Objects/Vehicles", full_cats)
+            self.assertIn("Level: TestArena", full_cats)
+
     def test_audit_levels_only_level_and_single_level_dir(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             lvls = Path(td) / "levels"

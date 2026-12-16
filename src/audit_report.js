@@ -19,7 +19,8 @@ function shortenDiagnosticFile(rawFile) {
  * Flatten audit report diagnostics into a clean, serializable structure for the Webview UI.
  */
 function prepareAuditViewData(report) {
-    const auditKind = (report && report.audit_kind === "mod") ? "mod" : "levels";
+    const rawKind = report && report.audit_kind;
+    const auditKind = (rawKind === "mod" || rawKind === "full-mod") ? rawKind : "levels";
     const modeLabels = {
         deps: "Cross-Level Dependencies Only",
         errors: auditKind === "mod" ? "Errors Only" : "Errors & Cross-Level Dependencies",
@@ -68,24 +69,35 @@ function prepareAuditViewData(report) {
 function buildAuditReportHtml(report) {
     const nonce = crypto.randomBytes(16).toString("hex");
     const viewData = prepareAuditViewData(report);
-    const isModAudit = viewData.auditKind === "mod";
-    const headingTitle = isModAudit ? "BF1942 Mod Audit (Objects & Scripts)" : "BF1942 Level Audit";
-    const searchPlaceholder = isModAudit
-        ? "Filter by category (e.g. Objects/Vehicles), file, diagnostic code, or message..."
-        : "Filter by level, file, diagnostic code (e.g. MISSING_TEMPLATE, BAD_ENVMAP_PREFIX), or message...";
+    const isModOnly = viewData.auditKind === "mod";
+    const isFullMod = viewData.auditKind === "full-mod";
+    const headingTitle = isFullMod
+        ? "BF1942 Full Mod Audit (Objects, Scripts & Levels)"
+        : (isModOnly ? "BF1942 Mod Audit (Objects & Scripts)" : "BF1942 Level Audit");
+    const searchPlaceholder = isFullMod
+        ? "Filter by category (Objects/Vehicles), level (Level: GC_Hoth), file, code, or message..."
+        : (isModOnly
+            ? "Filter by category (e.g. Objects/Vehicles), file, diagnostic code, or message..."
+            : "Filter by level, file, diagnostic code (e.g. MISSING_TEMPLATE, BAD_ENVMAP_PREFIX), or message...");
     const safeJson = JSON.stringify(viewData).replace(/</g, "\\u003c");
-    const statCardsHtml = isModAudit
-        ? `<div class="stat-card"><div class="stat-label">Scripts Scanned</div><div class="stat-val">${viewData.scriptsScanned}</div></div>
+    const statCardsHtml = isFullMod
+        ? `<div class="stat-card"><div class="stat-label">Mod Scripts</div><div class="stat-val">${viewData.scriptsScanned}</div></div>
+        <div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
+        <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
+        <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
+        <div class="stat-card"><div class="stat-label">Vanilla Overrides</div><div class="stat-val">${viewData.overridesCount}</div></div>`
+        : (isModOnly
+            ? `<div class="stat-card"><div class="stat-label">Scripts Scanned</div><div class="stat-val">${viewData.scriptsScanned}</div></div>
         <div class="stat-card"><div class="stat-label">Categories w/ Issues</div><div class="stat-val">${viewData.levelsWithIssues}</div></div>
         <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
         <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
         <div class="stat-card"><div class="stat-label">Vanilla Overrides</div><div class="stat-val">${viewData.overridesCount}</div></div>`
-        : `<div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
+            : `<div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
         <div class="stat-card"><div class="stat-label">Levels w/ Findings</div><div class="stat-val">${viewData.levelsWithIssues}</div></div>
         <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
         <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
-        <div class="stat-card"><div class="stat-label">Cross-Level Deps</div><div class="stat-val">${viewData.levelsWithCrossDeps}</div></div>`;
-    const crossChipHtml = isModAudit ? "" : `<button class="chip" data-filter="CROSS">Cross-Deps</button>`;
+        <div class="stat-card"><div class="stat-label">Cross-Level Deps</div><div class="stat-val">${viewData.levelsWithCrossDeps}</div></div>`);
+    const crossChipHtml = isModOnly ? "" : `<button class="chip" data-filter="CROSS">Cross-Deps</button>`;
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -526,10 +538,13 @@ function buildAuditReportHtml(report) {
  */
 function showAuditReportPanel(vscode, report, callbacks) {
     const modName = (report && report.mod) || "bf1942";
-    const isMod = report && report.audit_kind === "mod";
+    const kind = report && report.audit_kind;
+    const panelTitle = kind === "full-mod"
+        ? `BF1942 Full Mod Audit: ${modName}`
+        : (kind === "mod" ? `BF1942 Mod Audit: ${modName}` : `BF1942 Level Audit: ${modName}`);
     const panel = vscode.window.createWebviewPanel(
         "bf1942.auditReport",
-        isMod ? `BF1942 Mod Audit: ${modName}` : `BF1942 Level Audit: ${modName}`,
+        panelTitle,
         vscode.ViewColumn.Active,
         {
             enableScripts: true,

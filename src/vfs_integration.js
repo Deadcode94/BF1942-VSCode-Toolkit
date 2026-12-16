@@ -990,7 +990,9 @@ function prunePromptedLevelsMap(rawData, maxEntries = MAX_REMEMBERED_LEVELS, exi
  */
 function formatAuditMarkdownReport(report) {
     const lines = [];
-    const isMod = report && report.audit_kind === "mod";
+    const kind = report && report.audit_kind;
+    const isMod = kind === "mod";
+    const isFullMod = kind === "full-mod";
     const modeLabels = {
         deps: "Cross-Level Dependencies Only",
         errors: isMod ? "Errors Only" : "Errors & Cross-Level Dependencies",
@@ -998,11 +1000,16 @@ function formatAuditMarkdownReport(report) {
     };
     const modeLabel = modeLabels[report.mode] || report.mode || "deps";
 
-    lines.push(`# ${isMod ? "BF1942 Mod Audit (Objects & Scripts)" : "BF1942 Mod Level Audit"} — \`${report.mod || "bf1942"}\``);
+    const titlePrefix = isFullMod
+        ? "BF1942 Full Mod Audit (Objects, Scripts & Levels)"
+        : (isMod ? "BF1942 Mod Audit (Objects & Scripts)" : "BF1942 Mod Level Audit");
+    lines.push(`# ${titlePrefix} — \`${report.mod || "bf1942"}\``);
     lines.push("");
     lines.push(`- **Source:** \`${report.source || ""}\``);
     lines.push(`- **Mode:** ${modeLabel}`);
-    if (isMod) {
+    if (isFullMod) {
+        lines.push(`- **Scope:** ${report.scripts_scanned || 0} mod script(s) + ${report.total_levels || 0} level(s) (${report.levels_with_issues || 0} sections with findings, ${report.overrides_count || 0} vanilla overrides)`);
+    } else if (isMod) {
         lines.push(`- **Scripts scanned:** ${report.scripts_scanned || 0} (${report.levels_with_issues || 0} categories with findings, ${report.overrides_count || 0} vanilla overrides)`);
     } else {
         lines.push(`- **Levels scanned:** ${report.total_levels || 0} (${report.levels_with_issues || 0} with findings, ${report.levels_with_cross_deps || 0} with cross-level dependencies)`);
@@ -1996,9 +2003,15 @@ function createVfsController(vscode, context) {
 
         const kindPick = await vscode.window.showQuickPick([
             {
-                label: "$(package) Audit Mod (Objects & Scripts)",
-                description: "Validate a mod's Objects/, bf1942/game/, AI/, and Init.con",
-                detail: "Works on packed Mods/<Mod> archives or an unpacked/hybrid mod dev folder (--mod-root)",
+                label: "$(globe) Full Mod Audit (Objects, Scripts & All Levels)",
+                description: "Audit EVERYTHING in a mod (Objects/, bf1942/game/, AI/, Init.con + every level)",
+                detail: "Works on unpacked/hybrid mod folders (e.g. GCMOD) or packed Mods/<Mod> archives; click 'Send Filtered to Problems' to push all findings to Problems",
+                auditKind: "full-mod"
+            },
+            {
+                label: "$(package) Audit Mod Objects & Scripts Only",
+                description: "Validate a mod's Objects/, bf1942/game/, AI/, and Init.con (skip levels)",
+                detail: "Faster when you only changed vehicles, weapons, effects, or game scripts",
                 auditKind: "mod"
             },
             {
@@ -2028,7 +2041,8 @@ function createVfsController(vscode, context) {
         let progressTitle = "BF1942: Running Audit";
         let autoApplySingleLevelSquigglies = false;
 
-        if (kindPick.auditKind === "mod") {
+        if (kindPick.auditKind === "mod" || kindPick.auditKind === "full-mod") {
+            const includeLevels = kindPick.auditKind === "full-mod";
             const modTargetItems = [];
             if (state.currentModRoot) {
                 modTargetItems.push({
@@ -2105,7 +2119,12 @@ function createVfsController(vscode, context) {
             if (!modePick) return;
 
             args = [toolPath, ...buildCommonCliArgs(cfg, chosenMod, chosenModRoot), "audit-mod", "--mode", modePick.mode, "--json"];
-            progressTitle = `BF1942: Auditing mod '${chosenMod}'`;
+            if (includeLevels) {
+                args.push("--include-levels");
+            }
+            progressTitle = includeLevels
+                ? `BF1942: Full audit of '${chosenMod}' (objects + levels)`
+                : `BF1942: Auditing mod '${chosenMod}'`;
         } else if (kindPick.auditKind === "levels") {
             const targetItems = mods.map((m) => ({
                 label: `$(layers) ${m.folder}`,
