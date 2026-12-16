@@ -296,13 +296,17 @@ function detectUnpackedModRoot(fileOrDirPath) {
         if (hasInitCon && !hasStrongModRoot) return null;
 
         let modName = "";
+        let hasModManifest = false;
         const modsDir = findEntryCaseInsensitive(d, "Mods", true);
         if (modsDir) {
             try {
                 const subDirs = fs.readdirSync(modsDir, { withFileTypes: true })
                     .filter((e) => e.isDirectory() && e.name.toLowerCase() !== "bf1942")
                     .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-                if (subDirs.length > 0) modName = subDirs[0].name;
+                if (subDirs.length > 0) {
+                    modName = subDirs[0].name;
+                    hasModManifest = true;
+                }
             } catch (_err) {
                 // ignore
             }
@@ -311,7 +315,7 @@ function detectUnpackedModRoot(fileOrDirPath) {
             const base = path.basename(d);
             modName = base.toLowerCase() === "src" ? path.basename(path.dirname(d)) : base;
         }
-        return { modRoot: path.resolve(d), modName };
+        return { modRoot: path.resolve(d), modName, hasModManifest };
     }
 
     let cur;
@@ -1142,14 +1146,22 @@ function createVfsController(vscode, context) {
         }
 
         // Auto-detect from active file first, then workspace folder.
-        // Skip the top-level local-paths.json "bf-dev" reference dump root so reading vanilla
-        // reference scripts there never hijacks the active mod (subfolders like BFHeroes still match).
+        // Prevent loose reference dumps outside the workspace (e.g. C:\Games\bfdev or any unpacked
+        // vanilla dump with no Mods/<Mod>/ folder) from silently hijacking the active mod.
         const isRefDumpRoot = (hit) =>
             Boolean(hit && referenceDumpRootNorm && path.resolve(hit.modRoot).toLowerCase() === referenceDumpRootNorm);
+        const isInsideOpenWorkspace = (fsPath) => {
+            if (!fsPath || !Array.isArray(vscode.workspace.workspaceFolders)) return false;
+            const normTarget = path.resolve(fsPath).toLowerCase();
+            return vscode.workspace.workspaceFolders.some((wf) => {
+                const wfNorm = path.resolve(wf.uri.fsPath).toLowerCase();
+                return normTarget === wfNorm || normTarget.startsWith(wfNorm + path.sep);
+            });
+        };
 
         if (doc && doc.uri.scheme === "file") {
             const fileModHit = detectUnpackedModRoot(doc.uri.fsPath);
-            if (fileModHit && !isRefDumpRoot(fileModHit)) {
+            if (fileModHit && !isRefDumpRoot(fileModHit) && (fileModHit.hasModManifest || isInsideOpenWorkspace(doc.uri.fsPath))) {
                 modRootInfo = fileModHit;
             }
             levelInfo = detectLevelRoot(doc.uri.fsPath);
