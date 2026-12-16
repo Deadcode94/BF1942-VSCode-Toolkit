@@ -284,6 +284,21 @@ function detectUnpackedModRoot(fileOrDirPath) {
 }
 
 /**
+ * Infer the owning mod folder (and whether the archive is a level .rfa) from an .rfa path
+ * inside `<GameDir>/Mods/<ModName>/Archives/...`.
+ */
+function detectModFromRfaPath(rfaPath) {
+    if (!rfaPath || typeof rfaPath !== "string") return null;
+    const norm = rfaPath.replace(/\\/g, "/");
+    const m = /(?:^|\/)Mods\/([^/]+)\/Archives\/(.+)$/i.exec(norm);
+    if (!m) return null;
+    const modName = m[1];
+    const relAfterArchives = m[2];
+    const isLevelRfa = /^bf1942\/levels\/[^/]+\.rfa$/i.test(relAfterArchives);
+    return { modName, isLevelRfa };
+}
+
+/**
  * Read optional gitignored local-paths.json from the extension folder for local development convenience.
  */
 function loadLocalPathsFallback(extensionPath) {
@@ -1218,24 +1233,31 @@ function createVfsController(vscode, context) {
         const cfg = getEffectiveConfig();
 
         const explicitLevelRfa = options.levelRfaPath ? path.resolve(options.levelRfaPath) : null;
+        const explicitMod = options.forceSymbolsMod
+            ? String(options.forceSymbolsMod)
+            : (explicitLevelRfa ? ((detectModFromRfaPath(explicitLevelRfa) || {}).modName || null) : null);
         const devCtx = explicitLevelRfa
             ? { mode: "level-rfa", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null }
-            : resolveDevContextForDoc(doc);
+            : (explicitMod
+                ? { mode: "rfa-inspect", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null }
+                : resolveDevContextForDoc(doc));
 
         const modRootInfo = devCtx.modRootInfo;
         const levelInfo = devCtx.levelInfo;
         const standaloneFile = devCtx.standaloneFile;
 
-        if (!explicitLevelRfa && !modRootInfo && !levelInfo && !standaloneFile && !cfg.gameInstallPath) {
+        if (!explicitLevelRfa && !explicitMod && !modRootInfo && !levelInfo && !standaloneFile && !cfg.gameInstallPath) {
             if (!silent) {
                 vscode.window.showInformationMessage("Open a BF1942 .con file or configure your BF1942 game folder first.");
             }
             return null;
         }
 
-        const modName = modRootInfo
-            ? modRootInfo.modName
-            : (levelInfo ? getModForLevel(levelInfo.levelDir) : (state.activeMod || "bf1942"));
+        const modName = explicitMod
+            ? explicitMod
+            : (modRootInfo
+                ? modRootInfo.modName
+                : (levelInfo ? getModForLevel(levelInfo.levelDir) : (state.activeMod || "bf1942")));
         state.activeMod = modName;
         state.currentModRoot = modRootInfo ? modRootInfo.modRoot : null;
         state.currentLevelDir = levelInfo ? levelInfo.levelDir : null;
@@ -1314,13 +1336,18 @@ function createVfsController(vscode, context) {
                 const cacheSummary = (payload.cache || [])
                     .map((c) => `${c.layer}:${c.cache_hit ? "cache" : "built"}`)
                     .join(", ");
+                const checkedName = explicitLevelRfa
+                    ? path.basename(explicitLevelRfa)
+                    : (levelInfo ? levelInfo.levelName : path.basename(standaloneFile || ""));
                 outputChannel.appendLine(
-                    `[BF1942] Checked ${levelInfo ? levelInfo.levelName : path.basename(standaloneFile || "")} ` +
+                    `[BF1942] Checked ${checkedName} ` +
                     `[mod=${modName}${cacheSummary ? `, ${cacheSummary}` : ""}] -> ` +
                     `${payload.summary.errors} error(s), ${payload.summary.warnings} warning(s)`
                 );
                 if (!silent) {
-                    const label = levelInfo ? `Level '${levelInfo.levelName}'` : path.basename(standaloneFile || "script");
+                    const label = explicitLevelRfa
+                        ? `Level '${path.basename(explicitLevelRfa, path.extname(explicitLevelRfa))}'`
+                        : (levelInfo ? `Level '${levelInfo.levelName}'` : path.basename(standaloneFile || "script"));
                     vscode.window.showInformationMessage(
                         `BF1942 (${modName}): ${label} — ${payload.summary.errors} error(s), ${payload.summary.warnings} warning(s).`
                     );
@@ -1882,7 +1909,56 @@ function createVfsController(vscode, context) {
 
     async function handleActiveDocument(doc) {
         updateStatusBar();
-        if (!doc || doc.uri.scheme !== "file" || doc.languageId !== "bf1942") return;
+        if (!doc) return;
+
+        // When viewing a read-only member inside an .rfa archive (bf1942-rfa://), switch the
+        // active symbol stack to that archive's own mod/level so stale workspace/bfdev folders
+        // never pollute definitions or hovers.
+        if (doc.uri.scheme === RFA_URI_SCHEME) {
+            const cfg = getEffectiveConfig();
+            if (!cfg.gameInstallPath) return;
+            const parsed = parseRfaUriQuery(doc.uri.query);
+            if (!parsed || !parsed.rfaPath) return;
+            const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+            if (!rfaInfo) return;
+
+            if (rfaInfo.isLevelRfa) {
+                const resolvedRfa = path.resolve(parsed.rfaPath);
+                const wantedKey = `${rfaInfo.modName}::RFA::${resolvedRfa}`;
+                if (state.symbolsKey !== wantedKey) {
+                    state.activeMod = rfaInfo.modName;
+                    state.currentModRoot = null;
+                    state.currentLevelDir = null;
+                    state.currentLevelName = path.basename(resolvedRfa, path.extname(resolvedRfa));
+                    state.currentLevelRfa = resolvedRfa;
+                    state.lastSummary = null;
+                    diagnosticCollection.clear();
+                    updateStatusBar();
+                    runCheck(null, { silent: true, levelRfaPath: resolvedRfa, forceSymbolsMod: rfaInfo.modName });
+                }
+            } else {
+                const wantedKey = `${rfaInfo.modName}::`;
+                // Preserve loaded level context if already on this exact installed mod (no unpacked mod-root overlay)
+                const sameModAlreadyLoaded =
+                    !state.currentModRoot &&
+                    state.symbols &&
+                    String(state.activeMod || "").toLowerCase() === rfaInfo.modName.toLowerCase();
+                if (!sameModAlreadyLoaded && state.symbolsKey !== wantedKey) {
+                    state.activeMod = rfaInfo.modName;
+                    state.currentModRoot = null;
+                    state.currentLevelDir = null;
+                    state.currentLevelName = null;
+                    state.currentLevelRfa = null;
+                    state.lastSummary = null;
+                    diagnosticCollection.clear();
+                    updateStatusBar();
+                    runCheck(null, { silent: true, forceSymbolsMod: rfaInfo.modName });
+                }
+            }
+            return;
+        }
+
+        if (doc.uri.scheme !== "file" || doc.languageId !== "bf1942") return;
 
         const devCtx = resolveDevContextForDoc(doc);
         const modRootInfo = devCtx.modRootInfo;
@@ -2077,11 +2153,20 @@ function createVfsController(vscode, context) {
             const curRfa = (currentDoc && currentDoc.uri.scheme === RFA_URI_SCHEME) ? parseRfaUriQuery(currentDoc.uri.query) : null;
             const curLine = currentDoc ? (currentDoc._cursorLine || -1) : -1;
 
+            const curRfaPathNorm = (curRfa && curRfa.rfaPath) ? path.resolve(curRfa.rfaPath).toLowerCase() : "";
+            const curRfaMemberNorm = (curRfa && curRfa.rfaMember) ? curRfa.rfaMember.replace(/\\/g, "/").toLowerCase() : "";
+
             const isSelf = (loc) => {
                 if (curFs && loc.absPath && path.resolve(loc.absPath).toLowerCase() === curFs && loc.line === curLine) {
                     return true;
                 }
-                if (curRfa && loc.rfaPath && loc.rfaPath.toLowerCase() === curRfa.rfaPath.toLowerCase() && loc.rfaMember.toLowerCase() === curRfa.rfaMember.toLowerCase() && loc.line === curLine) {
+                if (
+                    curRfaPathNorm &&
+                    loc.rfaPath &&
+                    path.resolve(loc.rfaPath).toLowerCase() === curRfaPathNorm &&
+                    String(loc.rfaMember || "").replace(/\\/g, "/").toLowerCase() === curRfaMemberNorm &&
+                    loc.line === curLine
+                ) {
                     return true;
                 }
                 return false;
@@ -2146,7 +2231,12 @@ function createVfsController(vscode, context) {
             await vscode.window.showTextDocument(doc, { preview: false });
         },
         async checkLevelRfa(rfaPath) {
-            return runCheck(null, { silent: false, levelRfaPath: rfaPath });
+            const rfaInfo = detectModFromRfaPath(rfaPath);
+            return runCheck(null, {
+                silent: false,
+                levelRfaPath: rfaPath,
+                forceSymbolsMod: rfaInfo ? rfaInfo.modName : undefined
+            });
         },
         getExternalHover(lineText, charIndex) {
             const hit = findExternalSymbolLocations(state.symbols, lineText, charIndex);
@@ -2199,6 +2289,7 @@ module.exports = {
     listInstalledModsFast,
     detectLevelRoot,
     detectUnpackedModRoot,
+    detectModFromRfaPath,
     scanCurrentFileSymbols,
     getLayerSortRank,
     loadLocalPathsFallback,
