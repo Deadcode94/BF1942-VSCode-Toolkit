@@ -6,3 +6,4 @@ reference/bf_cmd_list/*
 __pycache__/
 *.pyc
 docs-web/*
+notepad++/

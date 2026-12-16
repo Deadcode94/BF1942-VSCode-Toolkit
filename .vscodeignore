@@ -8,7 +8,7 @@ examples/**
 notepad++/**
 reference/bf_cmd_list/**
 Scripts/tools/build_mdt_docs.py
-Scripts/tools/test_bf42_doc.py
+tests/**
 Scripts/tools/__pycache__/**
 **/__pycache__/**
 **/*.pyc

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unit and vanilla-corpus verification suite for Scripts/tools/bf42_doc.py.
 
-Runs with pure Python stdlib anywhere (`python Scripts/tools/test_bf42_doc.py`).
+Runs with pure Python stdlib anywhere (`python tests/test_bf42_doc.py`).
 When `local-paths.json`, `BF1942-Extraction-Readout-Scripts`, and a local
 BF1942 install are available, also cross-checks `bf42_doc.py`'s type-matrix
 validation against every `.con` file in vanilla `Mods/bf1942/Archives/objects*.rfa`.
@@ -18,10 +18,11 @@ import unittest
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parents[1]
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
+TEST_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TEST_DIR.parent
+TOOLS_DIR = REPO_ROOT / "Scripts" / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
 import bf42_doc  # noqa: E402
 
