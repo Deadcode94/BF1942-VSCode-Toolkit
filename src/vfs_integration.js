@@ -3,6 +3,7 @@
 const cp = require("child_process");
 const fs = require("fs");
 const path = require("path");
+const { showAuditReportPanel } = require("./audit_report");
 
 const RFA_URI_SCHEME = "bf1942-rfa";
 const MAX_BUFFER_BYTES = 32 * 1024 * 1024;
@@ -343,6 +344,44 @@ function parseRfaUriQuery(queryString) {
     const layer = params.get("layer") || "";
     if (!rfaPath || !rfaMember) return null;
     return { rfaPath, rfaMember, layer };
+}
+
+/**
+ * Find Markdown links targeting bf1942-rfa:... URIs on a single line so a Markdown
+ * DocumentLinkProvider can open them via bf1942.openRfaLink instead of OS openExternal.
+ */
+function findRfaMarkdownLinks(lineText) {
+    const text = String(lineText || "");
+    const results = [];
+    const re = /\[([^\]]+)\]\((bf1942-rfa:[^)\s]+)\)/gi;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+        const rawUrl = m[2];
+        const hashIdx = rawUrl.indexOf("#");
+        const beforeHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+        const fragment = hashIdx >= 0 ? rawUrl.slice(hashIdx + 1) : "";
+        const qIdx = beforeHash.indexOf("?");
+        if (qIdx < 0) continue;
+        const parsed = parseRfaUriQuery(beforeHash.slice(qIdx + 1));
+        if (!parsed) continue;
+        const lineMatch = /^L(\d+)/i.exec(fragment);
+        const line = lineMatch ? Math.max(1, parseInt(lineMatch[1], 10)) : 1;
+        const labelStart = m.index + 1;
+        const labelEnd = labelStart + m[1].length;
+        const urlStart = m.index + m[1].length + 3;
+        const urlEnd = urlStart + rawUrl.length;
+        results.push({
+            labelStart,
+            labelEnd,
+            urlStart,
+            urlEnd,
+            rfaPath: parsed.rfaPath,
+            rfaMember: parsed.rfaMember,
+            layer: parsed.layer || "LEVEL",
+            line
+        });
+    }
+    return results;
 }
 
 /**
@@ -1900,9 +1939,16 @@ function createVfsController(vscode, context) {
                     return;
                 }
 
-                const md = formatAuditMarkdownReport(payload);
-                const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
-                await vscode.window.showTextDocument(doc, { preview: false });
+                showAuditReportPanel(vscode, payload, {
+                    openLocation: async (loc) => {
+                        await openAuditLocation(loc, vscode.ViewColumn.Beside);
+                    },
+                    exportMarkdown: async () => {
+                        const md = formatAuditMarkdownReport(payload);
+                        const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
+                        await vscode.window.showTextDocument(doc, { preview: false });
+                    }
+                });
             }
         );
     }
@@ -2099,6 +2145,28 @@ function createVfsController(vscode, context) {
         return null;
     }
 
+    async function openAuditLocation(loc, viewColumn = vscode.ViewColumn.Beside) {
+        if (!loc || typeof loc !== "object") return;
+        const lineIdx = Math.max(0, (Number(loc.line) || 1) - 1);
+        const sel = new vscode.Range(lineIdx, 0, lineIdx, 0);
+        let uri = null;
+        if (loc.rfaPath && loc.rfaMember) {
+            uri = vscode.Uri.from(buildRfaUriComponents(loc.rfaPath, loc.rfaMember, loc.layer || "LEVEL"));
+        } else if (loc.absPath && fs.existsSync(loc.absPath)) {
+            uri = vscode.Uri.file(loc.absPath);
+        }
+        if (!uri) {
+            vscode.window.showWarningMessage("BF1942: Target file could not be resolved for this diagnostic.");
+            return;
+        }
+        const doc = await vscode.workspace.openTextDocument(uri);
+        await vscode.window.showTextDocument(doc, {
+            viewColumn,
+            selection: sel,
+            preview: false
+        });
+    }
+
     // --- Subscriptions ---
     const subRfaProvider = vscode.workspace.registerTextDocumentContentProvider(RFA_URI_SCHEME, rfaContentProvider);
     const subCmdConfig = vscode.commands.registerCommand("bf1942.configurePaths", () => configurePathsWizard(false));
@@ -2107,6 +2175,41 @@ function createVfsController(vscode, context) {
     const subCmdClear = vscode.commands.registerCommand("bf1942.clearCache", clearCacheCommand);
     const subCmdAudit = vscode.commands.registerCommand("bf1942.auditModLevels", auditModLevelsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
+    const subCmdOpenRfaLink = vscode.commands.registerCommand("bf1942.openRfaLink", async (arg) => {
+        if (arg && typeof arg === "object") {
+            await openAuditLocation(arg, vscode.ViewColumn.Beside);
+        }
+    });
+    const subMdRfaLinks = vscode.languages.registerDocumentLinkProvider(
+        { language: "markdown" },
+        {
+            provideDocumentLinks(document) {
+                const links = [];
+                for (let lineIdx = 0; lineIdx < document.lineCount; lineIdx++) {
+                    const text = document.lineAt(lineIdx).text;
+                    if (!text.includes("bf1942-rfa:")) continue;
+                    const hits = findRfaMarkdownLinks(text);
+                    for (const h of hits) {
+                        const cmdUri = vscode.Uri.parse(
+                            `command:bf1942.openRfaLink?${encodeURIComponent(JSON.stringify({
+                                rfaPath: h.rfaPath,
+                                rfaMember: h.rfaMember,
+                                layer: h.layer,
+                                line: h.line
+                            }))}`
+                        );
+                        const link = new vscode.DocumentLink(
+                            new vscode.Range(lineIdx, h.labelStart, lineIdx, h.labelEnd),
+                            cmdUri
+                        );
+                        link.tooltip = `Open ${h.rfaMember} (line ${h.line}) from ${path.basename(h.rfaPath)} (read-only)`;
+                        links.push(link);
+                    }
+                }
+                return links;
+            }
+        }
+    );
 
     const subActiveEditor = vscode.window.onDidChangeActiveTextEditor((ed) => {
         handleActiveDocument(ed ? ed.document : null);
@@ -2134,6 +2237,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, outputChannel, statusBarItem,
         subRfaProvider, subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdBrowse,
+        subCmdOpenRfaLink, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange
     );
 
@@ -2295,6 +2399,7 @@ module.exports = {
     loadLocalPathsFallback,
     buildRfaUriComponents,
     parseRfaUriQuery,
+    findRfaMarkdownLinks,
     unpackSymbolLocation,
     lookupExternalTemplateType,
     findExternalSymbolLocations,

@@ -1,0 +1,507 @@
+"use strict";
+
+const crypto = require("crypto");
+const path = require("path");
+
+function escapeHtml(text) {
+    return String(text || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+function shortenDiagnosticFile(rawFile) {
+    return String(rawFile || "").replace(/^\[LEVEL(?::[^\]]+)?\]\//i, "");
+}
+
+/**
+ * Flatten audit report diagnostics into a clean, serializable structure for the Webview UI.
+ */
+function prepareAuditViewData(report) {
+    const modeLabels = {
+        deps: "Cross-Level Dependencies Only",
+        errors: "Errors & Cross-Level Dependencies",
+        all: "Full Check (Errors & Warnings)"
+    };
+    const results = Array.isArray(report && report.results) ? report.results : [];
+    const levels = results.map((lvl) => {
+        const diags = Array.isArray(lvl.diagnostics) ? lvl.diagnostics : [];
+        return {
+            level: String(lvl.level || ""),
+            archives: Array.isArray(lvl.archives) ? lvl.archives : [],
+            errors: Number(lvl.errors) || 0,
+            warnings: Number(lvl.warnings) || 0,
+            diagnostics: diags.map((d) => ({
+                code: String(d.code || "BF42"),
+                severity: String(d.severity || "WARN").toUpperCase(),
+                shortFile: shortenDiagnosticFile(d.file),
+                line: Math.max(1, Number(d.line) || 1),
+                message: String(d.message || ""),
+                rfaPath: d.rfa_path ? String(d.rfa_path) : "",
+                rfaMember: d.rfa_member ? String(d.rfa_member) : "",
+                absPath: d.abs_path ? String(d.abs_path) : ""
+            }))
+        };
+    });
+
+    const depGraph = Array.isArray(report && report.dependency_graph) ? report.dependency_graph : [];
+    return {
+        mod: String((report && report.mod) || "bf1942"),
+        source: String((report && report.source) || ""),
+        mode: String((report && report.mode) || "deps"),
+        modeLabel: modeLabels[report && report.mode] || String((report && report.mode) || "deps"),
+        totalLevels: Number(report && report.total_levels) || 0,
+        levelsWithIssues: Number(report && report.levels_with_issues) || 0,
+        levelsWithCrossDeps: Number(report && report.levels_with_cross_deps) || 0,
+        totalErrors: Number(report && report.total_errors) || 0,
+        totalWarnings: Number(report && report.total_warnings) || 0,
+        depGraph,
+        levels
+    };
+}
+
+function buildAuditReportHtml(report) {
+    const nonce = crypto.randomBytes(16).toString("hex");
+    const viewData = prepareAuditViewData(report);
+    const safeJson = JSON.stringify(viewData).replace(/</g, "\\u003c");
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BF1942 Audit Report — ${escapeHtml(viewData.mod)}</title>
+<style nonce="${nonce}">
+    :root { color-scheme: light dark; }
+    body {
+        font-family: var(--vscode-font-family, system-ui, sans-serif);
+        font-size: var(--vscode-font-size, 13px);
+        color: var(--vscode-foreground);
+        background: var(--vscode-editor-background);
+        margin: 0;
+        padding: 16px 20px 32px;
+        line-height: 1.45;
+    }
+    .header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.25));
+        padding-bottom: 12px;
+        margin-bottom: 14px;
+    }
+    h1 {
+        font-size: 18px;
+        margin: 0 0 6px;
+        font-weight: 600;
+    }
+    .meta {
+        font-size: 12px;
+        color: var(--vscode-descriptionForeground);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+    }
+    .meta code {
+        font-family: var(--vscode-editor-font-family, monospace);
+        color: var(--vscode-foreground);
+    }
+    .actions { display: flex; gap: 8px; align-items: center; }
+    button {
+        background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2));
+        color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3));
+        border-radius: 3px;
+        padding: 5px 11px;
+        cursor: pointer;
+        font-size: 12px;
+    }
+    button:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,0.32)); }
+    .summary-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 14px;
+    }
+    .stat-card {
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.08));
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.22));
+        border-radius: 4px;
+        padding: 8px 12px;
+        min-width: 115px;
+    }
+    .stat-label { font-size: 11px; color: var(--vscode-descriptionForeground); text-transform: uppercase; letter-spacing: 0.4px; }
+    .stat-val { font-size: 18px; font-weight: 600; margin-top: 2px; }
+    .stat-err { color: var(--vscode-errorForeground, #f14c4c); }
+    .stat-warn { color: var(--vscode-editorWarning-foreground, #cca700); }
+    .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin-bottom: 14px;
+    }
+    input[type="search"] {
+        flex: 1 1 260px;
+        background: var(--vscode-input-background);
+        color: var(--vscode-input-foreground);
+        border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.35));
+        border-radius: 3px;
+        padding: 5px 9px;
+        font-size: 13px;
+    }
+    .chip {
+        padding: 4px 10px;
+        border-radius: 12px;
+        font-size: 12px;
+        cursor: pointer;
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3));
+        background: transparent;
+        color: var(--vscode-foreground);
+    }
+    .chip.active {
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+        border-color: var(--vscode-button-background);
+    }
+    h2 {
+        font-size: 15px;
+        margin: 18px 0 8px;
+        font-weight: 600;
+    }
+    table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-bottom: 14px;
+        font-size: 12px;
+    }
+    th, td {
+        text-align: left;
+        padding: 6px 10px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.2));
+    }
+    th {
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.08));
+        font-weight: 600;
+    }
+    .missing-tag { color: var(--vscode-errorForeground, #f14c4c); font-weight: 600; }
+    details.level-card {
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.24));
+        border-radius: 4px;
+        margin-bottom: 10px;
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.04));
+    }
+    details.level-card summary {
+        cursor: pointer;
+        padding: 8px 12px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        list-style: none;
+        user-select: none;
+    }
+    details.level-card summary::-webkit-details-marker { display: none; }
+    .lvl-arrow { font-size: 10px; width: 12px; display: inline-block; color: var(--vscode-descriptionForeground); }
+    details[open] .lvl-arrow { transform: rotate(90deg); }
+    .lvl-name { font-weight: 600; font-family: var(--vscode-editor-font-family, monospace); font-size: 13px; }
+    .lvl-arch { font-size: 11px; color: var(--vscode-descriptionForeground); }
+    .lvl-counts { margin-left: auto; display: flex; gap: 8px; font-size: 12px; }
+    .badge-err { color: var(--vscode-errorForeground, #f14c4c); font-weight: 600; }
+    .badge-warn { color: var(--vscode-editorWarning-foreground, #cca700); font-weight: 600; }
+    .diag-list {
+        border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.2));
+        background: var(--vscode-editor-background);
+    }
+    .diag-row {
+        display: grid;
+        grid-template-columns: 54px 190px minmax(180px, 280px) 1fr;
+        gap: 8px;
+        padding: 5px 12px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.12));
+        align-items: baseline;
+        font-size: 12px;
+    }
+    .diag-row:last-child { border-bottom: none; }
+    .sev-ERROR { color: var(--vscode-errorForeground, #f14c4c); font-weight: 700; }
+    .sev-WARN { color: var(--vscode-editorWarning-foreground, #cca700); font-weight: 600; }
+    .sev-INFO { color: var(--vscode-editorInfo-foreground, #3794ff); font-weight: 600; }
+    .diag-code {
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 11px;
+        color: var(--vscode-descriptionForeground);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .loc-link {
+        color: var(--vscode-textLink-foreground, #3794ff);
+        text-decoration: none;
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 12px;
+        cursor: pointer;
+        overflow-wrap: anywhere;
+    }
+    .loc-link:hover { text-decoration: underline; }
+    .loc-plain {
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 12px;
+        color: var(--vscode-descriptionForeground);
+        overflow-wrap: anywhere;
+    }
+    .diag-msg { overflow-wrap: anywhere; }
+    .more-bar {
+        padding: 6px 12px;
+        text-align: center;
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.05));
+    }
+    .empty-state {
+        padding: 20px;
+        text-align: center;
+        color: var(--vscode-descriptionForeground);
+        border: 1px dashed var(--vscode-panel-border, rgba(128,128,128,0.3));
+        border-radius: 4px;
+    }
+    @media (max-width: 820px) {
+        .diag-row { grid-template-columns: 52px 1fr; }
+        .diag-code, .diag-msg { grid-column: 1 / -1; }
+    }
+</style>
+</head>
+<body>
+    <div class="header">
+        <div>
+            <h1>BF1942 Mod Level Audit — <code>${escapeHtml(viewData.mod)}</code></h1>
+            <div class="meta">
+                <span>Mode: <strong>${escapeHtml(viewData.modeLabel)}</strong></span>
+                <span>Source: <code>${escapeHtml(viewData.source)}</code></span>
+            </div>
+        </div>
+        <div class="actions">
+            <button id="btn-expand">Expand All</button>
+            <button id="btn-collapse">Collapse All</button>
+            <button id="btn-md" title="Open this report as a Markdown document">Open as Markdown</button>
+        </div>
+    </div>
+
+    <div class="summary-bar">
+        <div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
+        <div class="stat-card"><div class="stat-label">Levels w/ Findings</div><div class="stat-val">${viewData.levelsWithIssues}</div></div>
+        <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
+        <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
+        <div class="stat-card"><div class="stat-label">Cross-Level Deps</div><div class="stat-val">${viewData.levelsWithCrossDeps}</div></div>
+    </div>
+
+    <div id="dep-section"></div>
+
+    <div class="toolbar">
+        <input id="search" type="search" placeholder="Filter by level, file, diagnostic code (e.g. MISSING_TEMPLATE, BAD_ENVMAP_PREFIX), or message..." />
+        <button class="chip active" data-filter="all">All</button>
+        <button class="chip" data-filter="ERROR">Errors</button>
+        <button class="chip" data-filter="WARN">Warnings</button>
+        <button class="chip" data-filter="CROSS">Cross-Deps</button>
+    </div>
+
+    <div id="results-root"></div>
+
+<script nonce="${nonce}">
+(function () {
+    const vscode = acquireVsCodeApi();
+    const DATA = ${safeJson};
+    let activeFilter = "all";
+    let searchTerm = "";
+    const expandedLimits = Object.create(null);
+    const INITIAL_PER_LEVEL = 80;
+
+    function esc(s) {
+        return String(s || "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;");
+    }
+
+    function renderDeps() {
+        const host = document.getElementById("dep-section");
+        if (!DATA.depGraph || DATA.depGraph.length === 0) {
+            host.innerHTML = "";
+            return;
+        }
+        let rows = "";
+        for (const item of DATA.depGraph) {
+            for (const dep of item.depends_on || []) {
+                const st = dep.installed ? "Installed" : '<span class="missing-tag">MISSING</span>';
+                rows += "<tr><td><code>" + esc(item.level) + "</code></td><td><code>" + esc(dep.target) + "</code></td><td>" + st + "</td><td>" + esc(dep.count) + "</td></tr>";
+            }
+        }
+        host.innerHTML = "<h2>Cross-Level Dependency Matrix</h2><table><thead><tr><th>Level</th><th>Depends On</th><th>Status</th><th>Refs</th></tr></thead><tbody>" + rows + "</tbody></table>";
+    }
+
+    function matchesFilter(lvl, d) {
+        if (activeFilter === "ERROR" && d.severity !== "ERROR") return false;
+        if (activeFilter === "WARN" && d.severity !== "WARN") return false;
+        if (activeFilter === "CROSS" && d.code !== "CROSS_LEVEL_DEPENDENCY") return false;
+        if (!searchTerm) return true;
+        const hay = (lvl.level + " " + d.code + " " + d.shortFile + " " + d.message).toLowerCase();
+        return hay.includes(searchTerm);
+    }
+
+    function renderResults() {
+        const root = document.getElementById("results-root");
+        const blocks = [];
+        let matchedLevels = 0;
+
+        for (let li = 0; li < DATA.levels.length; li++) {
+            const lvl = DATA.levels[li];
+            const filtered = [];
+            for (let di = 0; di < lvl.diagnostics.length; di++) {
+                const d = lvl.diagnostics[di];
+                if (matchesFilter(lvl, d)) filtered.push({ d, di });
+            }
+            if (filtered.length === 0) continue;
+            matchedLevels++;
+
+            const errCount = filtered.filter((x) => x.d.severity === "ERROR").length;
+            const warnCount = filtered.filter((x) => x.d.severity === "WARN").length;
+            const limit = expandedLimits[li] ? filtered.length : INITIAL_PER_LEVEL;
+            const visible = filtered.slice(0, limit);
+            const openAttr = (DATA.levels.length <= 5 || Boolean(searchTerm) || activeFilter !== "all") ? " open" : "";
+
+            let diagHtml = "";
+            for (const { d, di } of visible) {
+                const locText = esc(d.shortFile) + ":" + esc(d.line);
+                const canOpen = Boolean((d.rfaPath && d.rfaMember) || d.absPath);
+                const locHtml = canOpen
+                    ? '<a class="loc-link" href="#" data-li="' + li + '" data-di="' + di + '" title="Open at line ' + esc(d.line) + ' (side-by-side)">' + locText + '</a>'
+                    : '<span class="loc-plain">' + locText + '</span>';
+                diagHtml +=
+                    '<div class="diag-row">' +
+                        '<span class="sev-' + esc(d.severity) + '">' + esc(d.severity) + '</span>' +
+                        '<span class="diag-code" title="' + esc(d.code) + '">' + esc(d.code) + '</span>' +
+                        locHtml +
+                        '<span class="diag-msg">' + esc(d.message) + '</span>' +
+                    '</div>';
+            }
+
+            if (filtered.length > limit) {
+                diagHtml += '<div class="more-bar"><button class="btn-show-more" data-li="' + li + '">Show all ' + filtered.length + ' findings in ' + esc(lvl.level) + ' (+' + (filtered.length - limit) + ' more)</button></div>';
+            }
+
+            blocks.push(
+                '<details class="level-card"' + openAttr + '>' +
+                    '<summary>' +
+                        '<span class="lvl-arrow">&#9654;</span>' +
+                        '<span class="lvl-name">' + esc(lvl.level) + '</span>' +
+                        '<span class="lvl-arch">' + esc((lvl.archives || []).join(", ")) + '</span>' +
+                        '<span class="lvl-counts">' +
+                            (errCount > 0 ? '<span class="badge-err">' + errCount + ' error(s)</span>' : '') +
+                            (warnCount > 0 ? '<span class="badge-warn">' + warnCount + ' warning(s)</span>' : '') +
+                        '</span>' +
+                    '</summary>' +
+                    '<div class="diag-list">' + diagHtml + '</div>' +
+                '</details>'
+            );
+        }
+
+        if (matchedLevels === 0) {
+            root.innerHTML = '<div class="empty-state">No findings match the current filter.</div>';
+        } else {
+            root.innerHTML = blocks.join("");
+        }
+    }
+
+    document.getElementById("results-root").addEventListener("click", (ev) => {
+        const link = ev.target.closest(".loc-link");
+        if (link) {
+            ev.preventDefault();
+            const li = Number(link.getAttribute("data-li"));
+            const di = Number(link.getAttribute("data-di"));
+            const lvl = DATA.levels[li];
+            const d = lvl && lvl.diagnostics[di];
+            if (d) {
+                vscode.postMessage({
+                    type: "openLocation",
+                    rfaPath: d.rfaPath,
+                    rfaMember: d.rfaMember,
+                    absPath: d.absPath,
+                    line: d.line
+                });
+            }
+            return;
+        }
+        const moreBtn = ev.target.closest(".btn-show-more");
+        if (moreBtn) {
+            const li = Number(moreBtn.getAttribute("data-li"));
+            expandedLimits[li] = true;
+            renderResults();
+        }
+    });
+
+    document.getElementById("search").addEventListener("input", (ev) => {
+        searchTerm = String(ev.target.value || "").trim().toLowerCase();
+        renderResults();
+    });
+
+    for (const chip of document.querySelectorAll(".chip")) {
+        chip.addEventListener("click", () => {
+            for (const c of document.querySelectorAll(".chip")) c.classList.remove("active");
+            chip.classList.add("active");
+            activeFilter = chip.getAttribute("data-filter") || "all";
+            renderResults();
+        });
+    }
+
+    document.getElementById("btn-expand").addEventListener("click", () => {
+        for (const el of document.querySelectorAll("details.level-card")) el.open = true;
+    });
+    document.getElementById("btn-collapse").addEventListener("click", () => {
+        for (const el of document.querySelectorAll("details.level-card")) el.open = false;
+    });
+    document.getElementById("btn-md").addEventListener("click", () => {
+        vscode.postMessage({ type: "exportMarkdown" });
+    });
+
+    renderDeps();
+    renderResults();
+})();
+</script>
+</body>
+</html>`;
+}
+
+/**
+ * Open an interactive Webview panel for a bf42_tool.py audit-levels report.
+ */
+function showAuditReportPanel(vscode, report, callbacks) {
+    const modName = (report && report.mod) || "bf1942";
+    const panel = vscode.window.createWebviewPanel(
+        "bf1942.auditReport",
+        `BF1942 Audit: ${modName}`,
+        vscode.ViewColumn.Active,
+        {
+            enableScripts: true,
+            retainContextWhenHidden: true
+        }
+    );
+    panel.webview.html = buildAuditReportHtml(report);
+    panel.webview.onDidReceiveMessage(async (msg) => {
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "openLocation" && callbacks && typeof callbacks.openLocation === "function") {
+            await callbacks.openLocation(msg);
+        } else if (msg.type === "exportMarkdown" && callbacks && typeof callbacks.exportMarkdown === "function") {
+            await callbacks.exportMarkdown();
+        }
+    });
+    return panel;
+}
+
+module.exports = {
+    shortenDiagnosticFile,
+    prepareAuditViewData,
+    buildAuditReportHtml,
+    showAuditReportPanel
+};
