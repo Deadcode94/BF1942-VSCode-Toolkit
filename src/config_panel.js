@@ -240,10 +240,11 @@ function buildConfigPanelHtml(nonce) {
         cursor: default;
     }
     .probe-banner {
-        margin: 0 14px 12px;
-        padding: 8px 12px;
-        border-radius: 4px;
-        font-size: 12px;
+        margin: 0 0 16px;
+        padding: 10px 14px;
+        border-radius: 6px;
+        font-size: 12.5px;
+        font-weight: 500;
         border: 1px solid var(--border);
         display: none;
     }
@@ -283,6 +284,8 @@ function buildConfigPanelHtml(nonce) {
             <button data-action="openRawSettings">Open VS Code Settings</button>
         </div>
     </header>
+
+    <div id="probeBanner" class="probe-banner"></div>
 
     <!-- Section 1: Core Paths & RFA Engine -->
     <section class="card">
@@ -344,8 +347,6 @@ function buildConfigPanelHtml(nonce) {
                 <button data-action="clearPython" id="btnClearPython">Reset</button>
             </div>
         </div>
-
-        <div id="probeBanner" class="probe-banner"></div>
     </section>
 
     <!-- Section 2: Backups & Disk Usage -->
