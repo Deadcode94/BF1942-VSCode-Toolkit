@@ -142,5 +142,162 @@ class TestRealRfaPackAndDeltaRoundTrip(unittest.TestCase):
             self.assertEqual(diff2["unchanged_count"], 4)
 
 
+class TestModPackAndXmlCompile(unittest.TestCase):
+    SAMPLE_LEXICON_XML = (
+        "<?xml version='1.0' encoding='utf-8'?>\n"
+        "<lexicon>\n"
+        "  <entry word=\"TEST_TITLE\">\n"
+        "    <col language=\"English\">Test Mod</col>\n"
+        "    <col language=\"German\">Test Mod DE</col>\n"
+        "  </entry>\n"
+        "</lexicon>\n"
+    )
+
+    SAMPLE_MEME_XML = (
+        "<?xml version='1.0' encoding='utf-8'?>\n"
+        "<MemeFile>\n"
+        "  <NameNode />\n"
+        "</MemeFile>\n"
+    )
+
+    def _build_synthetic_mod_repo(self, root: Path) -> Path:
+        repo = root / "MyModRepo"
+        src = repo / "src"
+        (src / "objects" / "Vehicles" / "Jeep").mkdir(parents=True)
+        (src / "menu").mkdir(parents=True)
+        (src / "bf1942" / "game").mkdir(parents=True)
+        (src / "bf1942" / "levels" / "TestMap").mkdir(parents=True)
+        (src / "Mods" / "TestMod" / "Archives").mkdir(parents=True)
+        (src / "Mods" / "TestMod" / "logs").mkdir(parents=True)
+        # Non-canonical junk folders that must NEVER be packed into .rfa archives
+        (src / ".git").mkdir(parents=True)
+        (src / "backup").mkdir(parents=True)
+        (src / "docs").mkdir(parents=True)
+
+        (src / "objects" / "Vehicles" / "Jeep" / "Objects.con").write_text(
+            "ObjectTemplate.create PlayerControlObject Jeep\n", encoding="utf-8"
+        )
+        (src / "menu" / "TestMenu.meme.xml").write_text(self.SAMPLE_MEME_XML, encoding="utf-8")
+        (src / "menu" / "init.con").write_text("rem menu init\n", encoding="utf-8")
+        (src / "bf1942" / "game" / "Init.con").write_text("rem game init\n", encoding="utf-8")
+        (src / "bf1942" / "levels" / "TestMap" / "Init.con").write_text("rem map init\n", encoding="utf-8")
+        (src / "Mods" / "TestMod" / "Init.con").write_text(
+            'game.customGameName "TestMod"\ngame.addModPath Mods/TestMod/\ngame.addModPath Mods/bf1942/\n',
+            encoding="utf-8",
+        )
+        (src / "Mods" / "TestMod" / "lexiconAll.xml").write_text(self.SAMPLE_LEXICON_XML, encoding="utf-8")
+        (src / "Mods" / "TestMod" / "logs" / "debug.log").write_text("do not copy\n", encoding="utf-8")
+        (src / "Mods" / "TestMod" / "Archives" / "Sound.rfa").write_bytes(b"FAKE_HYBRID_SOUND_RFA")
+        (src / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (src / "backup" / "old.rfa").write_bytes(b"OLD_BACKUP")
+        (src / "docs" / "notes.md").write_text("# notes\n", encoding="utf-8")
+        return repo
+
+    def test_plan_mod_pack_whitelists_canonical_dirs_and_detects_hybrid_and_xml(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._build_synthetic_mod_repo(Path(td))
+            plan = rfa_bridge.plan_mod_pack(repo)
+
+            self.assertEqual(plan["mod_name"], "TestMod")
+            keys = sorted(a["key"] for a in plan["archives"])
+            self.assertEqual(keys, ["bf1942/game", "bf1942/levels/testmap", "menu", "objects"])
+            # Non-canonical dirs must never appear
+            self.assertNotIn("backup", keys)
+            self.assertNotIn("docs", keys)
+            self.assertNotIn(".git", keys)
+
+            self.assertEqual(plan["core_archive_count"], 3)
+            self.assertEqual(plan["level_archive_count"], 1)
+            # Only Init.con is a loose manifest file (lexiconAll.xml, logs/, Archives/ excluded)
+            self.assertEqual(plan["manifest_file_count"], 1)
+            self.assertEqual([h["rel_archive"] for h in plan["hybrid_rfas"]], ["Sound.rfa"])
+            self.assertEqual(len(plan["xml_targets"]), 2)
+            self.assertEqual(plan["xml_stale_count"], 2)
+
+    def test_real_compile_xml_and_full_mod_pack_roundtrip(self) -> None:
+        bridge = rfa_bridge.RfaBridge()
+        try:
+            bridge.probe()
+        except rfa_bridge.RfaBridgeError as exc:
+            self.skipTest(f"External RFA backend unavailable in this Python env: {exc.message}")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = self._build_synthetic_mod_repo(root)
+            src = repo / "src"
+
+            # 1. Compile XMLs (changed-only -> compiles both lexiconAll.xml and TestMenu.meme.xml)
+            xml1 = rfa_bridge.compile_mod_xmls(bridge, repo, only_changed=True)
+            self.assertEqual(len(xml1["errors"]), 0)
+            self.assertEqual(len(xml1["compiled"]), 2)
+            self.assertEqual(len(xml1["skipped_up_to_date"]), 0)
+
+            lex_dat = src / "Mods" / "TestMod" / "lexiconAll.dat"
+            menu_bin = src / "menu" / "TestMenu"
+            self.assertTrue(lex_dat.is_file())
+            self.assertTrue(menu_bin.is_file())
+            self.assertIn("LANGUAGE".encode("utf-16-le"), lex_dat.read_bytes())
+            self.assertTrue(menu_bin.read_bytes().startswith(b"\x0cMemeFile 2.0"))
+
+            # 2. Re-running changed-only skips both as up-to-date
+            xml2 = rfa_bridge.compile_mod_xmls(bridge, repo, only_changed=True)
+            self.assertEqual(len(xml2["compiled"]), 0)
+            self.assertEqual(len(xml2["skipped_up_to_date"]), 2)
+
+            # 3. Full mod pack into destination that ALREADY has an unrelated user file (must NOT be rmtree'd!)
+            dest_mod = root / "build" / "TestMod"
+            (dest_mod / "Settings").mkdir(parents=True)
+            keep_file = dest_mod / "Settings" / "KeepMe.con"
+            keep_file.write_text("rem preserved user setting\n", encoding="utf-8")
+
+            res = rfa_bridge.pack_mod_release(
+                bridge=bridge,
+                mod_root=repo,
+                dest_mod_dir=dest_mod,
+                compile_xml=True,
+                only_changed_xml=True,
+                compressed=True,
+            )
+            self.assertEqual(res["mod_name"], "TestMod")
+            self.assertEqual(res["total_archives"], 4)
+            self.assertTrue(keep_file.is_file())
+
+            # Verify packed archive locations & contents
+            obj_rfa = dest_mod / "Archives" / "objects.rfa"
+            menu_rfa = dest_mod / "Archives" / "menu.rfa"
+            game_rfa = dest_mod / "Archives" / "bf1942" / "game.rfa"
+            lvl_rfa = dest_mod / "Archives" / "bf1942" / "levels" / "TestMap.rfa"
+            for p in (obj_rfa, menu_rfa, game_rfa, lvl_rfa):
+                self.assertTrue(p.is_file(), f"Missing packed archive: {p}")
+
+            # menu.rfa must contain compiled TestMenu & init.con, and MUST exclude TestMenu.meme.xml!
+            menu_entries = sorted(e["path"].lower() for e in bridge.list_entries(menu_rfa))
+            self.assertEqual(menu_entries, ["menu/init.con", "menu/testmenu"])
+
+            # Manifest copied Init.con + compiled lexiconAll.dat, excluded lexiconAll.xml & logs/
+            self.assertTrue((dest_mod / "Init.con").is_file())
+            self.assertTrue((dest_mod / "lexiconAll.dat").is_file())
+            self.assertFalse((dest_mod / "lexiconAll.xml").exists())
+            self.assertFalse((dest_mod / "logs").exists())
+
+            # Untouched hybrid Sound.rfa was preserved!
+            self.assertEqual((dest_mod / "Archives" / "Sound.rfa").read_bytes(), b"FAKE_HYBRID_SOUND_RFA")
+
+            # 4. Selective pack (--only objects, no hybrid copy)
+            dest_sub = root / "build" / "TestModCore"
+            res_sub = rfa_bridge.pack_mod_release(
+                bridge=bridge,
+                mod_root=repo,
+                dest_mod_dir=dest_sub,
+                only_keys=["objects"],
+                copy_hybrid_rfas=False,
+                compile_xml=False,
+            )
+            self.assertEqual(res_sub["total_archives"], 1)
+            self.assertTrue((dest_sub / "Archives" / "objects.rfa").is_file())
+            self.assertFalse((dest_sub / "Archives" / "bf1942" / "levels" / "TestMap.rfa").exists())
+            self.assertFalse((dest_sub / "Archives" / "Sound.rfa").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

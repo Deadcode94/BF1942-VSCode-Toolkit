@@ -1024,6 +1024,459 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         await vscode.window.showTextDocument(doc, { preview: false });
     }
 
+    async function pickModRootForPack(title) {
+        const curModRoot = vfsCtrl.getCurrentModRoot();
+        let modRoot = curModRoot;
+        if (curModRoot) {
+            const pick = await vscode.window.showQuickPick([
+                {
+                    label: `$(layers) Active Mod Folder: ${vfsCtrl.getActiveMod() || path.basename(curModRoot)}`,
+                    description: curModRoot,
+                    useActive: true
+                },
+                {
+                    label: "$(folder-opened) Browse Another Unpacked Mod Folder...",
+                    useActive: false
+                }
+            ], {
+                title,
+                placeHolder: "Use the active unpacked mod root or browse for another mod folder"
+            });
+            if (!pick) return null;
+            if (!pick.useActive) modRoot = null;
+        }
+        if (!modRoot) {
+            const dlg = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Unpacked Mod Root Folder (or src/)"
+            });
+            if (!dlg || dlg.length === 0) return null;
+            modRoot = dlg[0].fsPath;
+        }
+        return modRoot;
+    }
+
+    // --- Command 5: BF1942: Compile Lexicon & Menu XMLs... ---
+    async function compileModXmlCommand() {
+        const cfg = vfsCtrl.getEffectiveConfig();
+        const modRoot = await pickModRootForPack("BF1942: Compile Lexicon & Menu XMLs — Step 1: Select Mod Folder");
+        if (!modRoot) return;
+
+        const modePick = await vscode.window.showQuickPick([
+            {
+                label: "$(zap) Compile Changed Only (Recommended)",
+                description: "Skips XML files whose binary output is already newer",
+                compileAll: false
+            },
+            {
+                label: "$(sync) Force Recompile All",
+                description: "Recompiles lexiconAll.xml and every Menu/*.meme.xml unconditionally",
+                compileAll: true
+            }
+        ], {
+            title: "BF1942: Compile Lexicon & Menu XMLs — Step 2: Mode",
+            placeHolder: "Compile only modified XMLs or force recompile all"
+        });
+        if (!modePick) return;
+
+        const logFilePath = await ensureLogPathForOp(modRoot);
+        const args = vfsCtrl.buildCliArgs(cfg, null, null);
+        args.push("mod-compile-xml", modRoot);
+        if (modePick.compileAll) args.push("--all");
+        args.push("--json");
+
+        const result = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: "BF1942: Compiling Lexicon & Menu XMLs...",
+                cancellable: false
+            },
+            async () => vfsCtrl.execTool(args)
+        );
+
+        let payload = null;
+        try {
+            payload = JSON.parse(result.stdout);
+        } catch (_err) {
+            payload = null;
+        }
+
+        if (!payload) {
+            const errMsg = (result.stderr || result.stdout || "XML compilation failed.").trim();
+            vscode.window.showErrorMessage(`BF1942 Compile XML failed: ${errMsg}`);
+            return;
+        }
+
+        const compiled = Array.isArray(payload.compiled) ? payload.compiled : [];
+        const skipped = Array.isArray(payload.skipped_up_to_date) ? payload.skipped_up_to_date : [];
+        const errors = Array.isArray(payload.errors) ? payload.errors : [];
+
+        if (!payload.ok && errors.length === 0) {
+            vscode.window.showErrorMessage(`BF1942 Compile XML failed: ${payload.error || "Unknown error"}`);
+            return;
+        }
+
+        opLog.appendOperationEntry(logFilePath, {
+            op: "Compile XML",
+            mod: payload.mod_name || path.basename(modRoot),
+            source: payload.mod_root || modRoot,
+            output: payload.mod_root || modRoot,
+            fileCount: compiled.length,
+            sizeBytes: compiled.reduce((sum, item) => sum + (Number(item.size) || 0), 0),
+            status: errors.length > 0 ? "error" : "ok",
+            note: `${compiled.length} compiled, ${skipped.length} up-to-date, ${errors.length} error(s)`
+        });
+
+        if (payload.total_targets === 0) {
+            vscode.window.showInformationMessage(
+                `No lexiconAll.xml or Menu/*.meme.xml files found under '${payload.mod_root || modRoot}'.`
+            );
+            return;
+        }
+
+        if (errors.length > 0) {
+            const firstErr = errors[0];
+            vscode.window.showErrorMessage(
+                `Compiled ${compiled.length} XML(s), but ${errors.length} failed (first: ${path.basename(firstErr.source || "")}: ${firstErr.error}).`
+            );
+            return;
+        }
+
+        const btn = await vscode.window.showInformationMessage(
+            `Compiled ${compiled.length} XML file(s) (${skipped.length} already up-to-date) for '${payload.mod_name}'.`,
+            "Reveal Mod Folder",
+            "Show Operation Log"
+        );
+        if (btn === "Reveal Mod Folder") {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(payload.mod_root || modRoot));
+        } else if (btn === "Show Operation Log") {
+            await showOperationLogCommand();
+        }
+    }
+
+    // --- Command 6: BF1942: Pack Mod (Full Release)... ---
+    async function packModCommand() {
+        const cfg = vfsCtrl.getEffectiveConfig();
+        const modRoot = await pickModRootForPack("BF1942: Pack Mod (Full Release) — Step 1: Select Unpacked Mod Folder");
+        if (!modRoot) return;
+
+        // Dry-run plan to discover archives, levels, hybrid RFAs, and XMLs
+        const planArgs = vfsCtrl.buildCliArgs(cfg, null, null);
+        planArgs.push("mod-pack", modRoot, "--plan", "--json");
+        const planRes = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: "BF1942: Scanning unpacked mod structure...",
+                cancellable: false
+            },
+            async () => vfsCtrl.execTool(planArgs)
+        );
+
+        let plan = null;
+        try {
+            plan = JSON.parse(planRes.stdout);
+        } catch (_err) {
+            plan = null;
+        }
+        if (!plan || !plan.ok) {
+            vscode.window.showErrorMessage(
+                `BF1942 Pack Mod failed to scan '${modRoot}': ${(plan && plan.error) || (planRes.stderr || planRes.stdout || "Unknown error").trim()}`
+            );
+            return;
+        }
+
+        const modName = plan.mod_name || path.basename(modRoot);
+        const allArchives = Array.isArray(plan.archives) ? plan.archives : [];
+        const hybridCount = Array.isArray(plan.hybrid_rfas) ? plan.hybrid_rfas.length : 0;
+        if (allArchives.length === 0 && plan.manifest_file_count === 0) {
+            vscode.window.showWarningMessage(
+                `No packable BF1942 mod archives (objects/, menu/, bf1942/game/, bf1942/levels/, ...) found in '${plan.mod_root}'.`
+            );
+            return;
+        }
+
+        // Step 2: Scope Selection
+        const scopeItems = [
+            {
+                label: `$(package) Full Mod Release (${plan.core_archive_count} core + ${plan.level_archive_count} level archive(s))`,
+                description: `${plan.manifest_file_count} manifest file(s)${hybridCount > 0 ? `, ${hybridCount} hybrid .rfa(s)` : ""}`,
+                detail: "Packs all canonical mod archives, all levels, loose manifest files (Init.con, lexiconAll.dat), and untouched hybrid .rfa files",
+                scope: "full"
+            }
+        ];
+        if (plan.level_archive_count > 0 && plan.core_archive_count > 0) {
+            scopeItems.push({
+                label: `$(layers) Mod Core Only (${plan.core_archive_count} core archive(s), skip ${plan.level_archive_count} level(s))`,
+                description: "Fast rebuild after editing objects/menu/game scripts",
+                detail: "Packs core archives + manifest files without re-packing levels",
+                scope: "core"
+            });
+        }
+        if (allArchives.length > 1) {
+            scopeItems.push({
+                label: "$(checklist) Select Specific Archives & Levels...",
+                description: `Choose any subset from ${allArchives.length} discovered archive(s)`,
+                detail: "Multi-select exact archives to pack (e.g. only Objects.rfa and Menu.rfa)",
+                scope: "select"
+            });
+        }
+
+        const scopePick = await vscode.window.showQuickPick(scopeItems, {
+            title: `BF1942: Pack Mod '${modName}' — Step 2: Pack Scope`,
+            placeHolder: "Pack the full mod release, core archives only, or a custom selection"
+        });
+        if (!scopePick) return;
+
+        let onlyKeys = [];
+        let includeLevels = true;
+        let copyManifest = true;
+        let copyHybridRfas = true;
+        let selectedArchives = allArchives;
+
+        if (scopePick.scope === "core") {
+            includeLevels = false;
+            selectedArchives = allArchives.filter((a) => a.kind !== "level");
+        } else if (scopePick.scope === "select") {
+            const pickedArchives = await vscode.window.showQuickPick(
+                allArchives.map((a) => ({
+                    label: `${a.kind === "level" ? "$(map)" : "$(package)"} ${a.rel_archive}`,
+                    description: `${a.file_count} file(s)`,
+                    detail: a.kind === "level" ? `Level (${a.vfs_prefix})` : `Core Archive (${a.vfs_prefix})`,
+                    picked: a.kind === "core",
+                    arch: a
+                })),
+                {
+                    title: `BF1942: Pack Mod '${modName}' — Select Archives`,
+                    placeHolder: "Check the archives you want to pack",
+                    canPickMany: true
+                }
+            );
+            if (!pickedArchives || pickedArchives.length === 0) return;
+            selectedArchives = pickedArchives.map((p) => p.arch);
+            onlyKeys = selectedArchives.map((a) => a.key);
+            copyHybridRfas = false;
+        }
+
+        // Step 3: XML compilation option (only ask if stale XMLs exist)
+        let skipXml = false;
+        let forceXml = false;
+        if (Array.isArray(plan.xml_targets) && plan.xml_targets.length > 0) {
+            if (plan.xml_stale_count > 0) {
+                const xmlPick = await vscode.window.showQuickPick([
+                    {
+                        label: `$(zap) Compile ${plan.xml_stale_count} Changed XML(s) Before Packing (Recommended)`,
+                        description: "Updates lexiconAll.dat and modified Menu binaries before packing Menu.rfa",
+                        skipXml: false,
+                        forceXml: false
+                    },
+                    {
+                        label: `$(sync) Force Recompile All ${plan.xml_targets.length} XML(s) Before Packing`,
+                        skipXml: false,
+                        forceXml: true
+                    },
+                    {
+                        label: "$(debug-step-over) Skip XML Compilation",
+                        description: "Pack existing binary files as-is",
+                        skipXml: true,
+                        forceXml: false
+                    }
+                ], {
+                    title: `BF1942: Pack Mod '${modName}' — XML Assets`,
+                    placeHolder: `${plan.xml_stale_count} XML source file(s) are newer than their compiled binaries`
+                });
+                if (!xmlPick) return;
+                skipXml = xmlPick.skipXml;
+                forceXml = xmlPick.forceXml;
+            }
+        } else {
+            skipXml = true;
+        }
+
+        // Step 4: Choose Output Mod Directory
+        const projectRoot = resolveProjectRoot(vscode, modRoot, modRoot);
+        const localModDest = path.join(projectRoot || globalStorageDir, "build", modName);
+        const destItems = [
+            {
+                label: `$(package) Safe Local Release Folder: build/${modName}/`,
+                description: "Recommended — always writable",
+                detail: localModDest,
+                destDir: localModDest,
+                isGameDir: false
+            }
+        ];
+        if (cfg.gameInstallPath) {
+            const gameModDest = path.join(cfg.gameInstallPath, "Mods", modName);
+            const existsNow = fs.existsSync(gameModDest);
+            destItems.push({
+                label: `$(rocket) Direct Deploy to Game: Mods/${modName}/`,
+                description: existsNow ? "Updates existing mod in-place (preserves untouched files, backup check)" : "Creates new mod folder in game directory",
+                detail: gameModDest,
+                destDir: gameModDest,
+                isGameDir: true
+            });
+        }
+        destItems.push({
+            label: "$(folder-opened) Choose Custom Output Folder...",
+            description: "Select a destination directory",
+            action: "custom"
+        });
+
+        const destPick = await vscode.window.showQuickPick(destItems, {
+            title: `BF1942: Pack Mod '${modName}' — Step 3: Output Destination`,
+            placeHolder: "Build safely to local build/, deploy directly to game Mods/, or choose a custom folder"
+        });
+        if (!destPick) return;
+
+        let destModDir = destPick.destDir || "";
+        let isGameDir = Boolean(destPick.isGameDir);
+        let fellBackFromProtected = false;
+        let blockedGameDir = "";
+
+        if (destPick.action === "custom") {
+            const dlg = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Destination Folder for Packed Mod"
+            });
+            if (!dlg || dlg.length === 0) return;
+            const pickedDir = dlg[0].fsPath;
+            destModDir = path.basename(pickedDir).toLowerCase() === modName.toLowerCase()
+                ? pickedDir
+                : path.join(pickedDir, modName);
+            isGameDir = false;
+        } else if (isGameDir) {
+            const probe = backupMgr.probeDirectoryWritable(destModDir);
+            if (!probe.writable) {
+                const choice = await vscode.window.showWarningMessage(
+                    `Cannot write directly into '${destModDir}' (likely Windows Program Files / UAC: ${probe.error}). Pack into safe local folder '${localModDest}' instead?`,
+                    "Pack to Local build/",
+                    "Cancel"
+                );
+                if (choice !== "Pack to Local build/") return;
+                blockedGameDir = destModDir;
+                destModDir = localModDest;
+                isGameDir = false;
+                fellBackFromProtected = true;
+            }
+        }
+
+        // Step 5: Backup any existing .rfa archives that will be overwritten
+        let backedUpCount = 0;
+        let lastBackupRes = { created: false, tier: "none", backupPath: "", exceedsSoftLimit: false, totalBackupBytes: 0 };
+        for (const arch of selectedArchives) {
+            const targetRfa = path.join(destModDir, "Archives", ...arch.rel_archive.split("/"));
+            if (!fs.existsSync(targetRfa)) continue;
+            const bRes = await maybeBackupExistingTarget(targetRfa, modName, modRoot, isGameDir);
+            if (bRes === null) return; // user cancelled backup preference prompt -> abort safely
+            if (bRes.created) {
+                backedUpCount += 1;
+                lastBackupRes = bRes;
+            }
+        }
+
+        const logFilePath = await ensureLogPathForOp(modRoot);
+
+        // Step 6: Execute mod-pack
+        const packArgs = vfsCtrl.buildCliArgs(cfg, null, null);
+        packArgs.push("mod-pack", modRoot, "-o", destModDir, "--mod-name", modName);
+        if (!includeLevels) packArgs.push("--no-levels");
+        if (!copyManifest) packArgs.push("--no-manifest");
+        if (!copyHybridRfas) packArgs.push("--no-hybrid-rfas");
+        if (skipXml) packArgs.push("--skip-xml");
+        if (forceXml) packArgs.push("--force-xml");
+        for (const k of onlyKeys) {
+            packArgs.push("--only", k);
+        }
+        packArgs.push("--json");
+
+        const packRes = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `BF1942: Packing mod '${modName}' (${selectedArchives.length} archive(s))...`,
+                cancellable: false
+            },
+            async () => vfsCtrl.execTool(packArgs)
+        );
+
+        let payload = null;
+        try {
+            payload = JSON.parse(packRes.stdout);
+        } catch (_err) {
+            payload = null;
+        }
+
+        if (!payload || !payload.ok) {
+            const errMsg = (payload && payload.error) || (packRes.stderr || packRes.stdout || "Mod packing failed.").trim();
+            opLog.appendOperationEntry(logFilePath, {
+                op: "Pack Mod",
+                mod: modName,
+                source: modRoot,
+                output: destModDir,
+                status: "error",
+                note: errMsg
+            });
+            vscode.window.showErrorMessage(`BF1942 Pack Mod failed: ${errMsg}`);
+            return;
+        }
+
+        if (isGameDir) {
+            vfsCtrl.invalidateAfterPack();
+        }
+
+        const xmlCompiledCount = payload.xml_compile && Array.isArray(payload.xml_compile.compiled)
+            ? payload.xml_compile.compiled.length
+            : 0;
+        const manifestCount = Array.isArray(payload.copied_manifest_files) ? payload.copied_manifest_files.length : 0;
+        const hybridCopiedCount = Array.isArray(payload.copied_hybrid_rfas) ? payload.copied_hybrid_rfas.length : 0;
+        const noteParts = [
+            `${payload.total_archives} archive(s)`,
+            `${manifestCount} manifest file(s)`
+        ];
+        if (hybridCopiedCount > 0) noteParts.push(`${hybridCopiedCount} hybrid .rfa(s) preserved`);
+        if (xmlCompiledCount > 0) noteParts.push(`${xmlCompiledCount} XML(s) compiled`);
+        if (backedUpCount > 0) noteParts.push(`${backedUpCount} existing .rfa(s) backed up`);
+
+        opLog.appendOperationEntry(logFilePath, {
+            op: "Pack Mod",
+            mod: modName,
+            source: payload.mod_root || modRoot,
+            output: payload.dest_mod_dir || destModDir,
+            fileCount: payload.total_files_packed || 0,
+            sizeBytes: payload.total_bytes || 0,
+            backupPath: lastBackupRes.backupPath || "",
+            backupTier: backedUpCount > 0 ? lastBackupRes.tier : "",
+            status: "ok",
+            note: noteParts.join(", ")
+        });
+
+        const btns = ["Reveal Output Folder", "Show Operation Log"];
+        if (fellBackFromProtected && blockedGameDir) {
+            btns.push("Open Game Mod Folder");
+        }
+        const clicked = await vscode.window.showInformationMessage(
+            `Packed mod '${modName}' -> ${payload.dest_mod_dir} (${payload.total_archives} archive(s), ${payload.total_files_packed} files, ${backupMgr.formatBytes(payload.total_bytes)})${backedUpCount > 0 ? ` · ${backedUpCount} backup(s) saved` : ""}.`,
+            ...btns
+        );
+        if (clicked === "Reveal Output Folder") {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(payload.dest_mod_dir || destModDir));
+        } else if (clicked === "Show Operation Log") {
+            await showOperationLogCommand();
+        } else if (clicked === "Open Game Mod Folder" && blockedGameDir) {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(path.dirname(blockedGameDir)));
+        }
+
+        if (lastBackupRes.exceedsSoftLimit) {
+            const mPick = await vscode.window.showInformationMessage(
+                `BF1942 backups now use ${backupMgr.formatBytes(lastBackupRes.totalBackupBytes)} on disk.`,
+                "Manage Backups"
+            );
+            if (mPick === "Manage Backups") await manageBackupsCommand();
+        }
+    }
+
     function getStorageStatusSummary() {
         const { settings, backupRoot, logFilePath } = getResolvedStorage();
         const backupInfo = backupRoot ? backupMgr.inspectBackups(backupRoot) : { totalBytes: 0, targetCount: 0 };
@@ -1041,16 +1494,20 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
 
     const subPackLevel = vscode.commands.registerCommand("bf1942.packLevel", packLevelCommand);
     const subPackPatch = vscode.commands.registerCommand("bf1942.packPatch", packPatchCommand);
+    const subPackMod = vscode.commands.registerCommand("bf1942.packMod", packModCommand);
+    const subCompileXml = vscode.commands.registerCommand("bf1942.compileModXml", compileModXmlCommand);
     const subManageBackups = vscode.commands.registerCommand("bf1942.manageBackups", manageBackupsCommand);
     const subShowOpLog = vscode.commands.registerCommand("bf1942.showOperationLog", showOperationLogCommand);
 
-    context.subscriptions.push(subPackLevel, subPackPatch, subManageBackups, subShowOpLog);
+    context.subscriptions.push(subPackLevel, subPackPatch, subPackMod, subCompileXml, subManageBackups, subShowOpLog);
 
     return {
         configureBackupsMenu,
         configureOperationLogMenu,
         manageBackupsCommand,
         showOperationLogCommand,
+        packModCommand,
+        compileModXmlCommand,
         getStorageStatusSummary
     };
 }

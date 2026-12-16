@@ -26,6 +26,7 @@ from rfa_bridge import (  # noqa: E402
     RfaBridge,
     RfaBridgeError,
     collect_packable_files,
+    compile_mod_xmls,
     compute_next_patch_name,
     diff_dir_against_rfas,
     discover_game_archive_layers,
@@ -35,7 +36,9 @@ from rfa_bridge import (  # noqa: E402
     list_installed_mods,
     load_local_paths_config,
     normalize_rfa_member,
+    pack_mod_release,
     parse_rfa_patch_key,
+    plan_mod_pack,
     resolve_unpacked_mod_root,
     sort_rfa_paths,
 )
@@ -3147,6 +3150,26 @@ def main() -> int:
     p_rfa_pack.add_argument("--uncompressed", action="store_true", help="Write uncompressed .rfa instead of LZO-compressed.")
     p_rfa_pack.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
+    p_mod_xml = subparsers.add_parser("mod-compile-xml", help="Compile lexiconAll.xml -> lexiconAll.dat and Menu/*.meme.xml -> binary MemeFile(s) via Readout Scripts.")
+    p_mod_xml.add_argument("mod_dir", type=Path, help="Unpacked/hybrid mod root (e.g. repo root or src/).")
+    p_mod_xml.add_argument("--mod-name", type=str, default=None, help="Optional mod folder name under Mods/ (auto-detected if omitted).")
+    p_mod_xml.add_argument("--all", action="store_true", dest="compile_all", help="Force recompile all XML targets (default: only changed files based on mtime).")
+    p_mod_xml.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_mod_pack = subparsers.add_parser("mod-pack", help="Plan or pack an unpacked/hybrid BF1942 mod into a release folder (atomically, without rmtree-ing existing files).")
+    p_mod_pack.add_argument("mod_dir", type=Path, help="Unpacked/hybrid mod root (e.g. repo root or src/).")
+    p_mod_pack.add_argument("-o", "--output", type=Path, default=None, help="Destination mod directory (e.g. build/MyMod or <GameDir>/Mods/MyMod). Required unless --plan is set.")
+    p_mod_pack.add_argument("--mod-name", type=str, default=None, help="Optional mod folder name under Mods/ (auto-detected if omitted).")
+    p_mod_pack.add_argument("--plan", action="store_true", help="Dry-run: inspect and report archives, levels, hybrid .rfa files, and XML targets without writing.")
+    p_mod_pack.add_argument("--only", type=str, action="append", default=[], help="Pack only specific archive key(s) (e.g. objects, menu, bf1942/game, bf1942/levels/MyMap).")
+    p_mod_pack.add_argument("--no-levels", action="store_true", help="Skip packing bf1942/levels/* archives (pack core mod archives only).")
+    p_mod_pack.add_argument("--no-manifest", action="store_true", help="Skip copying loose manifest files from Mods/<ModName>/.")
+    p_mod_pack.add_argument("--no-hybrid-rfas", action="store_true", help="Skip copying untouched pre-packed .rfa files from Mods/<ModName>/Archives/.")
+    p_mod_pack.add_argument("--skip-xml", action="store_true", help="Skip compiling lexiconAll.xml and Menu/*.meme.xml before packing.")
+    p_mod_pack.add_argument("--force-xml", action="store_true", help="Force recompile all XMLs before packing (instead of changed-only).")
+    p_mod_pack.add_argument("--uncompressed", action="store_true", help="Write uncompressed .rfa archives instead of LZO-compressed.")
+    p_mod_pack.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
     p_vfs_res = subparsers.add_parser("vfs-resolve", help="Show which exact .rfa or disk layer wins for a relative path.")
     p_vfs_res.add_argument("rel_path", help="Relative BF1942 path (e.g., Objects/Vehicles/Land/Willy/Objects.con or Init.con).")
     p_vfs_res.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
@@ -3294,6 +3317,100 @@ def main() -> int:
             print(json.dumps(out_payload, separators=(",", ":")))
         else:
             print(f"Packed {pack_res['file_count']} file(s) ({pack_res['size']} bytes) -> {pack_res['dest_path']}")
+        return 0
+
+    if args.command == "mod-compile-xml":
+        if not args.mod_dir.is_dir():
+            msg = f"Mod directory not found: {args.mod_dir}"
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": "SOURCE_NOT_FOUND", "error": msg}))
+            else:
+                print(f"[SOURCE_NOT_FOUND] {msg}", file=sys.stderr)
+            return 2
+        try:
+            res = compile_mod_xmls(
+                bridge=bridge,
+                mod_root=args.mod_dir,
+                mod_name=args.mod_name or args.mod,
+                only_changed=not args.compile_all,
+            )
+        except RfaBridgeError as exc:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}))
+            else:
+                print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+            return 2
+        has_errors = bool(res.get("errors"))
+        res["ok"] = not has_errors
+        if args.as_json:
+            print(json.dumps(res, separators=(",", ":")))
+        else:
+            print(
+                f"XML compile [{res['mod_name']}]: {len(res['compiled'])} compiled, "
+                f"{len(res['skipped_up_to_date'])} up-to-date, {len(res['errors'])} error(s)."
+            )
+            for err in res["errors"]:
+                print(f"  ERROR ({err.get('kind')}): {err.get('source')} -> {err.get('error')}", file=sys.stderr)
+        return 1 if has_errors else 0
+
+    if args.command == "mod-pack":
+        if not args.mod_dir.is_dir():
+            msg = f"Mod directory not found: {args.mod_dir}"
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": "SOURCE_NOT_FOUND", "error": msg}))
+            else:
+                print(f"[SOURCE_NOT_FOUND] {msg}", file=sys.stderr)
+            return 2
+        effective_mod = args.mod_name or args.mod
+        if args.plan:
+            plan = plan_mod_pack(args.mod_dir, mod_name=effective_mod)
+            plan["ok"] = True
+            if args.as_json:
+                print(json.dumps(plan, separators=(",", ":")))
+            else:
+                print(
+                    f"Mod pack plan [{plan['mod_name']}]: {plan['core_archive_count']} core archive(s), "
+                    f"{plan['level_archive_count']} level(s), {len(plan['hybrid_rfas'])} hybrid .rfa(s), "
+                    f"{plan['manifest_file_count']} manifest file(s), {len(plan['xml_targets'])} XML target(s)."
+                )
+            return 0
+        if not args.output:
+            msg = "Pass -o/--output <dest_mod_dir> (or --plan for dry-run inspection)."
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": "OUTPUT_REQUIRED", "error": msg}))
+            else:
+                print(f"[OUTPUT_REQUIRED] {msg}", file=sys.stderr)
+            return 2
+        try:
+            res = pack_mod_release(
+                bridge=bridge,
+                mod_root=args.mod_dir,
+                dest_mod_dir=args.output,
+                mod_name=effective_mod,
+                only_keys=args.only or None,
+                include_levels=not args.no_levels,
+                copy_manifest=not args.no_manifest,
+                copy_hybrid_rfas=not args.no_hybrid_rfas,
+                compile_xml=not args.skip_xml,
+                only_changed_xml=not args.force_xml,
+                compressed=not args.uncompressed,
+            )
+        except RfaBridgeError as exc:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}))
+            else:
+                print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+            return 2
+        res["ok"] = True
+        if args.as_json:
+            print(json.dumps(res, separators=(",", ":")))
+        else:
+            print(
+                f"Packed mod '{res['mod_name']}' -> {res['dest_mod_dir']}: "
+                f"{res['total_archives']} archive(s) ({res['total_files_packed']} files), "
+                f"{len(res['copied_manifest_files'])} manifest file(s), "
+                f"{len(res['copied_hybrid_rfas'])} hybrid .rfa(s)."
+            )
         return 0
 
     if args.command == "probe-rfa":

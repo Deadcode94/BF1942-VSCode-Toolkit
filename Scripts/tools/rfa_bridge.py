@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -25,22 +26,82 @@ RE_RFA_PATCH_STEM = re.compile(r"^(.*?)(?:_(\d{1,4}))?$")
 # Inline runner executed ONLY inside the external subprocess using the user's
 # configured Python interpreter + external BF1942-Extraction-Readout-Scripts dir.
 _SUBPROCESS_WORKER = r"""
-import hashlib, json, os, sys
+import hashlib, importlib, json, os, sys, types
+
+_orig_stdout = sys.stdout
+sys.stdout = sys.stderr
+
+def _emit(obj):
+    _orig_stdout.write(json.dumps(obj) + "\n")
+    _orig_stdout.flush()
+
+def _load_readout_pkg_module(readout_dir, mod_name):
+    pkg_name = "_bf42_readout_pkg"
+    if pkg_name not in sys.modules:
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [readout_dir]
+        pkg.__package__ = pkg_name
+        sys.modules[pkg_name] = pkg
+    return importlib.import_module(f"{pkg_name}.{mod_name}")
+
 req = json.loads(sys.stdin.read())
-sys.path.insert(0, req["readout_dir"])
+readout_dir = req["readout_dir"]
+sys.path.insert(0, readout_dir)
+op = req["op"]
+
+if op == "compile_xml":
+    try:
+        lex_mod = _load_readout_pkg_module(readout_dir, "lexicon")
+        meme_mod = _load_readout_pkg_module(readout_dir, "meme_file")
+    except Exception as exc:
+        _emit({"ok": False, "code": "RFA_IMPORT_ERROR", "error": f"Failed to load lexicon/meme_file modules: {exc}"})
+        sys.exit(0)
+    compiled = []
+    errors = []
+    for job in req.get("jobs", []):
+        kind = job.get("kind", "")
+        src = job["source"]
+        out_path = job["output"]
+        tmp_path = out_path + ".bf42tmp"
+        try:
+            parent = os.path.dirname(out_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            if kind == "lexicon":
+                lex = lex_mod.LexiconFile(tmp_path)
+                lex.load_from_xml(src)
+                lex.write()
+            elif kind == "menu":
+                mf = meme_mod.MemeFile(tmp_path)
+                mf.load_from_xml(src)
+                mf.write()
+            else:
+                raise ValueError(f"Unsupported XML compile kind: {kind}")
+            os.replace(tmp_path, out_path)
+            size = os.path.getsize(out_path) if os.path.isfile(out_path) else 0
+            compiled.append({"kind": kind, "source": src, "output": out_path, "size": size})
+        except Exception as exc:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            errors.append({"kind": kind, "source": src, "output": out_path, "error": str(exc)})
+    _emit({"ok": True, "data": {"compiled": compiled, "errors": errors}})
+    sys.exit(0)
+
 try:
     from refractor_flat_archive import RefractorFlatArchive, RefractorFlatArchiveEntry
 except ModuleNotFoundError as exc:
-    print(json.dumps({"ok": False, "code": "RFA_BACKEND_UNAVAILABLE", "error": str(exc)}))
+    _emit({"ok": False, "code": "RFA_BACKEND_UNAVAILABLE", "error": str(exc)})
     sys.exit(0)
 except Exception as exc:
-    print(json.dumps({"ok": False, "code": "RFA_IMPORT_ERROR", "error": str(exc)}))
+    _emit({"ok": False, "code": "RFA_IMPORT_ERROR", "error": str(exc)})
     sys.exit(0)
 
-op = req["op"]
 try:
     if op == "probe":
-        print(json.dumps({"ok": True, "data": {"ready": True}}))
+        _emit({"ok": True, "data": {"ready": True}})
     elif op == "list_multi":
         out = {}
         for p in req["rfa_paths"]:
@@ -51,18 +112,18 @@ try:
                 size = fe.file_info.uncompressed_size if fe.file_info else 0
                 entries.append({"path": fe.path, "norm": norm, "size": size})
             out[p] = entries
-        print(json.dumps({"ok": True, "data": out}))
+        _emit({"ok": True, "data": out})
     elif op == "read_one":
         rfa = RefractorFlatArchive(req["rfa_path"], read=True)
         target = rfa.get_correct_file_path(req["internal_path"])
         if target is None:
-            print(json.dumps({"ok": False, "code": "RFA_ENTRY_NOT_FOUND", "error": f"Entry not found: {req['internal_path']}"}))
+            _emit({"ok": False, "code": "RFA_ENTRY_NOT_FOUND", "error": f"Entry not found: {req['internal_path']}"})
         else:
             txt = rfa.extract_file(target, as_string=True)
             if txt is False:
-                print(json.dumps({"ok": False, "code": "RFA_READ_ERROR", "error": f"Failed to extract: {target}"}))
+                _emit({"ok": False, "code": "RFA_READ_ERROR", "error": f"Failed to extract: {target}"})
             else:
-                print(json.dumps({"ok": True, "data": txt}))
+                _emit({"ok": True, "data": txt})
     elif op == "read_batch":
         rfa = RefractorFlatArchive(req["rfa_path"], read=True)
         by_norm = {}
@@ -77,7 +138,7 @@ try:
             txt = rfa.extract_block(fe.file_info, destination_path=None, as_bytes=False)
             if txt is not False:
                 out[norm] = txt
-        print(json.dumps({"ok": True, "data": out}))
+        _emit({"ok": True, "data": out})
     elif op == "read_multi_batch":
         out = {}
         for rfa_path, wanted_list in req["jobs"].items():
@@ -102,7 +163,7 @@ try:
                 if txt is not False:
                     rfa_out[norm] = txt
             out[rfa_path] = rfa_out
-        print(json.dumps({"ok": True, "data": out}))
+        _emit({"ok": True, "data": out})
     elif op == "hash_multi":
         out = {}
         for rfa_path, wanted_list in req["jobs"].items():
@@ -127,7 +188,7 @@ try:
                 if raw is not False:
                     rfa_out[norm] = hashlib.sha256(raw).hexdigest()
             out[rfa_path] = rfa_out
-        print(json.dumps({"ok": True, "data": out}))
+        _emit({"ok": True, "data": out})
     elif op == "pack_files":
         dest_path = req["dest_path"]
         compressed = bool(req.get("compressed", True))
@@ -136,20 +197,62 @@ try:
         if parent:
             os.makedirs(parent, exist_ok=True)
         tmp_path = dest_path + ".bf42tmp"
-        rfa = RefractorFlatArchive(dest_path, read=False)
-        for internal_path, disk_path in pairs:
-            clean_int = internal_path.replace("\\", "/").lstrip("/")
-            rfa.file_list.append(
-                RefractorFlatArchiveEntry(clean_int, is_external=True, external_filepath=disk_path)
-            )
-        rfa.write(dest_path=tmp_path, compressed=compressed)
-        os.replace(tmp_path, dest_path)
+        try:
+            rfa = RefractorFlatArchive(dest_path, read=False)
+            for internal_path, disk_path in pairs:
+                clean_int = internal_path.replace("\\", "/").lstrip("/")
+                rfa.file_list.append(
+                    RefractorFlatArchiveEntry(clean_int, is_external=True, external_filepath=disk_path)
+                )
+            rfa.write(dest_path=tmp_path, compressed=compressed)
+            os.replace(tmp_path, dest_path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
         size = os.path.getsize(dest_path) if os.path.isfile(dest_path) else 0
-        print(json.dumps({"ok": True, "data": {"dest_path": dest_path, "file_count": len(pairs), "size": size}}))
+        _emit({"ok": True, "data": {"dest_path": dest_path, "file_count": len(pairs), "size": size}})
+    elif op == "pack_multi":
+        results = []
+        for item in req.get("archives", []):
+            dest_path = item["dest_path"]
+            compressed = bool(item.get("compressed", True))
+            pairs = item["files"]
+            parent = os.path.dirname(dest_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            tmp_path = dest_path + ".bf42tmp"
+            try:
+                rfa = RefractorFlatArchive(dest_path, read=False)
+                for internal_path, disk_path in pairs:
+                    clean_int = internal_path.replace("\\", "/").lstrip("/")
+                    rfa.file_list.append(
+                        RefractorFlatArchiveEntry(clean_int, is_external=True, external_filepath=disk_path)
+                    )
+                rfa.write(dest_path=tmp_path, compressed=compressed)
+                os.replace(tmp_path, dest_path)
+            except Exception:
+                try:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                except OSError:
+                    pass
+                raise
+            size = os.path.getsize(dest_path) if os.path.isfile(dest_path) else 0
+            results.append({
+                "key": item.get("key", ""),
+                "dest_path": dest_path,
+                "file_count": len(pairs),
+                "size": size,
+            })
+        _emit({"ok": True, "data": {"archives": results}})
     else:
-        print(json.dumps({"ok": False, "code": "UNKNOWN_OP", "error": f"Unknown op: {op}"}))
+        _emit({"ok": False, "code": "UNKNOWN_OP", "error": f"Unknown op: {op}"})
 except Exception as exc:
-    print(json.dumps({"ok": False, "code": "RFA_RUNTIME_ERROR", "error": str(exc)}))
+    _emit({"ok": False, "code": "RFA_RUNTIME_ERROR", "error": str(exc)})
 """
 
 
@@ -749,6 +852,30 @@ class RfaBridge:
             })
         )
 
+    def pack_multi_files(self, archives: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Atomically pack multiple .rfa archives in a single Readout Scripts subprocess."""
+        if not archives:
+            return {"archives": []}
+        payload_items = []
+        for item in archives:
+            pairs = [
+                [internal_p.replace("\\", "/").lstrip("/"), str(Path(disk_p).resolve())]
+                for internal_p, disk_p in item["files"]
+            ]
+            payload_items.append({
+                "key": item.get("key", ""),
+                "dest_path": str(Path(item["dest_path"]).resolve()),
+                "compressed": bool(item.get("compressed", True)),
+                "files": pairs,
+            })
+        return dict(self._invoke({"op": "pack_multi", "archives": payload_items}))
+
+    def compile_xml_files(self, jobs: List[Dict[str, str]]) -> Dict[str, Any]:
+        """Compile lexiconAll.xml -> lexiconAll.dat and *.meme.xml -> binary MemeFile via Readout Scripts."""
+        if not jobs:
+            return {"compiled": [], "errors": []}
+        return dict(self._invoke({"op": "compile_xml", "jobs": jobs}))
+
 
 JUNK_DIR_NAMES = {".git", ".vscode", "__pycache__", ".cache", "node_modules"}
 JUNK_FILE_NAMES = {"thumbs.db", ".ds_store", "desktop.ini"}
@@ -908,4 +1035,454 @@ def diff_dir_against_rfas(
         "missing_from_disk_sample": missing_from_disk[:25],
         "total_disk_files": len(disk_pairs),
         "total_base_files": len(base_winner),
+    }
+
+
+CANONICAL_MOD_ARCHIVE_DIRS = (
+    "ai",
+    "animations",
+    "font",
+    "menu",
+    "movies",
+    "music",
+    "objects",
+    "shaders",
+    "sound",
+    "standardmesh",
+    "texture",
+    "treemesh",
+    "water",
+)
+
+CANONICAL_MOD_ARCHIVE_DIR_SET = set(CANONICAL_MOD_ARCHIVE_DIRS)
+
+
+def _detect_mod_name_for_root(src_root: Path, explicit_mod_name: Optional[str] = None) -> Tuple[str, Optional[Path]]:
+    """Resolve the target mod name and optional <src_root>/Mods/<ModName> manifest directory."""
+    local_mods_dir = _find_subdir_ci(src_root, "Mods")
+    detected = (explicit_mod_name or "").strip()
+    local_mod_dir: Optional[Path] = None
+
+    if detected and local_mods_dir is not None:
+        local_mod_dir = _find_subdir_ci(local_mods_dir, detected)
+    if not detected and local_mods_dir is not None:
+        try:
+            for d in sorted(local_mods_dir.iterdir(), key=lambda p: p.name.lower()):
+                if d.is_dir() and d.name.lower() != "bf1942":
+                    detected = d.name
+                    local_mod_dir = d
+                    break
+        except OSError:
+            pass
+    if not detected:
+        detected = src_root.parent.name if src_root.name.lower() == "src" else src_root.name
+    return detected, local_mod_dir
+
+
+def discover_mod_xml_targets(
+    mod_root: Path,
+    mod_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Discover compilable XML assets in an unpacked mod root:
+      - <src_root>/Menu/*.meme.xml -> <src_root>/Menu/<name>
+      - <src_root>/Mods/<mod_name>/lexiconAll.xml (or <src_root>/lexiconAll.xml) -> lexiconAll.dat
+    """
+    src_root = resolve_unpacked_mod_root(mod_root) or mod_root.resolve()
+    detected_mod, local_mod_dir = _detect_mod_name_for_root(src_root, mod_name)
+
+    targets: List[Dict[str, Any]] = []
+
+    # 1. Menu/*.meme.xml (case-insensitive Menu folder)
+    menu_dir = _find_subdir_ci(src_root, "Menu")
+    if menu_dir is not None:
+        try:
+            xml_files = sorted(
+                (p for p in menu_dir.iterdir() if p.is_file() and p.name.lower().endswith(".meme.xml")),
+                key=lambda p: p.name.lower(),
+            )
+        except OSError:
+            xml_files = []
+        for xml_p in xml_files:
+            # Strip both '.xml' and '.meme'
+            out_name = xml_p.name[:-len(".meme.xml")]
+            if not out_name:
+                continue
+            out_p = xml_p.with_name(out_name)
+            up_to_date = out_p.is_file() and xml_p.stat().st_mtime <= out_p.stat().st_mtime
+            targets.append({
+                "kind": "menu",
+                "name": xml_p.name,
+                "source": str(xml_p.resolve()),
+                "output": str(out_p.resolve()),
+                "up_to_date": up_to_date,
+            })
+
+    # 2. Mods/<mod_name>/lexiconAll.xml (fallback: <src_root>/lexiconAll.xml)
+    lex_xml: Optional[Path] = None
+    if local_mod_dir is not None:
+        lex_xml = _find_file_ci(local_mod_dir, "lexiconAll.xml")
+    if lex_xml is None:
+        lex_xml = _find_file_ci(src_root, "lexiconAll.xml")
+    if lex_xml is not None:
+        out_p = lex_xml.with_suffix(".dat")
+        up_to_date = out_p.is_file() and lex_xml.stat().st_mtime <= out_p.stat().st_mtime
+        targets.append({
+            "kind": "lexicon",
+            "name": lex_xml.name,
+            "source": str(lex_xml.resolve()),
+            "output": str(out_p.resolve()),
+            "up_to_date": up_to_date,
+        })
+
+    return {
+        "mod_root": str(src_root),
+        "mod_name": detected_mod,
+        "targets": targets,
+        "total_targets": len(targets),
+        "stale_count": sum(1 for t in targets if not t["up_to_date"]),
+    }
+
+
+def compile_mod_xmls(
+    bridge: RfaBridge,
+    mod_root: Path,
+    mod_name: Optional[str] = None,
+    only_changed: bool = True,
+) -> Dict[str, Any]:
+    """
+    Compile lexiconAll.xml -> lexiconAll.dat and Menu/*.meme.xml -> binary MemeFile(s)
+    using the external BF1942-Extraction-Readout-Scripts subprocess (no python-lzo required).
+    """
+    disc = discover_mod_xml_targets(mod_root, mod_name=mod_name)
+    to_compile: List[Dict[str, str]] = []
+    skipped: List[Dict[str, Any]] = []
+
+    for t in disc["targets"]:
+        if only_changed and t["up_to_date"]:
+            skipped.append({
+                "kind": t["kind"],
+                "name": t["name"],
+                "source": t["source"],
+                "output": t["output"],
+            })
+        else:
+            to_compile.append({
+                "kind": t["kind"],
+                "source": t["source"],
+                "output": t["output"],
+            })
+
+    res = bridge.compile_xml_files(to_compile) if to_compile else {"compiled": [], "errors": []}
+    return {
+        "mod_root": disc["mod_root"],
+        "mod_name": disc["mod_name"],
+        "only_changed": only_changed,
+        "total_targets": disc["total_targets"],
+        "compiled": res.get("compiled", []),
+        "skipped_up_to_date": skipped,
+        "errors": res.get("errors", []),
+    }
+
+
+def _collect_manifest_files(local_mod_dir: Path) -> Tuple[List[Tuple[str, Path]], List[Tuple[str, Path]]]:
+    """
+    Split files under <src_root>/Mods/<ModName>/ into:
+      - loose_manifest: [(rel_posix, disk_path), ...] excluding Archives/, logs/, lexiconAll.xml, and junk
+      - hybrid_rfas: [(rel_under_archives_posix, disk_path), ...] for pre-packed .rfa files in Archives/
+    """
+    loose_manifest: List[Tuple[str, Path]] = []
+    hybrid_rfas: List[Tuple[str, Path]] = []
+    base = local_mod_dir.resolve()
+
+    for root, dirs, files in os.walk(base):
+        root_p = Path(root)
+        rel_root = root_p.relative_to(base)
+        top_part = rel_root.parts[0].lower() if rel_root.parts else ""
+
+        # Prune junk dirs and logs/
+        if not rel_root.parts:
+            dirs[:] = sorted(
+                d for d in dirs
+                if d.lower() not in JUNK_DIR_NAMES and d.lower() != "logs"
+            )
+        else:
+            dirs[:] = sorted(d for d in dirs if d.lower() not in JUNK_DIR_NAMES)
+
+        for fname in sorted(files):
+            fpath = root_p / fname
+            rel_posix = fpath.relative_to(base).as_posix()
+            if is_junk_pack_path(rel_posix):
+                continue
+            if top_part == "archives":
+                if fname.lower().endswith(".rfa"):
+                    rel_arch = Path(rel_posix).relative_to(rel_root.parts[0]).as_posix()
+                    hybrid_rfas.append((rel_arch, fpath))
+                continue
+            if not rel_root.parts and fname.lower() == "lexiconall.xml":
+                continue
+            loose_manifest.append((rel_posix, fpath))
+
+    loose_manifest.sort(key=lambda pair: pair[0].lower())
+    hybrid_rfas.sort(key=lambda pair: pair[0].lower())
+    return loose_manifest, hybrid_rfas
+
+
+def plan_mod_pack(
+    mod_root: Path,
+    mod_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Inspect an unpacked/hybrid BF1942 mod dev root and build a deterministic packing plan:
+      - Canonical top-level archives (objects, menu, standardmesh, texture, sound, animations, ...)
+      - bf1942/game -> Archives/bf1942/game.rfa
+      - bf1942/levels/<Level> -> Archives/bf1942/levels/<Level>.rfa
+      - Loose manifest files & pre-packed hybrid .rfa files under Mods/<ModName>/
+      - Compilable XML assets (lexiconAll.xml, Menu/*.meme.xml)
+    """
+    src_root = resolve_unpacked_mod_root(mod_root) or mod_root.resolve()
+    detected_mod, local_mod_dir = _detect_mod_name_for_root(src_root, mod_name)
+
+    archives: List[Dict[str, Any]] = []
+
+    # 1. Canonical top-level archive directories (safe whitelist — never packs .git/backup/build/docs)
+    try:
+        top_dirs = sorted(
+            (d for d in src_root.iterdir() if d.is_dir() and d.name.lower() in CANONICAL_MOD_ARCHIVE_DIR_SET),
+            key=lambda p: p.name.lower(),
+        )
+    except OSError:
+        top_dirs = []
+
+    for d in top_dirs:
+        exclude_meme_xml = d.name.lower() == "menu"
+        pairs, skipped = collect_packable_files(d, vfs_prefix=d.name)
+        if exclude_meme_xml:
+            pairs = [(ip, dp) for ip, dp in pairs if not ip.lower().endswith(".meme.xml")]
+        if not pairs and not exclude_meme_xml:
+            continue
+        archives.append({
+            "key": d.name.lower(),
+            "label": d.name,
+            "kind": "core",
+            "source_dir": str(d.resolve()),
+            "rel_archive": f"{d.name}.rfa",
+            "vfs_prefix": d.name,
+            "exclude_meme_xml": exclude_meme_xml,
+            "file_count": len(pairs),
+            "skipped_junk_count": len(skipped),
+        })
+
+    # 2. bf1942/game -> Archives/bf1942/game.rfa
+    bf_dir = _find_subdir_ci(src_root, "bf1942")
+    if bf_dir is not None:
+        game_dir = _find_subdir_ci(bf_dir, "game")
+        if game_dir is not None:
+            pairs, skipped = collect_packable_files(game_dir, vfs_prefix="bf1942/game")
+            if pairs:
+                archives.append({
+                    "key": "bf1942/game",
+                    "label": "bf1942/game",
+                    "kind": "core",
+                    "source_dir": str(game_dir.resolve()),
+                    "rel_archive": "bf1942/game.rfa",
+                    "vfs_prefix": "bf1942/game",
+                    "exclude_meme_xml": False,
+                    "file_count": len(pairs),
+                    "skipped_junk_count": len(skipped),
+                })
+
+        # 3. bf1942/levels/<Level> -> Archives/bf1942/levels/<Level>.rfa
+        levels_dir = _find_subdir_ci(bf_dir, "levels")
+        if levels_dir is not None:
+            try:
+                level_dirs = sorted(
+                    (d for d in levels_dir.iterdir() if d.is_dir() and d.name.lower() not in JUNK_DIR_NAMES),
+                    key=lambda p: p.name.lower(),
+                )
+            except OSError:
+                level_dirs = []
+            for ld in level_dirs:
+                vfs_prefix = f"bf1942/levels/{ld.name}"
+                pairs, skipped = collect_packable_files(ld, vfs_prefix=vfs_prefix)
+                if not pairs:
+                    continue
+                archives.append({
+                    "key": vfs_prefix.lower(),
+                    "label": ld.name,
+                    "kind": "level",
+                    "source_dir": str(ld.resolve()),
+                    "rel_archive": f"bf1942/levels/{ld.name}.rfa",
+                    "vfs_prefix": vfs_prefix,
+                    "exclude_meme_xml": False,
+                    "file_count": len(pairs),
+                    "skipped_junk_count": len(skipped),
+                })
+
+    # 4. Loose manifest files & hybrid pre-packed RFAs under Mods/<ModName>/
+    manifest_files: List[Tuple[str, Path]] = []
+    hybrid_rfas: List[Tuple[str, Path]] = []
+    if local_mod_dir is not None:
+        manifest_files, hybrid_rfas = _collect_manifest_files(local_mod_dir)
+
+    xml_info = discover_mod_xml_targets(src_root, mod_name=detected_mod)
+
+    return {
+        "mod_root": str(src_root),
+        "mod_name": detected_mod,
+        "archives": archives,
+        "core_archive_count": sum(1 for a in archives if a["kind"] == "core"),
+        "level_archive_count": sum(1 for a in archives if a["kind"] == "level"),
+        "manifest_dir": str(local_mod_dir.resolve()) if local_mod_dir is not None else "",
+        "manifest_file_count": len(manifest_files),
+        "hybrid_rfas": [
+            {"rel_archive": rel_a, "source": str(p.resolve()), "size": p.stat().st_size}
+            for rel_a, p in hybrid_rfas
+        ],
+        "xml_targets": xml_info["targets"],
+        "xml_stale_count": xml_info["stale_count"],
+    }
+
+
+def _matches_only_filter(arch: Dict[str, Any], wanted: Set[str]) -> bool:
+    candidates = {
+        arch["key"].lower(),
+        arch["label"].lower(),
+        arch["rel_archive"].lower(),
+        Path(arch["rel_archive"]).stem.lower(),
+    }
+    return bool(candidates & wanted)
+
+
+def pack_mod_release(
+    bridge: RfaBridge,
+    mod_root: Path,
+    dest_mod_dir: Path,
+    mod_name: Optional[str] = None,
+    only_keys: Optional[List[str]] = None,
+    include_levels: bool = True,
+    copy_manifest: bool = True,
+    copy_hybrid_rfas: bool = True,
+    compile_xml: bool = True,
+    only_changed_xml: bool = True,
+    compressed: bool = True,
+) -> Dict[str, Any]:
+    """
+    Safely pack an unpacked or hybrid BF1942 mod into dest_mod_dir (without rmtree-ing existing files):
+      1. Optionally compiles lexiconAll.xml and Menu/*.meme.xml first.
+      2. Atomically packs selected core & level .rfa archives into <dest_mod_dir>/Archives/.
+      3. Copies loose manifest files from Mods/<ModName>/ (excluding logs/, Archives/, lexiconAll.xml, junk).
+      4. Preserves untouched hybrid .rfa files from Mods/<ModName>/Archives/ that were not freshly packed.
+    """
+    src_root = resolve_unpacked_mod_root(mod_root) or mod_root.resolve()
+    detected_mod, local_mod_dir = _detect_mod_name_for_root(src_root, mod_name)
+    out_mod = dest_mod_dir.resolve()
+
+    # 1. Optional XML compilation before scanning Menu/ and Mods/<ModName>/
+    xml_report: Optional[Dict[str, Any]] = None
+    if compile_xml:
+        xml_report = compile_mod_xmls(
+            bridge,
+            src_root,
+            mod_name=detected_mod,
+            only_changed=only_changed_xml,
+        )
+        if xml_report.get("errors"):
+            first = xml_report["errors"][0]
+            raise RfaBridgeError(
+                "XML_COMPILE_ERROR",
+                f"Failed to compile {first.get('kind')} XML '{first.get('source')}': {first.get('error')}",
+            )
+
+    # 2. Re-plan after XML compilation so freshly built Menu binaries & lexiconAll.dat are picked up
+    plan = plan_mod_pack(src_root, mod_name=detected_mod)
+    wanted_set = {k.strip().replace("\\", "/").lower() for k in (only_keys or []) if k.strip()}
+
+    selected_archives: List[Dict[str, Any]] = []
+    for arch in plan["archives"]:
+        if wanted_set:
+            if not _matches_only_filter(arch, wanted_set):
+                continue
+        else:
+            if not include_levels and arch["kind"] == "level":
+                continue
+        selected_archives.append(arch)
+
+    # 3. Collect file pairs for each selected archive and pack in a single batched subprocess
+    pack_jobs: List[Dict[str, Any]] = []
+    packed_rel_archives_lower: Set[str] = set()
+    skipped_empty: List[str] = []
+
+    for arch in selected_archives:
+        pairs, _ = collect_packable_files(Path(arch["source_dir"]), vfs_prefix=arch["vfs_prefix"])
+        if arch.get("exclude_meme_xml"):
+            pairs = [(ip, dp) for ip, dp in pairs if not ip.lower().endswith(".meme.xml")]
+        if not pairs:
+            skipped_empty.append(arch["key"])
+            continue
+        dest_rfa = out_mod / "Archives" / Path(arch["rel_archive"])
+        pack_jobs.append({
+            "key": arch["key"],
+            "dest_path": dest_rfa,
+            "compressed": compressed,
+            "files": pairs,
+        })
+        packed_rel_archives_lower.add(arch["rel_archive"].replace("\\", "/").lower())
+
+    packed_results = bridge.pack_multi_files(pack_jobs).get("archives", []) if pack_jobs else []
+
+    # 4. Copy loose manifest files & untouched hybrid RFAs from Mods/<ModName>/
+    copied_manifest: List[str] = []
+    copied_hybrid: List[Dict[str, Any]] = []
+
+    if local_mod_dir is not None and (copy_manifest or copy_hybrid_rfas):
+        loose_manifest, hybrid_rfas = _collect_manifest_files(local_mod_dir)
+        if copy_manifest:
+            for rel_posix, src_p in loose_manifest:
+                dst_p = out_mod / Path(rel_posix)
+                dst_p.parent.mkdir(parents=True, exist_ok=True)
+                tmp_p = Path(str(dst_p) + ".bf42tmp")
+                shutil.copy2(src_p, tmp_p)
+                os.replace(tmp_p, dst_p)
+                copied_manifest.append(rel_posix)
+
+        if copy_hybrid_rfas:
+            for rel_arch, src_p in hybrid_rfas:
+                if rel_arch.replace("\\", "/").lower() in packed_rel_archives_lower:
+                    continue
+                dst_p = out_mod / "Archives" / Path(rel_arch)
+                # Avoid copying a file onto itself if dest_mod_dir == local_mod_dir
+                try:
+                    if dst_p.resolve() == src_p.resolve():
+                        continue
+                except OSError:
+                    pass
+                dst_p.parent.mkdir(parents=True, exist_ok=True)
+                tmp_p = Path(str(dst_p) + ".bf42tmp")
+                shutil.copy2(src_p, tmp_p)
+                os.replace(tmp_p, dst_p)
+                copied_hybrid.append({
+                    "rel_archive": rel_arch,
+                    "dest_path": str(dst_p.resolve()),
+                    "size": dst_p.stat().st_size,
+                })
+
+    total_files_packed = sum(int(r.get("file_count", 0)) for r in packed_results)
+    total_bytes = sum(int(r.get("size", 0)) for r in packed_results) + sum(
+        int(h.get("size", 0)) for h in copied_hybrid
+    )
+
+    return {
+        "mod_root": str(src_root),
+        "mod_name": detected_mod,
+        "dest_mod_dir": str(out_mod),
+        "compressed": compressed,
+        "xml_compile": xml_report,
+        "packed_archives": packed_results,
+        "skipped_empty_archives": skipped_empty,
+        "copied_manifest_files": copied_manifest,
+        "copied_hybrid_rfas": copied_hybrid,
+        "total_archives": len(packed_results),
+        "total_files_packed": total_files_packed,
+        "total_bytes": total_bytes,
     }

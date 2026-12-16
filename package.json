@@ -71,6 +71,16 @@
                 "category": "BF1942"
             },
             {
+                "command": "bf1942.packMod",
+                "title": "Pack Mod (Full Release)...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.compileModXml",
+                "title": "Compile Lexicon & Menu XMLs...",
+                "category": "BF1942"
+            },
+            {
                 "command": "bf1942.manageBackups",
                 "title": "Manage / Clean Backups...",
                 "category": "BF1942"
