@@ -21,7 +21,7 @@
             "command": "node",
             "args": [
                 "-e",
-                "const cp = require('child_process'); const pkg = require('./package.json'); const vsix = `builds/${pkg.name}-${pkg.version}.vsix`; console.log('Installing ' + vsix + '...'); const r = cp.spawnSync('code', ['--install-extension', vsix, '--force'], { stdio: 'inherit', shell: true }); process.exit(r.status || 0);"
+                "const cp = require('child_process'); const pkg = require('./package.json'); const vsix = `builds/${pkg.name}-${pkg.version}.vsix`; let ok = 0; for (const cli of ['code', 'antigravity-ide']) { const check = cp.spawnSync(cli, ['--version'], { stdio: 'ignore', shell: true }); if (check.status === 0) { console.log(`Installing ${vsix} into ${cli}...`); const r = cp.spawnSync(cli, ['--install-extension', vsix, '--force'], { stdio: 'inherit', shell: true }); if (r.status === 0) ok++; } } if (ok === 0) { console.error('Neither code nor antigravity-ide CLI was found on PATH.'); process.exit(1); }"
             ],
             "dependsOn": [
                 "Package BF1942 VSIX"

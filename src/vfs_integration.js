@@ -1747,6 +1747,12 @@ function createVfsController(vscode, context) {
             detail: state.currentLevelDir ? `Active: ${state.currentLevelDir}` : "Choose any unpacked BF1942 map directory",
             action: "pick-level-dir"
         });
+        items.push({
+            label: "$(gear) Configure Paths, Engine & Storage...",
+            description: "Game folder, Readout Scripts, Python, Backups & Operation Log",
+            detail: "Open the single-page Configuration & Storage dashboard",
+            action: "configure-paths"
+        });
 
         const mods = cfg.gameInstallPath ? listInstalledModsFast(cfg.gameInstallPath) : [];
         if (mods.length > 0) {
@@ -1763,12 +1769,6 @@ function createVfsController(vscode, context) {
                     modFolder: m.folder
                 });
             }
-        } else if (!cfg.gameInstallPath) {
-            items.push({
-                label: "$(gear) Configure BF1942 Install Folder...",
-                description: "Needed to list installed Mods/*.rfa",
-                action: "configure-paths"
-            });
         }
 
         const title = state.currentModRoot
