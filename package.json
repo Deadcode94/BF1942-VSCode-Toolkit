@@ -10,16 +10,7 @@
     },
     "main": "./src/extension.js",
     "activationEvents": [
-        "onLanguage:bf1942",
-        "onLanguage:bf1942-ssc",
-        "onLanguage:bf1942-rs",
-        "onLanguage:rust",
-        "onCommand:bf1942.scaffoldNew",
-        "onCommand:bf1942.configurePaths",
-        "onCommand:bf1942.selectMod",
-        "onCommand:bf1942.checkLevel",
-        "onCommand:bf1942.clearCache",
-        "onCommand:bf1942.auditModLevels"
+        "onLanguage:rust"
     ],
     "categories": [
         "Programming Languages",
