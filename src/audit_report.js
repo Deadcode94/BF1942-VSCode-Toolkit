@@ -334,7 +334,8 @@ function buildAuditReportHtml(report) {
             </div>
         </div>
         <div class="actions">
-            <button id="btn-problems" title="Push currently filtered findings into VS Code's Problems panel">Send Filtered to Problems</button>
+            <button id="btn-problems" title="Pin currently filtered findings into VS Code's Problems panel (persists as you click through files and updates live on save)">Send Filtered to Problems</button>
+            <button id="btn-clear-problems" title="Clear pinned BF1942 Audit findings from the Problems panel">Clear Audit Problems</button>
             <button id="btn-expand">Expand All</button>
             <button id="btn-collapse">Collapse All</button>
             <button id="btn-md" title="Open this report as a Markdown document">Open as Markdown</button>
@@ -515,6 +516,9 @@ function buildAuditReportHtml(report) {
         }
         vscode.postMessage({ type: "sendToProblems", diagnostics: filteredAll });
     });
+    document.getElementById("btn-clear-problems").addEventListener("click", () => {
+        vscode.postMessage({ type: "clearAuditProblems" });
+    });
     document.getElementById("btn-expand").addEventListener("click", () => {
         for (const el of document.querySelectorAll("details.level-card")) el.open = true;
     });
@@ -558,6 +562,8 @@ function showAuditReportPanel(vscode, report, callbacks) {
             await callbacks.openLocation(msg);
         } else if (msg.type === "sendToProblems" && callbacks && typeof callbacks.sendToProblems === "function") {
             await callbacks.sendToProblems(msg.diagnostics || []);
+        } else if (msg.type === "clearAuditProblems" && callbacks && typeof callbacks.clearAuditProblems === "function") {
+            await callbacks.clearAuditProblems();
         } else if (msg.type === "exportMarkdown" && callbacks && typeof callbacks.exportMarkdown === "function") {
             await callbacks.exportMarkdown();
         }

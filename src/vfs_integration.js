@@ -1082,6 +1082,7 @@ function formatAuditMarkdownReport(report) {
 
 function createVfsController(vscode, context) {
     const diagnosticCollection = vscode.languages.createDiagnosticCollection("bf1942");
+    const auditDiagnosticCollection = vscode.languages.createDiagnosticCollection("bf1942-audit");
     const outputChannel = vscode.window.createOutputChannel("BF1942 Toolkit");
     const statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     statusBarItem.command = "bf1942.selectMod";
@@ -1103,6 +1104,7 @@ function createVfsController(vscode, context) {
         symbols: null,
         symbolsKey: "",
         lastSummary: null,
+        hasAuditProblems: false,
         isBusy: false,
         busyText: "",
         activeChild: null,
@@ -1317,6 +1319,7 @@ function createVfsController(vscode, context) {
             `Active Mod: ${state.activeMod}`,
             state.currentModRoot ? `Unpacked Mod Root: ${state.currentModRoot}` : null,
             state.currentLevelName ? `Active Level: ${state.currentLevelName}` : (state.currentModRoot ? "Editing Mod Objects / Game Scripts" : "Standalone Script Mode"),
+            state.hasAuditProblems ? "Pinned Audit Problems: Active (run 'BF1942: Clear Audit Problems' to dismiss)" : null,
             getWorkspaceDevEnvOverride() ? "Dev Environment: Manual Override" : "Dev Environment: Auto-Detected",
             "Click to switch Mod or Dev Environment (Ctrl+Shift+P: BF1942: Select Active Mod / Dev Environment)"
         ].filter(Boolean);
@@ -1378,7 +1381,7 @@ function createVfsController(vscode, context) {
         return args;
     }
 
-    function applyDiagnosticList(diags) {
+    function buildDiagnosticsByUri(diags, sourceLabel = "BF1942") {
         const byUri = new Map();
         const items = Array.isArray(diags) ? diags : [];
 
@@ -1404,21 +1407,71 @@ function createVfsController(vscode, context) {
             else if (d.severity === "INFO") sev = vscode.DiagnosticSeverity.Information;
 
             const diag = new vscode.Diagnostic(range, d.message || d.code || "BF1942 issue", sev);
-            diag.source = "BF1942";
+            diag.source = sourceLabel;
             diag.code = d.code || "BF42";
             byUri.get(key).list.push(diag);
         }
+        return byUri;
+    }
 
-        // Active-level scoping: clear diagnostics from any previously viewed level so Problems never mix levels
+    function applyDiagnosticList(diags) {
+        const byUri = buildDiagnosticsByUri(diags, "BF1942");
+        // Active-level scoping: clear live diagnostics from previously viewed level,
+        // without touching pinned auditDiagnosticCollection or duplicating its URIs.
         diagnosticCollection.clear();
         for (const { uri, list } of byUri.values()) {
+            if (state.hasAuditProblems && auditDiagnosticCollection.has(uri)) {
+                continue;
+            }
             diagnosticCollection.set(uri, list);
         }
         return byUri.size;
     }
 
-    function applyDiagnosticsFromPayload(payload) {
-        applyDiagnosticList(Array.isArray(payload.diagnostics) ? payload.diagnostics : []);
+    function applyAuditDiagnosticList(diags) {
+        const byUri = buildDiagnosticsByUri(diags, "BF1942 Audit");
+        diagnosticCollection.clear();
+        auditDiagnosticCollection.clear();
+        for (const { uri, list } of byUri.values()) {
+            auditDiagnosticCollection.set(uri, list);
+        }
+        state.hasAuditProblems = byUri.size > 0;
+        updateStatusBar();
+        return byUri.size;
+    }
+
+    function clearAuditProblemsCommand() {
+        auditDiagnosticCollection.clear();
+        state.hasAuditProblems = false;
+        updateStatusBar();
+        vscode.window.showInformationMessage("BF1942: Cleared pinned Audit Problems.");
+    }
+
+    function applyDiagnosticsFromPayload(payload, options = {}) {
+        const diags = Array.isArray(payload.diagnostics) ? payload.diagnostics : [];
+        if (options.fromSave && state.hasAuditProblems) {
+            // Live-update any files that were pinned in auditDiagnosticCollection when the user fixes & saves them!
+            const freshByUri = buildDiagnosticsByUri(diags, "BF1942 Audit");
+            const savedUri = options.savedDocUri || null;
+            if (savedUri && auditDiagnosticCollection.has(savedUri)) {
+                const hit = freshByUri.get(savedUri.toString());
+                if (hit && hit.list.length > 0) {
+                    auditDiagnosticCollection.set(savedUri, hit.list);
+                } else {
+                    auditDiagnosticCollection.delete(savedUri);
+                }
+            }
+            for (const { uri, list } of freshByUri.values()) {
+                if (auditDiagnosticCollection.has(uri)) {
+                    auditDiagnosticCollection.set(uri, list);
+                }
+            }
+            let remaining = 0;
+            auditDiagnosticCollection.forEach(() => { remaining++; });
+            state.hasAuditProblems = remaining > 0;
+            updateStatusBar();
+        }
+        applyDiagnosticList(diags);
     }
 
     async function runCheck(docOrNull, options = {}) {
@@ -1526,7 +1579,10 @@ function createVfsController(vscode, context) {
 
             if (payload.summary) {
                 state.lastSummary = payload.summary;
-                applyDiagnosticsFromPayload(payload);
+                applyDiagnosticsFromPayload(payload, {
+                    fromSave: Boolean(options.fromSave),
+                    savedDocUri: doc ? doc.uri : null
+                });
                 const cacheSummary = (payload.cache || [])
                     .map((c) => `${c.layer}:${c.cache_hit ? "cache" : "built"}`)
                     .join(", ");
@@ -2396,21 +2452,24 @@ function createVfsController(vscode, context) {
                 }
 
                 if (autoApplySingleLevelSquigglies && Array.isArray(payload.results) && payload.results.length === 1) {
-                    applyDiagnosticList(payload.results[0].diagnostics || []);
+                    applyAuditDiagnosticList(payload.results[0].diagnostics || []);
                 }
 
                 showAuditReportPanel(vscode, payload, {
                     openLocation: async (loc) => {
-                        if (Array.isArray(loc.levelDiagnostics) && loc.levelDiagnostics.length > 0) {
+                        if (!state.hasAuditProblems && Array.isArray(loc.levelDiagnostics) && loc.levelDiagnostics.length > 0) {
                             applyDiagnosticList(loc.levelDiagnostics);
                         }
                         await openAuditLocation(loc, vscode.ViewColumn.Active);
                     },
                     sendToProblems: async (diags) => {
-                        const fileCount = applyDiagnosticList(diags);
+                        const fileCount = applyAuditDiagnosticList(diags);
                         vscode.window.showInformationMessage(
-                            `BF1942: Sent ${Array.isArray(diags) ? diags.length : 0} finding(s) across ${fileCount} file(s) to the Problems panel.`
+                            `BF1942: Pinned ${Array.isArray(diags) ? diags.length : 0} Audit finding(s) across ${fileCount} file(s) to the Problems panel. They will stay while you click through files and update live as you save.`
                         );
+                    },
+                    clearAuditProblems: async () => {
+                        clearAuditProblemsCommand();
                     },
                     exportMarkdown: async () => {
                         const md = formatAuditMarkdownReport(payload);
@@ -2497,11 +2556,21 @@ function createVfsController(vscode, context) {
         }
 
         if (modRootInfo) {
+            const sameModRootAlreadyIndexed =
+                Boolean(state.symbols) &&
+                state.currentModRoot === modRootInfo.modRoot &&
+                !levelInfo;
             state.activeMod = modRootInfo.modName;
             state.currentModRoot = modRootInfo.modRoot;
             state.currentLevelDir = levelInfo ? levelInfo.levelDir : null;
             state.currentLevelName = levelInfo ? levelInfo.levelName : null;
             updateStatusBar();
+
+            // If this file is already pinned in Audit Problems and the mod root symbols are
+            // already loaded, skip re-running bf42_tool.py on tab click (0ms switching, preserves Problems!).
+            if (sameModRootAlreadyIndexed && state.hasAuditProblems && auditDiagnosticCollection.has(doc.uri)) {
+                return;
+            }
 
             const rootTag = `MODROOT::${modRootInfo.modRoot}`;
             const wantedKey = levelInfo
@@ -2643,6 +2712,7 @@ function createVfsController(vscode, context) {
     const subCmdCheck = vscode.commands.registerCommand("bf1942.checkLevel", () => runCheck(null, { silent: false }));
     const subCmdClear = vscode.commands.registerCommand("bf1942.clearCache", clearCacheCommand);
     const subCmdAudit = vscode.commands.registerCommand("bf1942.auditModLevels", auditModLevelsCommand);
+    const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
     const subCmdOpenRfaLink = vscode.commands.registerCommand("bf1942.openRfaLink", async (arg) => {
         if (arg && typeof arg === "object") {
@@ -2692,7 +2762,7 @@ function createVfsController(vscode, context) {
         if (state.saveTimer) clearTimeout(state.saveTimer);
         state.saveTimer = setTimeout(() => {
             state.saveTimer = null;
-            runCheck(doc, { silent: true });
+            runCheck(doc, { silent: true, fromSave: true });
         }, 300);
     });
 
@@ -2708,8 +2778,8 @@ function createVfsController(vscode, context) {
     });
 
     context.subscriptions.push(
-        diagnosticCollection, outputChannel, statusBarItem,
-        subRfaProvider, subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdBrowse,
+        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem,
+        subRfaProvider, subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdClearAudit, subCmdBrowse,
         subCmdOpenRfaLink, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );

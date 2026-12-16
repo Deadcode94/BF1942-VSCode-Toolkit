@@ -56,6 +56,11 @@
                 "category": "BF1942"
             },
             {
+                "command": "bf1942.clearAuditProblems",
+                "title": "Clear Audit Problems",
+                "category": "BF1942"
+            },
+            {
                 "command": "bf1942.configurePaths",
                 "title": "Configure Paths & RFA Engine...",
                 "category": "BF1942"
