@@ -319,14 +319,21 @@ function loadLocalPathsFallback(extensionPath) {
  * so VS Code assigns the right BF1942 language mode (.con/.ssc/.rs) automatically.
  */
 function buildRfaUriComponents(rfaPath, rfaMember, layer) {
+    const resolvedRfa = rfaPath ? path.resolve(String(rfaPath)) : "";
     const cleanMember = String(rfaMember || "").replace(/\\/g, "/").replace(/^\/+/, "");
-    const rfaBase = path.basename(String(rfaPath || ""));
-    const displayLayer = layer || "RFA";
+    const rfaBase = path.basename(resolvedRfa);
+    const rfaInfo = detectModFromRfaPath(resolvedRfa);
+    let displayLayer = layer || "RFA";
+    if (rfaInfo) {
+        displayLayer = rfaInfo.isLevelRfa
+            ? "LEVEL"
+            : (rfaInfo.modName.toLowerCase() === "bf1942" ? "BF1942" : `MOD:${rfaInfo.modName}`);
+    }
     const uriPath = `/${displayLayer}/${rfaBase}/${cleanMember}`;
     const params = new URLSearchParams();
-    params.set("rfa", String(rfaPath || ""));
+    params.set("rfa", resolvedRfa);
     params.set("member", cleanMember);
-    if (layer) params.set("layer", layer);
+    params.set("layer", displayLayer);
     return {
         scheme: RFA_URI_SCHEME,
         path: uriPath,
@@ -1237,13 +1244,22 @@ function createVfsController(vscode, context) {
         return args;
     }
 
-    function applyDiagnosticsFromPayload(payload) {
+    function applyDiagnosticList(diags) {
         const byUri = new Map();
-        const diags = Array.isArray(payload.diagnostics) ? payload.diagnostics : [];
+        const items = Array.isArray(diags) ? diags : [];
 
-        for (const d of diags) {
-            if (!d.abs_path) continue;
-            const fileUri = vscode.Uri.file(d.abs_path);
+        for (const d of items) {
+            let fileUri = null;
+            const absPath = d.abs_path || d.absPath || "";
+            const rfaPath = d.rfa_path || d.rfaPath || "";
+            const rfaMember = d.rfa_member || d.rfaMember || "";
+            if (absPath) {
+                fileUri = vscode.Uri.file(absPath);
+            } else if (rfaPath && rfaMember) {
+                fileUri = vscode.Uri.from(buildRfaUriComponents(rfaPath, rfaMember, "LEVEL"));
+            }
+            if (!fileUri) continue;
+
             const key = fileUri.toString();
             if (!byUri.has(key)) byUri.set(key, { uri: fileUri, list: [] });
 
@@ -1264,6 +1280,11 @@ function createVfsController(vscode, context) {
         for (const { uri, list } of byUri.values()) {
             diagnosticCollection.set(uri, list);
         }
+        return byUri.size;
+    }
+
+    function applyDiagnosticsFromPayload(payload) {
+        applyDiagnosticList(Array.isArray(payload.diagnostics) ? payload.diagnostics : []);
     }
 
     async function runCheck(docOrNull, options = {}) {
@@ -1941,7 +1962,16 @@ function createVfsController(vscode, context) {
 
                 showAuditReportPanel(vscode, payload, {
                     openLocation: async (loc) => {
-                        await openAuditLocation(loc, vscode.ViewColumn.Beside);
+                        if (Array.isArray(loc.levelDiagnostics) && loc.levelDiagnostics.length > 0) {
+                            applyDiagnosticList(loc.levelDiagnostics);
+                        }
+                        await openAuditLocation(loc, vscode.ViewColumn.Active);
+                    },
+                    sendToProblems: async (diags) => {
+                        const fileCount = applyDiagnosticList(diags);
+                        vscode.window.showInformationMessage(
+                            `BF1942: Sent ${Array.isArray(diags) ? diags.length : 0} finding(s) across ${fileCount} file(s) to the Problems panel.`
+                        );
                     },
                     exportMarkdown: async () => {
                         const md = formatAuditMarkdownReport(payload);
@@ -2177,7 +2207,7 @@ function createVfsController(vscode, context) {
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
     const subCmdOpenRfaLink = vscode.commands.registerCommand("bf1942.openRfaLink", async (arg) => {
         if (arg && typeof arg === "object") {
-            await openAuditLocation(arg, vscode.ViewColumn.Beside);
+            await openAuditLocation(arg, vscode.ViewColumn.Active);
         }
     });
     const subMdRfaLinks = vscode.languages.registerDocumentLinkProvider(

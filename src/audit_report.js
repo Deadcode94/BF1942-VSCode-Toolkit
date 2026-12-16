@@ -218,25 +218,43 @@ function buildAuditReportHtml(report) {
         background: var(--vscode-editor-background);
     }
     .diag-row {
-        display: grid;
-        grid-template-columns: 54px 190px minmax(180px, 280px) 1fr;
-        gap: 8px;
-        padding: 5px 12px;
-        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.12));
+        display: flex;
+        flex-wrap: wrap;
         align-items: baseline;
+        column-gap: 8px;
+        row-gap: 2px;
+        padding: 4px 10px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.12));
         font-size: 12px;
+        line-height: 1.4;
     }
     .diag-row:last-child { border-bottom: none; }
-    .sev-ERROR { color: var(--vscode-errorForeground, #f14c4c); font-weight: 700; }
-    .sev-WARN { color: var(--vscode-editorWarning-foreground, #cca700); font-weight: 600; }
-    .sev-INFO { color: var(--vscode-editorInfo-foreground, #3794ff); font-weight: 600; }
+    .diag-row:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.08)); }
+    .sev-pill {
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+        padding: 0 5px;
+        border-radius: 3px;
+        flex: 0 0 auto;
+    }
+    .sev-ERROR {
+        color: var(--vscode-errorForeground, #f14c4c);
+        background: rgba(241, 76, 76, 0.14);
+    }
+    .sev-WARN {
+        color: var(--vscode-editorWarning-foreground, #cca700);
+        background: rgba(204, 167, 0, 0.14);
+    }
+    .sev-INFO {
+        color: var(--vscode-editorInfo-foreground, #3794ff);
+        background: rgba(55, 148, 255, 0.14);
+    }
     .diag-code {
         font-family: var(--vscode-editor-font-family, monospace);
         font-size: 11px;
         color: var(--vscode-descriptionForeground);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        flex: 0 0 auto;
     }
     .loc-link {
         color: var(--vscode-textLink-foreground, #3794ff);
@@ -244,6 +262,7 @@ function buildAuditReportHtml(report) {
         font-family: var(--vscode-editor-font-family, monospace);
         font-size: 12px;
         cursor: pointer;
+        flex: 0 1 auto;
         overflow-wrap: anywhere;
     }
     .loc-link:hover { text-decoration: underline; }
@@ -251,9 +270,13 @@ function buildAuditReportHtml(report) {
         font-family: var(--vscode-editor-font-family, monospace);
         font-size: 12px;
         color: var(--vscode-descriptionForeground);
+        flex: 0 1 auto;
         overflow-wrap: anywhere;
     }
-    .diag-msg { overflow-wrap: anywhere; }
+    .diag-msg {
+        flex: 1 1 260px;
+        overflow-wrap: anywhere;
+    }
     .more-bar {
         padding: 6px 12px;
         text-align: center;
@@ -265,10 +288,6 @@ function buildAuditReportHtml(report) {
         color: var(--vscode-descriptionForeground);
         border: 1px dashed var(--vscode-panel-border, rgba(128,128,128,0.3));
         border-radius: 4px;
-    }
-    @media (max-width: 820px) {
-        .diag-row { grid-template-columns: 52px 1fr; }
-        .diag-code, .diag-msg { grid-column: 1 / -1; }
     }
 </style>
 </head>
@@ -282,6 +301,7 @@ function buildAuditReportHtml(report) {
             </div>
         </div>
         <div class="actions">
+            <button id="btn-problems" title="Push currently filtered findings into VS Code's Problems panel">Send Filtered to Problems</button>
             <button id="btn-expand">Expand All</button>
             <button id="btn-collapse">Collapse All</button>
             <button id="btn-md" title="Open this report as a Markdown document">Open as Markdown</button>
@@ -376,14 +396,15 @@ function buildAuditReportHtml(report) {
                 const locText = esc(d.shortFile) + ":" + esc(d.line);
                 const canOpen = Boolean((d.rfaPath && d.rfaMember) || d.absPath);
                 const locHtml = canOpen
-                    ? '<a class="loc-link" href="#" data-li="' + li + '" data-di="' + di + '" title="Open at line ' + esc(d.line) + ' (side-by-side)">' + locText + '</a>'
+                    ? '<a class="loc-link" href="#" data-li="' + li + '" data-di="' + di + '" title="Open at line ' + esc(d.line) + ' with squigglies">' + locText + '</a>'
                     : '<span class="loc-plain">' + locText + '</span>';
+                const sevShort = d.severity === "ERROR" ? "ERR" : (d.severity === "WARN" ? "WARN" : "INFO");
                 diagHtml +=
                     '<div class="diag-row">' +
-                        '<span class="sev-' + esc(d.severity) + '">' + esc(d.severity) + '</span>' +
-                        '<span class="diag-code" title="' + esc(d.code) + '">' + esc(d.code) + '</span>' +
+                        '<span class="sev-pill sev-' + esc(d.severity) + '">' + sevShort + '</span>' +
+                        '<span class="diag-code">' + esc(d.code) + '</span>' +
                         locHtml +
-                        '<span class="diag-msg">' + esc(d.message) + '</span>' +
+                        '<span class="diag-msg">&mdash; ' + esc(d.message) + '</span>' +
                     '</div>';
             }
 
@@ -428,7 +449,8 @@ function buildAuditReportHtml(report) {
                     rfaPath: d.rfaPath,
                     rfaMember: d.rfaMember,
                     absPath: d.absPath,
-                    line: d.line
+                    line: d.line,
+                    levelDiagnostics: lvl.diagnostics
                 });
             }
             return;
@@ -455,6 +477,15 @@ function buildAuditReportHtml(report) {
         });
     }
 
+    document.getElementById("btn-problems").addEventListener("click", () => {
+        const filteredAll = [];
+        for (const lvl of DATA.levels) {
+            for (const d of lvl.diagnostics) {
+                if (matchesFilter(lvl, d)) filteredAll.push(d);
+            }
+        }
+        vscode.postMessage({ type: "sendToProblems", diagnostics: filteredAll });
+    });
     document.getElementById("btn-expand").addEventListener("click", () => {
         for (const el of document.querySelectorAll("details.level-card")) el.open = true;
     });
@@ -492,6 +523,8 @@ function showAuditReportPanel(vscode, report, callbacks) {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "openLocation" && callbacks && typeof callbacks.openLocation === "function") {
             await callbacks.openLocation(msg);
+        } else if (msg.type === "sendToProblems" && callbacks && typeof callbacks.sendToProblems === "function") {
+            await callbacks.sendToProblems(msg.diagnostics || []);
         } else if (msg.type === "exportMarkdown" && callbacks && typeof callbacks.exportMarkdown === "function") {
             await callbacks.exportMarkdown();
         }
