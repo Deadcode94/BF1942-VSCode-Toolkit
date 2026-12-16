@@ -100,7 +100,20 @@ Every pack, deploy, backup, restore, audit, and debugger launch writes a structu
 
 ---
 
-## 5. Phased Implementation Plan
-- **Stage 3.5A (Core VFS & Workspace Modes):** `--mod-root` 5-layer hybrid VFS + `envmap` path check in `Scripts/tools/bf42_tool.py`; auto-detection + manual Dev Environment selector in `vfs_integration.js`; verified against real unpacked mod repos (*Galactic Conquest* `src/` & *ApacheDevDump* `BFHeroes`/`BF242`).
-- **Stage 3.5B (Safe Validate & Pack + Backups + Audit Log):** Readout-Script packing actions (`pack-level`, `pack-patch`, `pack-mod`, `pack-xml`) in `rfa_bridge.py` + `vfs_integration.js`, `Program Files` writability probe, two-tier backup manager + restore command, and persistent operation audit log.
-- **Stage 3.5C (New Mod Skeleton + One-Click Debugger Runner):** `New Mod Skeleton` wizard in `scaffold.js` + one-click `BF1942_r.exe` launch / headless log capture commands.
+## 5. Enhanced Autocomplete, Symbol Browser & Native `.rfa` Inspector
+
+- **Layered Template Autocomplete (`ObjectTemplate.active` / `addTemplate` / `geometry` / etc.):**
+  - Return `vscode.CompletionList(items, /* isIncomplete = */ truncated)` so VS Code dynamically re-queries as the user types across **all** `3,551+` mod + vanilla templates instead of caching only the first `maxItems` slice.
+  - Strict layer priority via `sortText`: **`0_` Current File (`[THIS FILE]`, including unsaved lines) → `1_` `[LEVEL]` → `2_` `[MOD]` → `3_` `[BF1942]`** (prefix matches before substring matches inside each bucket), with consistent `CompletionItemKind` icons per symbol kind and right-aligned layer badges in `label.description`.
+- **Command Palette Symbol Browser (`BF1942: Browse Templates & Symbols...`):**
+  - Fuzzy-search all indexed `ObjectTemplate`, `GeometryTemplate`, `NetworkableInfo`, and `LodSelector` symbols by name, type, or layer and jump straight to the definition (disk file or `bf1942-rfa://` tab).
+- **Native `.rfa` Archive Inspector (Zero Unpacking Needed):**
+  - **Custom Readonly Editor (`contributes.customEditors` for `*.rfa`):** Opening or double-clicking any `.rfa` directly via `File → Open File...` or VS Code Explorer opens an interactive searchable RFA browser instead of VS Code's binary-file error. Clicking any `.con`/`.inc`/`.ssc`/`.rs`/`.rcm`/`.txt`/`.dif` opens it in a full syntax-highlighted, hover-documented, `Ctrl+Click`-enabled `bf1942-rfa://` tab (and level `.rfa`s offer a one-click **"Check & Index Level"** action).
+  - **Keyboard Quick Pick (`BF1942: Open File from .rfa Archive...`):** Pick Installed Mod → Archive → Fuzzy-search member → Open `bf1942-rfa://` tab.
+
+---
+
+## 6. Phased Implementation Plan
+- **Stage 3.5A (Core VFS, Workspace Modes & Autocomplete/Inspector):** `--mod-root` 5-layer hybrid VFS + `envmap`/`.rcm` check in `Scripts/tools/bf42_tool.py`; auto-detection + manual Dev Environment selector, `CompletionList(isIncomplete)` + `[THIS FILE]`→`[LEVEL]`→`[MOD]`→`[BF1942]` sorting, `Browse Symbols...`, and native `*.rfa` Custom Editor Inspector + `Open File from .rfa Archive...` in `src/`; verified against real unpacked mod repos (*Galactic Conquest* `src/` & *ApacheDevDump* `BFHeroes`/`BF242`).
+- **Stage 3.5B (Safe Validate & Pack + Backups + Audit Log):** Readout-Script packing actions (`pack-level`, `pack-patch`, `pack-mod`, `pack-xml`) in `rfa_bridge.py` + `src/rfa_packer.js`, `Program Files` writability probe, two-tier backup manager (`src/backup_manager.js`) + Manage/Clean/Restore UI, and persistent operation audit log (`src/operation_log.js`).
+- **Stage 3.5C (New Mod Skeleton + One-Click Debugger Runner):** `New Mod Skeleton` wizard in `src/scaffold.js` + one-click `BF1942_r.exe` launch / headless `+dedicated 1` log capture commands (`src/debug_runner.js`).
