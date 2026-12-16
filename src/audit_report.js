@@ -12,16 +12,17 @@ function escapeHtml(text) {
 }
 
 function shortenDiagnosticFile(rawFile) {
-    return String(rawFile || "").replace(/^\[LEVEL(?::[^\]]+)?\]\//i, "");
+    return String(rawFile || "").replace(/^\[[^\]]+\]\//i, "");
 }
 
 /**
  * Flatten audit report diagnostics into a clean, serializable structure for the Webview UI.
  */
 function prepareAuditViewData(report) {
+    const auditKind = (report && report.audit_kind === "mod") ? "mod" : "levels";
     const modeLabels = {
         deps: "Cross-Level Dependencies Only",
-        errors: "Errors & Cross-Level Dependencies",
+        errors: auditKind === "mod" ? "Errors Only" : "Errors & Cross-Level Dependencies",
         all: "Full Check (Errors & Warnings)"
     };
     const results = Array.isArray(report && report.results) ? report.results : [];
@@ -47,10 +48,13 @@ function prepareAuditViewData(report) {
 
     const depGraph = Array.isArray(report && report.dependency_graph) ? report.dependency_graph : [];
     return {
+        auditKind,
         mod: String((report && report.mod) || "bf1942"),
         source: String((report && report.source) || ""),
         mode: String((report && report.mode) || "deps"),
         modeLabel: modeLabels[report && report.mode] || String((report && report.mode) || "deps"),
+        scriptsScanned: Number(report && report.scripts_scanned) || 0,
+        overridesCount: Number(report && report.overrides_count) || 0,
         totalLevels: Number(report && report.total_levels) || 0,
         levelsWithIssues: Number(report && report.levels_with_issues) || 0,
         levelsWithCrossDeps: Number(report && report.levels_with_cross_deps) || 0,
@@ -64,7 +68,24 @@ function prepareAuditViewData(report) {
 function buildAuditReportHtml(report) {
     const nonce = crypto.randomBytes(16).toString("hex");
     const viewData = prepareAuditViewData(report);
+    const isModAudit = viewData.auditKind === "mod";
+    const headingTitle = isModAudit ? "BF1942 Mod Audit (Objects & Scripts)" : "BF1942 Level Audit";
+    const searchPlaceholder = isModAudit
+        ? "Filter by category (e.g. Objects/Vehicles), file, diagnostic code, or message..."
+        : "Filter by level, file, diagnostic code (e.g. MISSING_TEMPLATE, BAD_ENVMAP_PREFIX), or message...";
     const safeJson = JSON.stringify(viewData).replace(/</g, "\\u003c");
+    const statCardsHtml = isModAudit
+        ? `<div class="stat-card"><div class="stat-label">Scripts Scanned</div><div class="stat-val">${viewData.scriptsScanned}</div></div>
+        <div class="stat-card"><div class="stat-label">Categories w/ Issues</div><div class="stat-val">${viewData.levelsWithIssues}</div></div>
+        <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
+        <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
+        <div class="stat-card"><div class="stat-label">Vanilla Overrides</div><div class="stat-val">${viewData.overridesCount}</div></div>`
+        : `<div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
+        <div class="stat-card"><div class="stat-label">Levels w/ Findings</div><div class="stat-val">${viewData.levelsWithIssues}</div></div>
+        <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
+        <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
+        <div class="stat-card"><div class="stat-label">Cross-Level Deps</div><div class="stat-val">${viewData.levelsWithCrossDeps}</div></div>`;
+    const crossChipHtml = isModAudit ? "" : `<button class="chip" data-filter="CROSS">Cross-Deps</button>`;
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -294,7 +315,7 @@ function buildAuditReportHtml(report) {
 <body>
     <div class="header">
         <div>
-            <h1>BF1942 Mod Level Audit — <code>${escapeHtml(viewData.mod)}</code></h1>
+            <h1>${headingTitle} — <code>${escapeHtml(viewData.mod)}</code></h1>
             <div class="meta">
                 <span>Mode: <strong>${escapeHtml(viewData.modeLabel)}</strong></span>
                 <span>Source: <code>${escapeHtml(viewData.source)}</code></span>
@@ -309,21 +330,17 @@ function buildAuditReportHtml(report) {
     </div>
 
     <div class="summary-bar">
-        <div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
-        <div class="stat-card"><div class="stat-label">Levels w/ Findings</div><div class="stat-val">${viewData.levelsWithIssues}</div></div>
-        <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
-        <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
-        <div class="stat-card"><div class="stat-label">Cross-Level Deps</div><div class="stat-val">${viewData.levelsWithCrossDeps}</div></div>
+        ${statCardsHtml}
     </div>
 
     <div id="dep-section"></div>
 
     <div class="toolbar">
-        <input id="search" type="search" placeholder="Filter by level, file, diagnostic code (e.g. MISSING_TEMPLATE, BAD_ENVMAP_PREFIX), or message..." />
+        <input id="search" type="search" placeholder="${escapeHtml(searchPlaceholder)}" />
         <button class="chip active" data-filter="all">All</button>
         <button class="chip" data-filter="ERROR">Errors</button>
         <button class="chip" data-filter="WARN">Warnings</button>
-        <button class="chip" data-filter="CROSS">Cross-Deps</button>
+        ${crossChipHtml}
     </div>
 
     <div id="results-root"></div>
@@ -509,9 +526,10 @@ function buildAuditReportHtml(report) {
  */
 function showAuditReportPanel(vscode, report, callbacks) {
     const modName = (report && report.mod) || "bf1942";
+    const isMod = report && report.audit_kind === "mod";
     const panel = vscode.window.createWebviewPanel(
         "bf1942.auditReport",
-        `BF1942 Audit: ${modName}`,
+        isMod ? `BF1942 Mod Audit: ${modName}` : `BF1942 Level Audit: ${modName}`,
         vscode.ViewColumn.Active,
         {
             enableScripts: true,

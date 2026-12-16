@@ -136,5 +136,82 @@ class TestEnvmapAndRcmValidation(unittest.TestCase):
             self.assertEqual(env_codes, set())
 
 
+class TestUnifiedAudit(unittest.TestCase):
+    def test_audit_mod_detects_missing_template_bf2_and_missing_parent_mod(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "MyModDev"
+            (root / "objects" / "Vehicles" / "Land" / "Buggy").mkdir(parents=True)
+            (root / "bf1942" / "game").mkdir(parents=True)
+            (root / "Mods" / "MyMod").mkdir(parents=True)
+            (root / "Mods" / "MyMod" / "Init.con").write_text(
+                "game.setCustomGameName MyMod\n"
+                "game.addModPath Mods/MyMod/\n"
+                "game.addModPath Mods/NonExistentParent/\n"
+                "game.addModPath Mods/bf1942/\n",
+                encoding="utf-8",
+            )
+            (root / "objects" / "Vehicles" / "Land" / "Buggy" / "Objects.con").write_text(
+                "ObjectTemplate.create PlayerControlObject Buggy\n"
+                "ObjectTemplate.addTemplate NonExistentWheel\n"
+                "ObjectTemplate.activeSafe Buggy\n",
+                encoding="utf-8",
+            )
+
+            bridge = rfa_bridge.RfaBridge()
+            cache_mgr = bf42_tool.LayerCacheManager(enabled=False)
+            report = bf42_tool.run_audit_mod(
+                bridge=bridge,
+                cache_mgr=cache_mgr,
+                mode="all",
+                mod_root=root,
+            )
+
+            self.assertEqual(report["audit_kind"], "mod")
+            self.assertEqual(report["mod"], "MyMod")
+            self.assertEqual(report["scripts_scanned"], 1)
+            all_codes = {d["code"] for grp in report["results"] for d in grp["diagnostics"]}
+            self.assertIn("MISSING_TEMPLATE", all_codes)
+            self.assertIn("BF2_CONTAMINATION", all_codes)
+            self.assertIn("MISSING_PARENT_MOD", all_codes)
+            categories = {grp["level"] for grp in report["results"]}
+            self.assertIn("Objects/Vehicles", categories)
+            self.assertIn("Mod Manifest", categories)
+
+    def test_audit_levels_only_level_and_single_level_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lvls = Path(td) / "levels"
+            for name in ("MapA", "MapB", "MapC"):
+                d = lvls / name
+                d.mkdir(parents=True)
+                (d / "Init.con").write_text(
+                    "ObjectTemplate.create Bundle Dummy\n"
+                    f"ObjectTemplate.addTemplate Missing_{name}\n",
+                    encoding="utf-8",
+                )
+
+            bridge = rfa_bridge.RfaBridge()
+            cache_mgr = bf42_tool.LayerCacheManager(enabled=False)
+
+            subset = bf42_tool.run_audit_levels(
+                bridge=bridge,
+                cache_mgr=cache_mgr,
+                mode="all",
+                levels_dir=lvls,
+                only_levels=["mapb", "MapC"],
+            )
+            self.assertEqual(subset["audit_kind"], "levels")
+            self.assertEqual(subset["total_levels"], 2)
+            self.assertEqual([r["level"] for r in subset["results"]], ["MapB", "MapC"])
+
+            single = bf42_tool.run_audit_levels(
+                bridge=bridge,
+                cache_mgr=cache_mgr,
+                mode="all",
+                single_level_dir=lvls / "MapA",
+            )
+            self.assertEqual(single["total_levels"], 1)
+            self.assertEqual([r["level"] for r in single["results"]], ["MapA"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

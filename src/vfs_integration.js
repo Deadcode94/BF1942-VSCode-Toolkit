@@ -163,6 +163,66 @@ function listInstalledModsFast(gameDir) {
 }
 
 /**
+ * Instantly list grouped level names inside <gameDir>/Mods/<modFolder>/Archives/bf1942/levels/*.rfa
+ * (merging base + _00x.rfa patches under one level entry, ~1 ms, zero Python spawn).
+ */
+function listLevelsInModFast(gameDir, modFolder) {
+    if (!gameDir || !modFolder) return [];
+    const modsDir = findEntryCaseInsensitive(gameDir, "Mods", true);
+    const modDir = modsDir ? findEntryCaseInsensitive(modsDir, modFolder, true) : null;
+    const archDir = modDir ? findEntryCaseInsensitive(modDir, "Archives", true) : null;
+    const bfDir = archDir ? findEntryCaseInsensitive(archDir, "bf1942", true) : null;
+    const lvlDir = bfDir ? findEntryCaseInsensitive(bfDir, "levels", true) : null;
+    if (!lvlDir) return [];
+
+    const byKey = new Map();
+    const rePatch = /^(.*?)(?:_(\d{1,4}))?$/;
+    try {
+        for (const e of fs.readdirSync(lvlDir, { withFileTypes: true })) {
+            if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
+            const stem = e.name.slice(0, -4);
+            const m = rePatch.exec(stem);
+            const baseStem = (m && m[2] !== undefined && m[1]) ? m[1] : stem;
+            const key = baseStem.toLowerCase();
+            if (!byKey.has(key)) {
+                byKey.set(key, { name: baseStem, archives: [] });
+            }
+            const rec = byKey.get(key);
+            if (!(m && m[2] !== undefined && m[1])) {
+                rec.name = baseStem; // prefer exact casing of base archive over _00x patch
+            }
+            rec.archives.push(e.name);
+        }
+    } catch (_err) {
+        return [];
+    }
+
+    return Array.from(byKey.values())
+        .map((r) => ({ name: r.name, rfaCount: r.archives.length, archives: r.archives.sort() }))
+        .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+}
+
+/**
+ * Instantly list unpacked level subfolders (each containing Init.con) inside a directory.
+ */
+function listUnpackedLevelsFast(levelsDir) {
+    if (!levelsDir || !fs.existsSync(levelsDir)) return [];
+    const out = [];
+    try {
+        for (const e of fs.readdirSync(levelsDir, { withFileTypes: true })) {
+            if (!e.isDirectory()) continue;
+            const full = path.join(levelsDir, e.name);
+            if (findEntryCaseInsensitive(full, "Init.con", false)) {
+                out.push({ name: e.name, dir: full });
+            }
+        }
+    } catch (_err) {
+        return [];
+    }
+    return out.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+}
+
+/**
  * Walk up from a file path to detect an unpacked BF1942 level root directory.
  * Distinguishes level roots (Init.con + Init/GameModes/Objects/Conquest) from Mods/<Mod>/ folders (which have Archives/).
  */
@@ -901,18 +961,23 @@ function prunePromptedLevelsMap(rawData, maxEntries = MAX_REMEMBERED_LEVELS, exi
  */
 function formatAuditMarkdownReport(report) {
     const lines = [];
+    const isMod = report && report.audit_kind === "mod";
     const modeLabels = {
         deps: "Cross-Level Dependencies Only",
-        errors: "Errors & Cross-Level Dependencies",
+        errors: isMod ? "Errors Only" : "Errors & Cross-Level Dependencies",
         all: "Full Check (Errors & Warnings)"
     };
     const modeLabel = modeLabels[report.mode] || report.mode || "deps";
 
-    lines.push(`# BF1942 Mod Level Audit — \`${report.mod || "bf1942"}\``);
+    lines.push(`# ${isMod ? "BF1942 Mod Audit (Objects & Scripts)" : "BF1942 Mod Level Audit"} — \`${report.mod || "bf1942"}\``);
     lines.push("");
     lines.push(`- **Source:** \`${report.source || ""}\``);
     lines.push(`- **Mode:** ${modeLabel}`);
-    lines.push(`- **Levels scanned:** ${report.total_levels || 0} (${report.levels_with_issues || 0} with findings, ${report.levels_with_cross_deps || 0} with cross-level dependencies)`);
+    if (isMod) {
+        lines.push(`- **Scripts scanned:** ${report.scripts_scanned || 0} (${report.levels_with_issues || 0} categories with findings, ${report.overrides_count || 0} vanilla overrides)`);
+    } else {
+        lines.push(`- **Levels scanned:** ${report.total_levels || 0} (${report.levels_with_issues || 0} with findings, ${report.levels_with_cross_deps || 0} with cross-level dependencies)`);
+    }
     lines.push(`- **Totals:** ${report.total_errors || 0} error(s), ${report.total_warnings || 0} warning(s)`);
     lines.push("");
 
@@ -936,7 +1001,7 @@ function formatAuditMarkdownReport(report) {
 
     const results = Array.isArray(report.results) ? report.results : [];
     if (results.length > 0) {
-        lines.push("## Findings by Level");
+        lines.push(isMod ? "## Findings by Category" : "## Findings by Level");
         lines.push("");
         const MAX_PER_LEVEL = 60;
 
@@ -953,10 +1018,10 @@ function formatAuditMarkdownReport(report) {
             const shown = diags.slice(0, MAX_PER_LEVEL);
             for (const d of shown) {
                 const ln = d.line || 1;
-                const shortFile = String(d.file || "").replace(/^\[LEVEL(?::[^\]]+)?\]\//i, "");
+                const shortFile = String(d.file || "").replace(/^\[[^\]]+\]\//i, "");
                 let linkStr = `\`${shortFile}:${ln}\``;
                 if (d.rfa_path && d.rfa_member) {
-                    const parts = buildRfaUriComponents(d.rfa_path, d.rfa_member, "LEVEL");
+                    const parts = buildRfaUriComponents(d.rfa_path, d.rfa_member, isMod ? "MOD" : "LEVEL");
                     const uriStr = `${parts.scheme}:${encodeURI(parts.path)}?${parts.query}#L${ln}`;
                     linkStr = `[${shortFile}:${ln}](${uriStr})`;
                 } else if (d.abs_path) {
@@ -1810,88 +1875,320 @@ function createVfsController(vscode, context) {
         const cfg = getEffectiveConfig();
         const mods = cfg.gameInstallPath ? listInstalledModsFast(cfg.gameInstallPath) : [];
 
-        const targetItems = mods.map((m) => ({
-            label: `$(layers) ${m.folder}`,
-            description: `${m.levelRfaCount} packed level .rfa(s)${m.version ? ` · v${m.version}` : ""}`,
-            detail: m.cascade.length > 1 ? `Cascade: ${m.cascade.join(" -> ")}` : "Vanilla BF1942 base levels",
-            kind: "mod",
-            modFolder: m.folder
-        }));
-        targetItems.push({
-            label: "$(folder-opened) Browse unpacked levels folder...",
-            description: "Audit local unpacked level subfolders (each containing Init.con)",
-            detail: "Useful for auditing your external dev folder (e.g. bfdev/bf1942/levels)",
-            kind: "folder"
-        });
-
-        const targetPick = await vscode.window.showQuickPick(targetItems, {
-            title: "BF1942: Audit Mod Levels (Step 1/2 — Target)",
-            placeHolder: "Choose an installed mod to audit or browse an unpacked levels folder"
-        });
-        if (!targetPick) return;
-
-        let chosenMod = state.activeMod || "bf1942";
-        let unpackedLevelsDir = null;
-        if (targetPick.kind === "mod") {
-            chosenMod = targetPick.modFolder;
-        } else {
-            const folderRes = await vscode.window.showOpenDialog({
-                canSelectFiles: false,
-                canSelectFolders: true,
-                canSelectMany: false,
-                openLabel: "Select Unpacked Levels Folder"
-            });
-            if (!folderRes || folderRes.length === 0) return;
-            unpackedLevelsDir = folderRes[0].fsPath;
-            if (mods.length > 1) {
-                const modPick = await vscode.window.showQuickPick(
-                    mods.map((m) => ({ label: m.folder, description: m.version ? `v${m.version}` : "" })),
-                    { title: "Select Mod Context for Unpacked Levels", placeHolder: "Which mod do these unpacked levels belong to?" }
-                );
-                if (!modPick) return;
-                chosenMod = modPick.label;
-            }
-        }
-
-        const modePick = await vscode.window.showQuickPick([
+        const kindPick = await vscode.window.showQuickPick([
             {
-                label: "$(references) Cross-Level Dependencies Only (Fast)",
-                description: "Detects ../bf1942/levels/<OtherMap>/... references & missing archives",
-                detail: "Scans all maps quickly without full template resolution",
-                mode: "deps"
+                label: "$(package) Audit Mod (Objects & Scripts)",
+                description: "Validate a mod's Objects/, bf1942/game/, AI/, and Init.con",
+                detail: "Works on packed Mods/<Mod> archives or an unpacked/hybrid mod dev folder (--mod-root)",
+                auditKind: "mod"
             },
             {
-                label: "$(error) Errors & Cross-Level Dependencies (Full Check)",
-                description: "Missing templates, syntax errors, BF2 contamination + cross-level deps",
-                detail: "Validates every map against cached bf1942 + mod archives",
-                mode: "errors"
+                label: "$(map) Audit Levels in Mod (1, Selected, or All)",
+                description: "Choose 1, a subset, or all levels in a packed mod or unpacked levels/ folder",
+                detail: "Supports Cross-Level Dependency scans, Errors only, or Full Check",
+                auditKind: "levels"
             },
             {
-                label: "$(checklist) All Diagnostics — Errors & Warnings (Full Check)",
-                description: "Complete audit including missing meshes, sound scripts & type mismatches",
-                detail: "Most thorough report; reuses cached base/mod layers once across all maps",
-                mode: "all"
+                label: "$(file-zip) Audit Single Level (.rfa or Unpacked Folder)...",
+                description: "Browse directly for a standalone level .rfa file or unpacked level directory",
+                detail: "Opens the Audit Report and paints editor squigglies immediately",
+                auditKind: "single-level"
             }
         ], {
-            title: `BF1942: Audit Mod Levels (Step 2/2 — Scope for '${chosenMod}')`,
-            placeHolder: "Choose what to check"
+            title: "BF1942: Audit Mod / Levels (Step 1 — Choose Audit Type)",
+            placeHolder: "What would you like to audit?"
         });
-        if (!modePick) return;
+        if (!kindPick) return;
 
         if (!fs.existsSync(toolPath)) {
             vscode.window.showErrorMessage(`Bundled bf42_tool.py not found at ${toolPath}`);
             return;
         }
 
-        const args = [toolPath, ...buildCommonCliArgs(cfg, chosenMod), "audit-levels", "--mode", modePick.mode, "--json"];
-        if (unpackedLevelsDir) {
-            args.push("--levels-dir", unpackedLevelsDir);
+        let args = [];
+        let progressTitle = "BF1942: Running Audit";
+        let autoApplySingleLevelSquigglies = false;
+
+        if (kindPick.auditKind === "mod") {
+            const modTargetItems = [];
+            if (state.currentModRoot) {
+                modTargetItems.push({
+                    label: `$(folder-opened) Active Unpacked Mod: ${state.activeMod}`,
+                    description: "Current dev environment",
+                    detail: state.currentModRoot,
+                    kind: "active-mod-root",
+                    modRoot: state.currentModRoot,
+                    modName: state.activeMod
+                });
+            }
+            modTargetItems.push({
+                label: "$(folder-opened) Browse Unpacked Mod Dev Folder...",
+                description: "Select a local unpacked/hybrid mod root (e.g. GCMod src/ or BFHeroes/)",
+                kind: "browse-mod-root"
+            });
+            if (mods.length > 0) {
+                modTargetItems.push({ label: "Installed Mods (Packed .rfa)", kind: vscode.QuickPickItemKind.Separator });
+                for (const m of mods) {
+                    modTargetItems.push({
+                        label: `$(layers) ${m.folder}`,
+                        description: `${m.archiveCount} base .rfa(s)${m.version ? ` · v${m.version}` : ""}`,
+                        detail: m.cascade.length > 1 ? `Cascade: ${m.cascade.join(" -> ")}` : "Vanilla BF1942 base archives",
+                        kind: "installed-mod",
+                        modFolder: m.folder
+                    });
+                }
+            }
+
+            const pickedModTarget = await vscode.window.showQuickPick(modTargetItems, {
+                title: "BF1942: Audit Mod (Step 2/3 — Choose Mod)",
+                placeHolder: "Choose an installed mod or an unpacked mod dev folder"
+            });
+            if (!pickedModTarget) return;
+
+            let chosenMod = "bf1942";
+            let chosenModRoot = null;
+            if (pickedModTarget.kind === "active-mod-root") {
+                chosenMod = pickedModTarget.modName;
+                chosenModRoot = pickedModTarget.modRoot;
+            } else if (pickedModTarget.kind === "browse-mod-root") {
+                const dlg = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    openLabel: "Select Unpacked Mod Dev Folder"
+                });
+                if (!dlg || dlg.length === 0) return;
+                const det = detectUnpackedModRoot(dlg[0].fsPath) || {
+                    modRoot: path.resolve(dlg[0].fsPath),
+                    modName: path.basename(dlg[0].fsPath)
+                };
+                chosenModRoot = det.modRoot;
+                chosenMod = det.modName;
+            } else {
+                chosenMod = pickedModTarget.modFolder;
+            }
+
+            const modePick = await vscode.window.showQuickPick([
+                {
+                    label: "$(checklist) All Diagnostics — Errors & Warnings (Full Audit)",
+                    description: "Syntax, BF2 checks, missing templates, geometries, meshes & sound scripts",
+                    mode: "all"
+                },
+                {
+                    label: "$(error) Errors Only",
+                    description: "Missing ObjectTemplates, syntax errors, BF2 contamination & missing parent mods",
+                    mode: "errors"
+                }
+            ], {
+                title: `BF1942: Audit Mod '${chosenMod}' (Step 3/3 — Scope)`,
+                placeHolder: "Choose diagnostic depth"
+            });
+            if (!modePick) return;
+
+            args = [toolPath, ...buildCommonCliArgs(cfg, chosenMod, chosenModRoot), "audit-mod", "--mode", modePick.mode, "--json"];
+            progressTitle = `BF1942: Auditing mod '${chosenMod}'`;
+        } else if (kindPick.auditKind === "levels") {
+            const targetItems = mods.map((m) => ({
+                label: `$(layers) ${m.folder}`,
+                description: `${m.levelRfaCount} packed level .rfa(s)${m.version ? ` · v${m.version}` : ""}`,
+                detail: m.cascade.length > 1 ? `Cascade: ${m.cascade.join(" -> ")}` : "Vanilla BF1942 base levels",
+                kind: "mod",
+                modFolder: m.folder
+            }));
+            targetItems.push({
+                label: "$(folder-opened) Browse unpacked levels folder...",
+                description: "Audit local unpacked level subfolders (each containing Init.con)",
+                detail: "Useful for auditing an unpacked bf1942/levels/ directory",
+                kind: "folder"
+            });
+
+            const targetPick = await vscode.window.showQuickPick(targetItems, {
+                title: "BF1942: Audit Levels (Step 2/4 — Source)",
+                placeHolder: "Choose an installed mod or browse an unpacked levels/ folder"
+            });
+            if (!targetPick) return;
+
+            let chosenMod = state.activeMod || "bf1942";
+            let chosenModRoot = null;
+            let unpackedLevelsDir = null;
+            let availableLevels = [];
+
+            if (targetPick.kind === "mod") {
+                chosenMod = targetPick.modFolder;
+                availableLevels = listLevelsInModFast(cfg.gameInstallPath, chosenMod).map((l) => ({
+                    label: l.name,
+                    description: `${l.rfaCount} .rfa${l.rfaCount > 1 ? "s" : ""}`,
+                    detail: l.archives.join(", "),
+                    levelName: l.name
+                }));
+            } else {
+                const folderRes = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    openLabel: "Select Unpacked Levels Folder"
+                });
+                if (!folderRes || folderRes.length === 0) return;
+                unpackedLevelsDir = folderRes[0].fsPath;
+                availableLevels = listUnpackedLevelsFast(unpackedLevelsDir).map((l) => ({
+                    label: l.name,
+                    description: "unpacked folder",
+                    levelName: l.name
+                }));
+
+                const detRoot = detectUnpackedModRoot(unpackedLevelsDir);
+                if (detRoot) {
+                    chosenModRoot = detRoot.modRoot;
+                    chosenMod = detRoot.modName;
+                } else if (mods.length > 1) {
+                    const modPick = await vscode.window.showQuickPick(
+                        mods.map((m) => ({ label: m.folder, description: m.version ? `v${m.version}` : "" })),
+                        { title: "Select Mod Context for Unpacked Levels", placeHolder: "Which mod do these unpacked levels belong to?" }
+                    );
+                    if (!modPick) return;
+                    chosenMod = modPick.label;
+                }
+            }
+
+            if (availableLevels.length === 0) {
+                vscode.window.showWarningMessage(`No levels found to audit for '${chosenMod}'.`);
+                return;
+            }
+
+            const pickedLevels = await vscode.window.showQuickPick(availableLevels, {
+                canPickMany: true,
+                title: `BF1942: Select Levels in '${chosenMod}' (${availableLevels.length} found — Step 3/4)`,
+                placeHolder: "Check 1 or more levels, or click the top checkbox to select ALL levels"
+            });
+            if (!pickedLevels || pickedLevels.length === 0) return;
+
+            const modePick = await vscode.window.showQuickPick([
+                {
+                    label: "$(references) Cross-Level Dependencies Only (Fast)",
+                    description: "Detects ../bf1942/levels/<OtherMap>/... references & missing archives",
+                    detail: "Scans selected maps quickly without full template resolution",
+                    mode: "deps"
+                },
+                {
+                    label: "$(error) Errors & Cross-Level Dependencies (Full Check)",
+                    description: "Missing templates, syntax errors, BF2 contamination + cross-level deps",
+                    detail: "Validates selected maps against cached bf1942 + mod archives",
+                    mode: "errors"
+                },
+                {
+                    label: "$(checklist) All Diagnostics — Errors & Warnings (Full Check)",
+                    description: "Complete audit including missing meshes, sound scripts, envmap/.rcm & type mismatches",
+                    detail: "Most thorough report; reuses cached base/mod layers once across selected maps",
+                    mode: "all"
+                }
+            ], {
+                title: `BF1942: Audit ${pickedLevels.length}/${availableLevels.length} Level(s) in '${chosenMod}' (Step 4/4)`,
+                placeHolder: "Choose diagnostic depth"
+            });
+            if (!modePick) return;
+
+            args = [toolPath, ...buildCommonCliArgs(cfg, chosenMod, chosenModRoot), "audit-levels", "--mode", modePick.mode, "--json"];
+            if (unpackedLevelsDir) {
+                args.push("--levels-dir", unpackedLevelsDir);
+            }
+            if (pickedLevels.length < availableLevels.length) {
+                for (const p of pickedLevels) {
+                    args.push("--only-level", p.levelName);
+                }
+            }
+            autoApplySingleLevelSquigglies = pickedLevels.length === 1;
+            progressTitle = `BF1942: Auditing ${pickedLevels.length} level(s) in '${chosenMod}'`;
+        } else {
+            // Single standalone level (.rfa file or unpacked level directory)
+            const singleKind = await vscode.window.showQuickPick([
+                { label: "$(file-zip) Select a Packed Level .rfa File...", kind: "rfa" },
+                { label: "$(folder-opened) Select an Unpacked Level Folder...", kind: "dir" }
+            ], {
+                title: "BF1942: Audit Single Level (Step 2/3 — Choose Source)",
+                placeHolder: "Audit a packed .rfa level archive or an unpacked level folder"
+            });
+            if (!singleKind) return;
+
+            let singleRfa = null;
+            let singleDir = null;
+            let chosenMod = state.activeMod || "bf1942";
+            let chosenModRoot = null;
+            let inferredMod = null;
+
+            if (singleKind.kind === "rfa") {
+                const dlg = await vscode.window.showOpenDialog({
+                    canSelectFiles: true,
+                    canSelectFolders: false,
+                    canSelectMany: false,
+                    filters: { "BF1942 Archives": ["rfa"] },
+                    openLabel: "Select Level .rfa Archive"
+                });
+                if (!dlg || dlg.length === 0) return;
+                singleRfa = dlg[0].fsPath;
+                const rfaInfo = detectModFromRfaPath(singleRfa);
+                if (rfaInfo) inferredMod = rfaInfo.modName;
+            } else {
+                const dlg = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    openLabel: "Select Unpacked Level Folder"
+                });
+                if (!dlg || dlg.length === 0) return;
+                singleDir = dlg[0].fsPath;
+                const detRoot = detectUnpackedModRoot(singleDir);
+                if (detRoot) {
+                    chosenModRoot = detRoot.modRoot;
+                    inferredMod = detRoot.modName;
+                }
+            }
+
+            if (inferredMod) {
+                chosenMod = inferredMod;
+            } else if (mods.length > 1) {
+                const modPick = await vscode.window.showQuickPick(
+                    mods.map((m) => ({ label: m.folder, description: m.version ? `v${m.version}` : "" })),
+                    { title: "Select Mod Context for Level", placeHolder: "Which mod does this level belong to?" }
+                );
+                if (!modPick) return;
+                chosenMod = modPick.label;
+            }
+
+            const modePick = await vscode.window.showQuickPick([
+                {
+                    label: "$(checklist) All Diagnostics — Errors & Warnings (Full Check)",
+                    description: "Complete audit including meshes, sound scripts, envmap/.rcm & cross-deps",
+                    mode: "all"
+                },
+                {
+                    label: "$(error) Errors & Cross-Level Dependencies",
+                    description: "Missing templates, syntax errors, BF2 contamination & cross-deps",
+                    mode: "errors"
+                },
+                {
+                    label: "$(references) Cross-Level Dependencies Only (Fast)",
+                    description: "Fast scan for ../bf1942/levels/<OtherMap>/... references",
+                    mode: "deps"
+                }
+            ], {
+                title: `BF1942: Audit Single Level [${chosenMod}] (Step 3/3 — Scope)`,
+                placeHolder: "Choose diagnostic depth"
+            });
+            if (!modePick) return;
+
+            args = [toolPath, ...buildCommonCliArgs(cfg, chosenMod, chosenModRoot)];
+            if (singleRfa) args.push("--level-rfa", singleRfa);
+            else if (singleDir) args.push("--level", singleDir);
+            args.push("audit-levels", "--mode", modePick.mode, "--json");
+            autoApplySingleLevelSquigglies = true;
+            const singleName = path.basename(singleRfa || singleDir || "level");
+            progressTitle = `BF1942: Auditing '${singleName}' (${chosenMod})`;
         }
 
         await vscode.window.withProgress(
             {
                 location: vscode.ProgressLocation.Notification,
-                title: `BF1942: Auditing '${chosenMod}' levels`,
+                title: progressTitle,
                 cancellable: true
             },
             async (progress, token) => {
@@ -1958,6 +2255,10 @@ function createVfsController(vscode, context) {
                 if (payload.ok === false) {
                     vscode.window.showWarningMessage(`BF1942 audit failed: ${payload.error || payload.code}`);
                     return;
+                }
+
+                if (autoApplySingleLevelSquigglies && Array.isArray(payload.results) && payload.results.length === 1) {
+                    applyDiagnosticList(payload.results[0].diagnostics || []);
                 }
 
                 showAuditReportPanel(vscode, payload, {
@@ -2421,6 +2722,8 @@ module.exports = {
     MAX_REMEMBERED_LEVELS,
     parseModInitFast,
     listInstalledModsFast,
+    listLevelsInModFast,
+    listUnpackedLevelsFast,
     detectLevelRoot,
     detectUnpackedModRoot,
     detectModFromRfaPath,

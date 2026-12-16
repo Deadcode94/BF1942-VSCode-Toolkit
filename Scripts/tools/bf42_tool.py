@@ -2243,10 +2243,15 @@ def run_audit_levels(
     mod_name: Optional[str] = None,
     levels_dir: Optional[Path] = None,
     strict_mdt: bool = False,
+    only_levels: Optional[List[str]] = None,
+    single_level_dir: Optional[Path] = None,
+    single_level_rfas: Optional[List[Path]] = None,
+    mod_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
-    Audit every level in a mod's Archives/bf1942/levels/ folder (or an unpacked --levels-dir)
-    for cross-level dependencies and/or full validation diagnostics.
+    Audit all or selected levels in a mod's Archives/bf1942/levels/ folder, an unpacked
+    --levels-dir, or a single unpacked level / standalone level .rfa for cross-level
+    dependencies and/or full validation diagnostics.
     Emits 'PROGRESS i/total level_name' lines to stderr for live UI progress tracking.
     """
     active_mod = mod_name or "bf1942"
@@ -2254,8 +2259,24 @@ def run_audit_levels(
     # Targets: list of (level_name, rfa_paths_or_empty, disk_dir_or_None)
     targets: List[Tuple[str, List[Path], Optional[Path]]] = []
     source_label = ""
+    only_set: Set[str] = {lvl.strip().lower() for lvl in (only_levels or []) if lvl and lvl.strip()}
 
-    if levels_dir is not None:
+    if single_level_dir is not None:
+        sdir = single_level_dir.resolve()
+        source_label = str(sdir)
+        if game_dir:
+            _, installed_levels = discover_mod_levels(game_dir, active_mod)
+        installed_levels.add(sdir.name.lower())
+        targets.append((sdir.name, [], sdir))
+    elif single_level_rfas:
+        sorted_rfas = sort_rfa_paths([p.resolve() for p in single_level_rfas])
+        lvl_stem = sorted_rfas[0].stem if sorted_rfas else "level"
+        source_label = str(sorted_rfas[0]) if sorted_rfas else ""
+        if game_dir:
+            _, installed_levels = discover_mod_levels(game_dir, active_mod)
+        installed_levels.add(lvl_stem.lower())
+        targets.append((lvl_stem, sorted_rfas, None))
+    elif levels_dir is not None:
         ldir = levels_dir.resolve()
         source_label = str(ldir)
         if game_dir:
@@ -2267,14 +2288,16 @@ def run_audit_levels(
                 has_init = any(p.is_file() and p.name.lower() == "init.con" for p in child.iterdir())
                 if has_init:
                     installed_levels.add(child.name.lower())
-                    targets.append((child.name, [], child.resolve()))
+                    if not only_set or child.name.lower() in only_set:
+                        targets.append((child.name, [], child.resolve()))
     elif game_dir is not None:
         grouped, installed_levels = discover_mod_levels(game_dir, active_mod)
         source_label = f"{game_dir.resolve()} (Mod: {active_mod})"
         for lvl_name, rfas in grouped:
-            targets.append((lvl_name, rfas, None))
+            if not only_set or lvl_name.lower() in only_set:
+                targets.append((lvl_name, rfas, None))
     else:
-        raise ValueError("Provide --game-dir or --levels-dir for audit-levels.")
+        raise ValueError("Provide --game-dir, --levels-dir, --level, or --level-rfa for audit-levels.")
 
     total = len(targets)
     all_rfa_paths: List[Path] = []
@@ -2291,14 +2314,25 @@ def run_audit_levels(
     base_vfs: Optional[VFSIndex] = None
     base_analyzer: Optional[BF42Analyzer] = None
     ref_data: Optional[ReferenceData] = None
-    if mode in ("errors", "all") and game_dir:
+    if mode in ("errors", "all") and (game_dir or mod_root):
         print(f"PROGRESS 0/{total} Loading base/mod VFS ({active_mod})...", file=sys.stderr, flush=True)
-        rfa_layers = discover_game_archive_layers(game_dir, active_mod)
-        base_vfs = VFSIndex(rfa_layers=rfa_layers, rfa_bridge=bridge, cache_mgr=cache_mgr)
-        ref_data = ReferenceData()
-        base_analyzer = BF42Analyzer(base_vfs, ref=ref_data, strict_mdt=strict_mdt)
-        if base_vfs.base_files:
-            base_analyzer.load_base_objects()
+        if mod_root:
+            mod_stack = discover_mod_root_layers(mod_root, mod_name, fallback_game_dir=game_dir)
+            active_mod = mod_stack["mod_name"]
+            base_vfs = VFSIndex(
+                base_dir_layers=mod_stack["base_dir_layers"],
+                rfa_layers=mod_stack["rfa_layers"],
+                rfa_bridge=bridge,
+                cache_mgr=cache_mgr,
+            )
+        elif game_dir:
+            rfa_layers = discover_game_archive_layers(game_dir, active_mod)
+            base_vfs = VFSIndex(rfa_layers=rfa_layers, rfa_bridge=bridge, cache_mgr=cache_mgr)
+        if base_vfs is not None:
+            ref_data = ReferenceData()
+            base_analyzer = BF42Analyzer(base_vfs, ref=ref_data, strict_mdt=strict_mdt)
+            if base_vfs.base_files:
+                base_analyzer.load_base_objects()
 
     # 3. Process levels in chunks of 12 so batched multi-RFA extraction is blazing fast AND gives smooth progress
     chunk_size = 12
@@ -2326,7 +2360,7 @@ def run_audit_levels(
                     norm_m = item["norm"]
                     orig_m = item["path"]
                     rel = RE_LEVEL_RFA_PREFIX.sub("", norm_m)
-                    if rel.endswith((".con", ".inc")):
+                    if rel.endswith((".con", ".inc", ".rcm")):
                         winning[rel] = (rfa_p, orig_m, norm_m)
             chunk_winning_scripts[lvl_name] = winning
             for _, _, norm_m in winning.values():
@@ -2467,6 +2501,7 @@ def run_audit_levels(
 
     return {
         "ok": True,
+        "audit_kind": "levels",
         "mod": active_mod,
         "source": source_label,
         "mode": mode,
@@ -2477,6 +2512,255 @@ def run_audit_levels(
         "total_warnings": total_warnings,
         "installed_levels_count": len(installed_levels),
         "dependency_graph": dep_graph,
+        "results": results,
+    }
+
+
+_MOD_OBJ_SUBCAT_LABELS = {
+    "vehicles": "Vehicles",
+    "handweapons": "HandWeapons",
+    "effects": "Effects",
+    "soldiers": "Soldiers",
+    "stationary_weapons": "Stationary_Weapons",
+    "buildings": "Buildings",
+    "common": "Common",
+    "items": "Items",
+    "move_files": "Move_Files",
+    "vegetation": "Vegetation",
+}
+
+
+def _categorize_mod_relpath(rel_path: str) -> str:
+    """Group mod script paths into clean top-level audit sections (e.g. Objects/Vehicles, bf1942/game, AI)."""
+    clean = re.sub(r"^\[[^\]]+\]/", "", rel_path).replace("\\", "/").lstrip("/")
+    parts = [p for p in clean.split("/") if p]
+    if not parts:
+        return "Mod Root"
+    low0 = parts[0].lower()
+    if low0 == "objects" and len(parts) >= 2:
+        sub = parts[1].lower()
+        pretty_sub = _MOD_OBJ_SUBCAT_LABELS.get(sub, parts[1].title())
+        return f"Objects/{pretty_sub}"
+    if low0 == "bf1942" and len(parts) >= 2:
+        return f"bf1942/{parts[1]}"
+    if low0 == "ai":
+        return "AI"
+    if low0 in ("menu", "sound", "standardmesh", "treemesh"):
+        return parts[0].title()
+    if len(parts) == 1:
+        return "Mod Manifest"
+    return parts[0]
+
+
+def run_audit_mod(
+    bridge: RfaBridge,
+    cache_mgr: LayerCacheManager,
+    mode: str = "all",
+    game_dir: Optional[Path] = None,
+    mod_name: Optional[str] = None,
+    mod_root: Optional[Path] = None,
+    strict_mdt: bool = False,
+) -> Dict[str, Any]:
+    """
+    Audit a mod's own Objects/, bf1942/game/, AI/ scripts and Init.con manifest (either packed
+    under Mods/<Mod>/ or unpacked/hybrid via --mod-root) while resolving references against
+    the full parent + vanilla BF1942 VFS cascade.
+    """
+    base_dir_layers: List[Tuple[str, Path]] = []
+    rfa_layers: List[Tuple[str, List[Path]]] = []
+    target_layers: List[str] = []
+    manifest_init_path: Optional[Path] = None
+    manifest_mods_dir: Optional[Path] = None
+    source_label = ""
+    active_mod = mod_name or "bf1942"
+
+    if mod_root is not None:
+        mod_stack = discover_mod_root_layers(mod_root, mod_name, fallback_game_dir=game_dir)
+        active_mod = mod_stack["mod_name"]
+        resolved_root = mod_stack["mod_root"]
+        source_label = f"{resolved_root} (Unpacked Mod: {active_mod})"
+        base_dir_layers.extend(mod_stack["base_dir_layers"])
+        rfa_layers.extend(mod_stack["rfa_layers"])
+        for lbl, _ in mod_stack["base_dir_layers"]:
+            target_layers.append(lbl)
+        for lbl, _ in mod_stack["rfa_layers"]:
+            if lbl.startswith("MOD_HYBRID:"):
+                target_layers.append(lbl)
+        mods_sub = next((p for p in resolved_root.iterdir() if p.is_dir() and p.name.lower() == "mods"), None) if resolved_root.is_dir() else None
+        if mods_sub:
+            manifest_mods_dir = mods_sub
+            mdir = next((p for p in mods_sub.iterdir() if p.is_dir() and p.name.lower() == active_mod.lower()), None)
+            if mdir:
+                manifest_init_path = next((p for p in mdir.iterdir() if p.is_file() and p.name.lower() == "init.con"), None)
+    elif game_dir is not None:
+        rfa_layers.extend(discover_game_archive_layers(game_dir, active_mod))
+        if not rfa_layers:
+            raise ValueError(f"No archives found for mod '{active_mod}' under {game_dir}.")
+        source_label = f"{game_dir.resolve()} (Mod: {active_mod})"
+        target_layers.append(rfa_layers[-1][0])
+        mods_sub = next((p for p in game_dir.iterdir() if p.is_dir() and p.name.lower() == "mods"), None) if game_dir.is_dir() else None
+        if mods_sub:
+            manifest_mods_dir = mods_sub
+            mdir = next((p for p in mods_sub.iterdir() if p.is_dir() and p.name.lower() == active_mod.lower()), None)
+            if mdir:
+                manifest_init_path = next((p for p in mdir.iterdir() if p.is_file() and p.name.lower() == "init.con"), None)
+    else:
+        raise ValueError("Provide --game-dir or --mod-root for audit-mod.")
+
+    target_layer_set = set(target_layers)
+    print(f"PROGRESS 0/3 Building VFS for '{active_mod}'...", file=sys.stderr, flush=True)
+    vfs = VFSIndex(
+        base_dir_layers=base_dir_layers,
+        rfa_layers=rfa_layers,
+        rfa_bridge=bridge,
+        cache_mgr=cache_mgr,
+    )
+
+    ref_data = ReferenceData()
+    analyzer = BF42Analyzer(vfs, ref=ref_data, strict_mdt=strict_mdt)
+
+    # 1. Hydrate lower baseline layers (BF1942 / parent mods) from cache, collect target mod scripts
+    target_scripts: List[VFSEntry] = []
+    lower_layers_templates: Set[str] = set()
+    for rel, entry in sorted(vfs.base_files.items()):
+        if not _is_base_script_rel(rel):
+            continue
+        if entry.layer in target_layer_set:
+            target_scripts.append(entry)
+        else:
+            if entry.source_kind == "rfa":
+                summary = vfs.cached_parsed.get((entry.layer, rel))
+                if summary is not None:
+                    analyzer._hydrate_cached_summary(entry, summary)
+                    continue
+            analyzer._parse_entry(entry, follow_runs=False, record_syntax_warnings=False)
+
+    lower_layers_templates = set(analyzer.object_templates.keys())
+
+    # 2. Batch-extract any winning target mod scripts that live inside .rfa archives (1 subprocess call!)
+    rfa_jobs: Dict[Path, List[str]] = defaultdict(list)
+    rfa_uid_map: Dict[Tuple[str, str], str] = {}
+    for entry in target_scripts:
+        if entry.source_kind == "rfa" and entry.rfa_path and entry.rfa_member:
+            rfa_str = str(entry.rfa_path.resolve())
+            norm_m = normalize_rfa_member(entry.rfa_member)
+            rfa_jobs[entry.rfa_path].append(norm_m)
+            rfa_uid_map[(rfa_str, norm_m)] = entry.unique_id()
+
+    if rfa_jobs:
+        print(f"PROGRESS 1/3 Extracting {sum(len(v) for v in rfa_jobs.values())} mod scripts...", file=sys.stderr, flush=True)
+        extracted = bridge.read_files_multi_batch(rfa_jobs)
+        for rfa_str, member_map in extracted.items():
+            for norm_m, txt in member_map.items():
+                uid = rfa_uid_map.get((rfa_str, norm_m))
+                if uid:
+                    vfs._rfa_text_cache[uid] = txt
+
+    # 3. Parse every target mod script with full syntax + BF2 + type warnings enabled
+    total_scripts = len(target_scripts)
+    print(f"PROGRESS 2/3 Analyzing {total_scripts} mod script(s)...", file=sys.stderr, flush=True)
+    for idx, entry in enumerate(target_scripts, start=1):
+        if idx == total_scripts or idx % 200 == 0:
+            print(f"PROGRESS {idx}/{max(1, total_scripts)} {entry.rel_path}", file=sys.stderr, flush=True)
+        analyzer._parse_entry(entry, follow_runs=False, record_syntax_warnings=True)
+
+    # 4. Validate Mod Manifest Init.con (missing parent mods in game.addModPath & BF2 contamination)
+    manifest_diags: List[Diagnostic] = []
+    if manifest_init_path and manifest_init_path.is_file():
+        try:
+            init_lines = manifest_init_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            init_abs = str(manifest_init_path.resolve())
+            init_disp = f"[{target_layers[0]}]/Init.con"
+            for ln, raw in enumerate(init_lines, start=1):
+                st = raw.strip()
+                if not st or RE_LINE_COMMENT.match(st):
+                    continue
+                for bf2_pat, bf2_msg in BF2_CONTAMINATION_RULES:
+                    if bf2_pat.search(st):
+                        manifest_diags.append(Diagnostic("BF2_CONTAMINATION", "ERROR", init_disp, ln, bf2_msg, init_abs))
+                m_mp = re.match(r"^game\.(?:set)?addmodpath\s+(.+)$", st, re.IGNORECASE)
+                if m_mp:
+                    val = m_mp.group(1).strip().strip('"').replace("\\", "/").strip("/")
+                    parts = [p for p in val.split("/") if p]
+                    ref_mod = parts[1] if (len(parts) >= 2 and parts[0].lower() == "mods") else (parts[-1] if parts else "")
+                    if ref_mod and ref_mod.lower() not in (active_mod.lower(), "bf1942"):
+                        exists_local = bool(manifest_mods_dir and any(p.is_dir() and p.name.lower() == ref_mod.lower() for p in manifest_mods_dir.iterdir()))
+                        exists_game = bool(
+                            game_dir
+                            and (game_dir / "Mods").is_dir()
+                            and any(p.is_dir() and p.name.lower() == ref_mod.lower() for p in (game_dir / "Mods").iterdir())
+                        )
+                        if not exists_local and not exists_game:
+                            manifest_diags.append(
+                                Diagnostic(
+                                    "MISSING_PARENT_MOD",
+                                    "ERROR",
+                                    init_disp,
+                                    ln,
+                                    f"game.addModPath references parent mod '{ref_mod}', which was not found under Mods/.",
+                                    init_abs,
+                                )
+                            )
+        except OSError:
+            pass
+
+    # 5. Validate all references originating strictly from target mod layers (no vanilla bleed-through)
+    analyzer.validate_references(target_layers=tuple(target_layers))
+
+    target_prefixes = tuple(f"[{ly}" for ly in target_layers)
+    all_diags: List[Diagnostic] = list(manifest_diags)
+    for d in analyzer.diagnostics:
+        if not d.file_path.startswith(target_prefixes):
+            continue
+        if mode == "errors" and d.severity != "ERROR":
+            continue
+        all_diags.append(d)
+
+    # Count vanilla/parent templates overridden by this mod
+    overrides_count = sum(
+        1
+        for k, rec in analyzer.object_templates.items()
+        if k in lower_layers_templates and any(ly in target_layer_set for ly in rec.defined_layers)
+    )
+
+    # Group findings cleanly by top-level category (Objects/Vehicles, Objects/HandWeapons, bf1942/game, AI, etc.)
+    grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for d in all_diags:
+        cat = _categorize_mod_relpath(d.file_path)
+        grouped[cat].append(d.to_dict())
+
+    results: List[Dict[str, Any]] = []
+    total_errors = 0
+    total_warnings = 0
+    for cat in sorted(grouped.keys(), key=lambda s: s.lower()):
+        dlist = grouped[cat]
+        err_cnt = sum(1 for d in dlist if d["severity"] == "ERROR")
+        warn_cnt = sum(1 for d in dlist if d["severity"] == "WARN")
+        total_errors += err_cnt
+        total_warnings += warn_cnt
+        results.append({
+            "level": cat,
+            "archives": list(target_layers),
+            "errors": err_cnt,
+            "warnings": warn_cnt,
+            "depends_on": [],
+            "diagnostics": dlist,
+        })
+
+    return {
+        "ok": True,
+        "audit_kind": "mod",
+        "mod": active_mod,
+        "source": source_label,
+        "mode": mode,
+        "scripts_scanned": total_scripts,
+        "overrides_count": overrides_count,
+        "total_levels": total_scripts,
+        "levels_with_issues": len(results),
+        "levels_with_cross_deps": 0,
+        "total_errors": total_errors,
+        "total_warnings": total_warnings,
+        "dependency_graph": [],
         "results": results,
     }
 
@@ -2630,10 +2914,15 @@ def main() -> int:
     p_mods = subparsers.add_parser("list-mods", help="List installed mods under --game-dir/Mods (reads Init.con metadata & addModPath cascade).")
     p_mods.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
-    p_audit = subparsers.add_parser("audit-levels", help="Audit all levels in a mod's levels/ folder (or --levels-dir) for cross-level dependencies and errors.")
+    p_audit = subparsers.add_parser("audit-levels", help="Audit all or selected levels in a mod's levels/ folder, --levels-dir, --level, or --level-rfa.")
     p_audit.add_argument("--mode", choices=["deps", "errors", "all"], default="deps", help="Audit mode: 'deps' (fast cross-level scan), 'errors' (errors + cross-deps), or 'all'.")
     p_audit.add_argument("--levels-dir", type=Path, default=None, help="Optional unpacked levels directory containing level subfolders (instead of packed mod levels).")
+    p_audit.add_argument("--only-level", type=str, action="append", default=[], help="Audit only the specified level name(s) (repeatable, case-insensitive).")
     p_audit.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_audit_mod = subparsers.add_parser("audit-mod", help="Audit a mod's own Objects/, bf1942/game/, AI/ scripts and Init.con manifest (packed or --mod-root).")
+    p_audit_mod.add_argument("--mode", choices=["errors", "all"], default="all", help="Audit mode: 'errors' (errors only) or 'all' (errors + warnings).")
+    p_audit_mod.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
     args = parser.parse_args()
     bridge = RfaBridge(readout_dir=args.readout_dir, python_exe=args.rfa_python)
@@ -2704,11 +2993,11 @@ def main() -> int:
 
     if args.command == "audit-levels":
         gdir = args.game_dir or (load_local_game_install_path() if args.use_local_paths else None)
-        if not gdir and not args.levels_dir:
+        if not gdir and not args.levels_dir and not args.level and not args.level_rfa:
             if args.as_json:
-                print(json.dumps({"ok": False, "code": "GAME_DIR_REQUIRED", "error": "Pass --game-dir <path>, --levels-dir <path>, or --use-local-paths."}))
+                print(json.dumps({"ok": False, "code": "GAME_DIR_REQUIRED", "error": "Pass --game-dir, --levels-dir, --level, --level-rfa, or --use-local-paths."}))
             else:
-                print("[GAME_DIR_REQUIRED] Pass --game-dir <path>, --levels-dir <path>, or --use-local-paths.", file=sys.stderr)
+                print("[GAME_DIR_REQUIRED] Pass --game-dir, --levels-dir, --level, --level-rfa, or --use-local-paths.", file=sys.stderr)
             return 2
         cache_mgr = LayerCacheManager(cache_dir=args.cache_dir, enabled=not args.no_cache)
         try:
@@ -2720,12 +3009,18 @@ def main() -> int:
                 mod_name=args.mod,
                 levels_dir=args.levels_dir,
                 strict_mdt=args.strict_mdt,
+                only_levels=args.only_level,
+                single_level_dir=args.level,
+                single_level_rfas=args.level_rfa,
+                mod_root=args.mod_root,
             )
-        except RfaBridgeError as exc:
+        except (RfaBridgeError, ValueError) as exc:
+            code = exc.code if isinstance(exc, RfaBridgeError) else "AUDIT_ERROR"
+            msg = exc.message if isinstance(exc, RfaBridgeError) else str(exc)
             if args.as_json:
-                print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}))
+                print(json.dumps({"ok": False, "code": code, "error": msg}))
             else:
-                print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+                print(f"[{code}] {msg}", file=sys.stderr)
             return 2
         if args.as_json:
             print(json.dumps(report, separators=(",", ":")))
@@ -2741,6 +3036,44 @@ def main() -> int:
                     for d in item["depends_on"]
                 )
                 print(f"  {item['level']} -> {deps}")
+        return 0
+
+    if args.command == "audit-mod":
+        gdir = args.game_dir or (load_local_game_install_path() if args.use_local_paths else None)
+        if not gdir and not args.mod_root:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": "GAME_DIR_REQUIRED", "error": "Pass --game-dir, --mod-root, or --use-local-paths."}))
+            else:
+                print("[GAME_DIR_REQUIRED] Pass --game-dir, --mod-root, or --use-local-paths.", file=sys.stderr)
+            return 2
+        cache_mgr = LayerCacheManager(cache_dir=args.cache_dir, enabled=not args.no_cache)
+        try:
+            report = run_audit_mod(
+                bridge=bridge,
+                cache_mgr=cache_mgr,
+                mode=args.mode,
+                game_dir=gdir,
+                mod_name=args.mod,
+                mod_root=args.mod_root,
+                strict_mdt=args.strict_mdt,
+            )
+        except (RfaBridgeError, ValueError) as exc:
+            code = exc.code if isinstance(exc, RfaBridgeError) else "AUDIT_ERROR"
+            msg = exc.message if isinstance(exc, RfaBridgeError) else str(exc)
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": code, "error": msg}))
+            else:
+                print(f"[{code}] {msg}", file=sys.stderr)
+            return 2
+        if args.as_json:
+            print(json.dumps(report, separators=(",", ":")))
+        else:
+            print(
+                f"Audited mod '{report['mod']}' ({report['scripts_scanned']} script(s), "
+                f"{report['overrides_count']} vanilla override(s)): "
+                f"{report['total_errors']} error(s), {report['total_warnings']} warning(s) "
+                f"across {report['levels_with_issues']} category(ies)."
+            )
         return 0
 
     # Resolve game_dir / mod_root / base_dirs / rfa_layers / level_rfas
