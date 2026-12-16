@@ -20,11 +20,10 @@ from typing import Dict, List, Optional, Set, Tuple
 
 TEST_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TEST_DIR.parent
-TOOLS_DIR = REPO_ROOT / "Scripts" / "tools"
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-import bf42_doc  # noqa: E402
+from Scripts.tools import bf42_doc  # noqa: E402
 
 
 def run_cli(*argv: str) -> Tuple[int, str]:
