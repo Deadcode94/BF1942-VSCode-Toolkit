@@ -414,15 +414,44 @@ function parseRfaUriQuery(queryString) {
 }
 
 /**
- * Find Markdown links targeting bf1942-rfa:... URIs on a single line so a Markdown
- * DocumentLinkProvider can open them via bf1942.openRfaLink instead of OS openExternal.
+ * Find Markdown RFA references on a single line so our Markdown DocumentLinkProvider
+ * can open them via bf1942.openRfaLink without colliding with VS Code's built-in Markdown link handler.
+ * Supports both:
+ *  1. Clean format: `path/file.con:12` ... <!-- bf1942-rfa:?rfa=...&member=...&layer=...#L12 -->
+ *  2. Legacy format: [path/file.con:12](bf1942-rfa:...)
  */
 function findRfaMarkdownLinks(lineText) {
     const text = String(lineText || "");
     const results = [];
-    const re = /\[([^\]]+)\]\((bf1942-rfa:[^)\s]+)\)/gi;
+
+    // 1. Clean comment-backed format (zero collision with VS Code's built-in Markdown link provider)
+    const commentMatch = /<!--\s*bf1942-rfa:\?([^\s#]+)(?:#L(\d+))?\s*-->/i.exec(text);
+    if (commentMatch) {
+        const parsed = parseRfaUriQuery(commentMatch[1]);
+        if (parsed) {
+            const line = commentMatch[2] ? Math.max(1, parseInt(commentMatch[2], 10)) : 1;
+            // Attach clickable range to the backticked `file:line` token (e.g. `objects/.../Objects.con:12`)
+            const reCodeLoc = /`([^`\r\n]+:\d+)`/g;
+            let cm;
+            while ((cm = reCodeLoc.exec(text)) !== null) {
+                if (cm.index >= commentMatch.index) break;
+                results.push({
+                    labelStart: cm.index + 1,
+                    labelEnd: cm.index + 1 + cm[1].length,
+                    rfaPath: parsed.rfaPath,
+                    rfaMember: parsed.rfaMember,
+                    layer: parsed.layer || "LEVEL",
+                    line
+                });
+                break;
+            }
+        }
+    }
+
+    // 2. Legacy Markdown link format: [label](bf1942-rfa:...)
+    const reLegacy = /\[([^\]]+)\]\((bf1942-rfa:[^)\s]+)\)/gi;
     let m;
-    while ((m = re.exec(text)) !== null) {
+    while ((m = reLegacy.exec(text)) !== null) {
         const rawUrl = m[2];
         const hashIdx = rawUrl.indexOf("#");
         const beforeHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
@@ -435,13 +464,9 @@ function findRfaMarkdownLinks(lineText) {
         const line = lineMatch ? Math.max(1, parseInt(lineMatch[1], 10)) : 1;
         const labelStart = m.index + 1;
         const labelEnd = labelStart + m[1].length;
-        const urlStart = m.index + m[1].length + 3;
-        const urlEnd = urlStart + rawUrl.length;
         results.push({
             labelStart,
             labelEnd,
-            urlStart,
-            urlEnd,
             rfaPath: parsed.rfaPath,
             rfaMember: parsed.rfaMember,
             layer: parsed.layer || "LEVEL",
@@ -1020,16 +1045,17 @@ function formatAuditMarkdownReport(report) {
                 const ln = d.line || 1;
                 const shortFile = String(d.file || "").replace(/^\[[^\]]+\]\//i, "");
                 let linkStr = `\`${shortFile}:${ln}\``;
+                let rfaComment = "";
                 if (d.rfa_path && d.rfa_member) {
                     const parts = buildRfaUriComponents(d.rfa_path, d.rfa_member, isMod ? "MOD" : "LEVEL");
-                    const uriStr = `${parts.scheme}:${encodeURI(parts.path)}?${parts.query}#L${ln}`;
-                    linkStr = `[${shortFile}:${ln}](${uriStr})`;
+                    linkStr = `\`${shortFile}:${ln}\` (${path.basename(d.rfa_path)})`;
+                    rfaComment = ` <!-- bf1942-rfa:?${parts.query}#L${ln} -->`;
                 } else if (d.abs_path) {
                     const fileUri = "file:///" + encodeURI(String(d.abs_path).replace(/\\/g, "/"));
                     linkStr = `[${shortFile}:${ln}](${fileUri}#L${ln})`;
                 }
                 const sev = d.severity === "ERROR" ? "**ERROR**" : "WARN";
-                lines.push(`- ${sev} \`${d.code}\` ${linkStr} — ${d.message}`);
+                lines.push(`- ${sev} \`${d.code}\` ${linkStr} — ${d.message}${rfaComment}`);
             }
             if (diags.length > MAX_PER_LEVEL) {
                 lines.push(`- *... and ${diags.length - MAX_PER_LEVEL} more finding(s) in \`${lvl.level}\`.*`);
@@ -1052,6 +1078,9 @@ function createVfsController(vscode, context) {
     const cacheDir = path.join(context.globalStorageUri.fsPath, "cache");
     const toolPath = path.join(context.extensionPath, "Scripts", "tools", "bf42_tool.py");
     const localFallback = loadLocalPathsFallback(context.extensionPath);
+    const referenceDumpRootNorm = localFallback["bf-dev"]
+        ? path.resolve(String(localFallback["bf-dev"])).toLowerCase()
+        : "";
 
     const state = {
         activeMod: context.globalState.get("bf1942.defaultMod", "bf1942"),
@@ -1112,9 +1141,17 @@ function createVfsController(vscode, context) {
             return { mode, isManual: true, modRootInfo: null, levelInfo, standaloneFile: null };
         }
 
-        // Auto-detect from active file first, then workspace folder
+        // Auto-detect from active file first, then workspace folder.
+        // Skip the top-level local-paths.json "bf-dev" reference dump root so reading vanilla
+        // reference scripts there never hijacks the active mod (subfolders like BFHeroes still match).
+        const isRefDumpRoot = (hit) =>
+            Boolean(hit && referenceDumpRootNorm && path.resolve(hit.modRoot).toLowerCase() === referenceDumpRootNorm);
+
         if (doc && doc.uri.scheme === "file") {
-            modRootInfo = detectUnpackedModRoot(doc.uri.fsPath);
+            const fileModHit = detectUnpackedModRoot(doc.uri.fsPath);
+            if (fileModHit && !isRefDumpRoot(fileModHit)) {
+                modRootInfo = fileModHit;
+            }
             levelInfo = detectLevelRoot(doc.uri.fsPath);
             if (!levelInfo && doc.languageId === "bf1942") {
                 standaloneFile = doc.uri.fsPath;
@@ -1123,8 +1160,17 @@ function createVfsController(vscode, context) {
         if (!modRootInfo && Array.isArray(vscode.workspace.workspaceFolders)) {
             for (const wf of vscode.workspace.workspaceFolders) {
                 const hit = detectUnpackedModRoot(wf.uri.fsPath);
-                if (hit) {
+                if (hit && !isRefDumpRoot(hit)) {
                     modRootInfo = hit;
+                    break;
+                }
+            }
+        }
+        if (!modRootInfo && !levelInfo && Array.isArray(vscode.workspace.workspaceFolders)) {
+            for (const wf of vscode.workspace.workspaceFolders) {
+                const lvlHit = detectLevelRoot(wf.uri.fsPath);
+                if (lvlHit) {
+                    levelInfo = lvlHit;
                     break;
                 }
             }
@@ -1205,9 +1251,13 @@ function createVfsController(vscode, context) {
         return doc.languageId === "bf1942" || doc.languageId === "bf1942-ssc" || doc.languageId === "bf1942-rs";
     }
 
+    function isBfWorkspaceActive() {
+        return Boolean(state.currentModRoot || state.currentLevelDir || getWorkspaceDevEnvOverride());
+    }
+
     function updateStatusBar(editor) {
         const doc = editor ? editor.document : (vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null);
-        if (!isBfDocument(doc)) {
+        if (!isBfDocument(doc) && !isBfWorkspaceActive()) {
             statusBarItem.hide();
             return;
         }
@@ -1558,13 +1608,20 @@ function createVfsController(vscode, context) {
             await configurePathsWizard(true);
             return;
         }
-        if (chosen.action === "reset-auto") {
+            if (chosen.action === "reset-auto") {
             await setWorkspaceDevEnvOverride(null);
             state.currentModRoot = null;
             state.symbolsKey = "";
             state.lastSummary = null;
             updateStatusBar();
-            await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
+            const res = await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: "BF1942: Reloading auto-detected dev environment..." },
+                () => runCheck(activeEditor ? activeEditor.document : null, { silent: false })
+            );
+            if (res && res.symbols && !res.summary) {
+                const count = Object.keys(res.symbols.object_templates || {}).length;
+                vscode.window.showInformationMessage(`BF1942: Switched to '${state.activeMod}' (${count} ObjectTemplates indexed).`);
+            }
             return;
         }
         if (chosen.action === "pick-mod-root") {
@@ -1578,10 +1635,19 @@ function createVfsController(vscode, context) {
             const picked = res[0].fsPath;
             const det = detectUnpackedModRoot(picked) || { modRoot: path.resolve(picked), modName: path.basename(picked) };
             await setWorkspaceDevEnvOverride({ mode: "mod-root", modRoot: det.modRoot, modName: det.modName });
+            state.activeMod = det.modName;
+            state.currentModRoot = det.modRoot;
             state.symbolsKey = "";
             state.lastSummary = null;
             updateStatusBar();
-            await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
+            const payload = await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: `BF1942: Indexing unpacked mod '${det.modName}'...` },
+                () => runCheck(activeEditor ? activeEditor.document : null, { silent: false })
+            );
+            if (payload && payload.symbols && !payload.summary) {
+                const count = Object.keys(payload.symbols.object_templates || {}).length;
+                vscode.window.showInformationMessage(`BF1942: Active dev environment set to '${det.modName}' (${count} ObjectTemplates indexed).`);
+            }
             return;
         }
         if (chosen.action === "pick-level-dir") {
@@ -1597,7 +1663,10 @@ function createVfsController(vscode, context) {
             state.symbolsKey = "";
             state.lastSummary = null;
             updateStatusBar();
-            await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
+            await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: `BF1942: Checking level '${path.basename(picked)}'...` },
+                () => runCheck(activeEditor ? activeEditor.document : null, { silent: false })
+            );
             return;
         }
         if (chosen.action === "select-installed-mod") {
@@ -1607,20 +1676,39 @@ function createVfsController(vscode, context) {
             }
             await setModForLevel(levelInfo ? levelInfo.levelDir : null, chosen.modFolder);
             if (levelInfo) await markLevelPrompted(levelInfo.levelDir);
+            state.currentModRoot = null;
             state.symbolsKey = "";
             state.lastSummary = null;
             updateStatusBar();
-            await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
+            const payload = await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: `BF1942: Loading symbols for '${chosen.modFolder}'...` },
+                () => runCheck(activeEditor ? activeEditor.document : null, { silent: false })
+            );
+            if (payload && payload.symbols && !payload.summary) {
+                const count = Object.keys(payload.symbols.object_templates || {}).length;
+                vscode.window.showInformationMessage(`BF1942: Active mod set to '${chosen.modFolder}' (${count} ObjectTemplates indexed).`);
+            }
         }
     }
 
     async function browseSymbolsCommand() {
         const activeEditor = vscode.window.activeTextEditor;
-        if (!state.symbols) {
-            await runCheck(activeEditor ? activeEditor.document : null, { silent: true });
+        const activeDoc = activeEditor ? activeEditor.document : null;
+        const devCtx = resolveDevContextForDoc(activeDoc);
+        const expectedRoot = devCtx.modRootInfo ? devCtx.modRootInfo.modRoot : null;
+        const contextStale =
+            !state.symbols ||
+            (expectedRoot && state.currentModRoot !== expectedRoot) ||
+            (!expectedRoot && state.currentModRoot !== null && !(activeDoc && activeDoc.uri.scheme === RFA_URI_SCHEME));
+
+        if (contextStale) {
+            await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: `BF1942: Indexing symbols (${devCtx.modRootInfo ? devCtx.modRootInfo.modName : state.activeMod})...` },
+                () => runCheck(activeDoc, { silent: true })
+            );
         }
         if (!state.symbols) {
-            vscode.window.showInformationMessage("No BF1942 symbols loaded yet. Configure your BF1942 folder or open a BF1942 file first.");
+            vscode.window.showInformationMessage("No BF1942 symbols loaded yet. Configure your BF1942 folder or select a mod first.");
             return;
         }
 
@@ -1657,13 +1745,32 @@ function createVfsController(vscode, context) {
 
         items.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.sortKey.localeCompare(b.sortKey)));
 
-        const chosen = await vscode.window.showQuickPick(items, {
-            title: `BF1942 Symbols (${items.length} indexed · ${state.activeMod})`,
+        const envDesc = state.currentModRoot
+            ? `${state.activeMod} (Unpacked: ${state.currentModRoot})`
+            : state.activeMod;
+        const pickerItems = [
+            {
+                label: "$(layers) Switch Active Mod / Dev Environment...",
+                description: `Currently: ${envDesc}`,
+                detail: "Pick an unpacked mod folder (e.g. GCMOD) or installed mod, then reopen symbols",
+                action: "switch-mod"
+            },
+            { label: `Indexed Symbols (${items.length})`, kind: vscode.QuickPickItemKind.Separator },
+            ...items
+        ];
+
+        const chosen = await vscode.window.showQuickPick(pickerItems, {
+            title: `BF1942 Symbols (${items.length} indexed · ${state.activeMod}${state.currentModRoot ? " — Unpacked" : ""})`,
             placeHolder: "Type template name, type (e.g. PlayerControlObject, Emitter), or layer (e.g. LEVEL, MOD, BF1942)...",
             matchOnDescription: true,
             matchOnDetail: true
         });
-        if (!chosen || !chosen.loc) return;
+        if (!chosen) return;
+        if (chosen.action === "switch-mod") {
+            await selectModCommand();
+            return browseSymbolsCommand();
+        }
+        if (!chosen.loc) return;
 
         const vloc = locationToVsCodeLocation(chosen.loc);
         if (!vloc) return;
@@ -2565,17 +2672,51 @@ function createVfsController(vscode, context) {
         }
     });
 
+    const subWorkspaceFolders = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        initializeWorkspaceContext();
+    });
+
     context.subscriptions.push(
         diagnosticCollection, outputChannel, statusBarItem,
         subRfaProvider, subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdBrowse,
         subCmdOpenRfaLink, subMdRfaLinks,
-        subActiveEditor, subSave, subCfgChange
+        subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
 
-    // Initialize for already-open editor on activation
-    if (vscode.window.activeTextEditor) {
-        handleActiveDocument(vscode.window.activeTextEditor.document);
+    function initializeWorkspaceContext() {
+        const activeDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
+        if (activeDoc && isBfDocument(activeDoc)) {
+            handleActiveDocument(activeDoc);
+            return;
+        }
+        const devCtx = resolveDevContextForDoc(null);
+        if (devCtx.modRootInfo) {
+            state.activeMod = devCtx.modRootInfo.modName;
+            state.currentModRoot = devCtx.modRootInfo.modRoot;
+            state.currentLevelDir = null;
+            state.currentLevelName = null;
+            updateStatusBar();
+            const wantedKey = `MODROOT::${devCtx.modRootInfo.modRoot}::`;
+            if (state.symbolsKey !== wantedKey) {
+                runCheck(null, { silent: true });
+            }
+        } else if (devCtx.levelInfo) {
+            state.activeMod = getModForLevel(devCtx.levelInfo.levelDir);
+            state.currentModRoot = null;
+            state.currentLevelDir = devCtx.levelInfo.levelDir;
+            state.currentLevelName = devCtx.levelInfo.levelName;
+            updateStatusBar();
+            const wantedKey = `${state.activeMod}::${devCtx.levelInfo.levelDir}`;
+            if (state.symbolsKey !== wantedKey) {
+                runCheck(null, { silent: true });
+            }
+        } else {
+            updateStatusBar();
+        }
     }
+
+    // Initialize for already-open editor OR opened BF1942 mod/level workspace folder on activation
+    initializeWorkspaceContext();
 
     return {
         getSymbols: () => state.symbols,

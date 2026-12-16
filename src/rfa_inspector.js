@@ -110,7 +110,7 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage) {
         : "";
 
     const levelBtn = levelName
-        ? `<button id="btn-check-level" class="btn-primary" title="Validate and index all templates in ${escapeHtml(levelName)}">Check &amp; Index Level (${escapeHtml(levelName)})</button>`
+        ? `<div class="level-actions"><button id="btn-check-level" class="btn-primary" title="Validate and index all templates in ${escapeHtml(levelName)}">Check &amp; Index Level (${escapeHtml(levelName)})</button><span id="check-status" class="check-status"></span></div>`
         : "";
 
     return `<!DOCTYPE html>
@@ -183,6 +183,12 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage) {
         font-weight: 500;
     }
     .btn-primary:hover { background: var(--vscode-button-hoverBackground); }
+    .btn-primary:disabled { opacity: 0.6; cursor: wait; }
+    .level-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+    .check-status { font-size: 11px; color: var(--vscode-descriptionForeground); min-height: 14px; }
+    .check-status.ok { color: var(--vscode-testing-iconPassed, #73c991); }
+    .check-status.warn { color: var(--vscode-editorWarning-foreground, #cca700); }
+    .check-status.err { color: var(--vscode-errorForeground, #f14c4c); }
     .err-box {
         padding: 10px 12px;
         border-left: 3px solid var(--vscode-errorForeground);
@@ -307,11 +313,35 @@ ${errorBlock}
     filterEl.addEventListener("input", render);
 
     const checkBtn = document.getElementById("btn-check-level");
+    const checkStatus = document.getElementById("check-status");
+    const defaultCheckLabel = checkBtn ? checkBtn.textContent : "";
     if (checkBtn) {
         checkBtn.addEventListener("click", () => {
+            checkBtn.disabled = true;
+            checkBtn.textContent = "Checking & Indexing...";
+            if (checkStatus) {
+                checkStatus.className = "check-status";
+                checkStatus.textContent = "Running validator against mod VFS...";
+            }
             vscode.postMessage({ type: "checkLevel" });
         });
     }
+    window.addEventListener("message", (ev) => {
+        const msg = ev.data;
+        if (!msg || msg.type !== "checkDone" || !checkBtn) return;
+        checkBtn.disabled = false;
+        checkBtn.textContent = defaultCheckLabel;
+        if (!checkStatus) return;
+        if (!msg.ok) {
+            checkStatus.className = "check-status err";
+            checkStatus.textContent = msg.error || "Check failed (see Output channel).";
+            return;
+        }
+        const errs = Number(msg.errors) || 0;
+        const warns = Number(msg.warnings) || 0;
+        checkStatus.className = errs > 0 ? "check-status err" : (warns > 0 ? "check-status warn" : "check-status ok");
+        checkStatus.textContent = "Done: " + errs + " error(s), " + warns + " warning(s) — open any .con below to view squigglies.";
+    });
     render();
 </script>
 </body>
@@ -363,7 +393,37 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                 if (msg.type === "openMember" && msg.member) {
                     await vfsCtrl.openRfaMember(rfaPath, msg.member, layerTag);
                 } else if (msg.type === "checkLevel") {
-                    await vfsCtrl.checkLevelRfa(rfaPath);
+                    const lvlLabel = path.basename(rfaPath, path.extname(rfaPath));
+                    try {
+                        const payload = await vscode.window.withProgress(
+                            {
+                                location: vscode.ProgressLocation.Notification,
+                                title: `BF1942: Checking & indexing '${lvlLabel}'...`,
+                                cancellable: false
+                            },
+                            () => vfsCtrl.checkLevelRfa(rfaPath)
+                        );
+                        if (payload && payload.summary) {
+                            webviewPanel.webview.postMessage({
+                                type: "checkDone",
+                                ok: true,
+                                errors: payload.summary.errors || 0,
+                                warnings: payload.summary.warnings || 0
+                            });
+                        } else {
+                            webviewPanel.webview.postMessage({
+                                type: "checkDone",
+                                ok: false,
+                                error: "Checker returned no summary (see BF1942 Toolkit Output)."
+                            });
+                        }
+                    } catch (err) {
+                        webviewPanel.webview.postMessage({
+                            type: "checkDone",
+                            ok: false,
+                            error: err && err.message ? err.message : "Check failed"
+                        });
+                    }
                 }
             });
         }
