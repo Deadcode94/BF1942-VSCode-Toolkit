@@ -74,16 +74,20 @@ The official debug executable **`BF1942_r.exe`** (distributed with the Mod Devel
    console.echoErrors 1
    ```
    Logs write to `Mods/<mod>/Logs/` (or the game root `Logs/` directory), letting you inspect every warning after a single test run instead of clicking through hundreds of assertion boxes.
-2. **Headless `.rfa` Packing & Fast Launch Flags (`BF1942_r.exe` CLI):**
-   - Stock `BF1942_r.exe` requires `Objects/`, `StandardMesh/`, `Texture/`, and `levels/` inside `.rfa` archives (`+overlayPath <dir>` only redirects `Settings/` and `Logs/` for multi-instance setups).
-   - You can pack a folder directly from the CLI without third-party GUI tools using DICE's built-in flag:
+2. **Unpacked Dev Iteration, Headless Packing & Fast Launch Flags (`BF1942_r.exe` CLI):**
+   - **Unpacked root overlay (zero packing during dev!):** While retail `BF1942.exe` requires `.rfa` archives inside `Mods/<Mod>/Archives/`, **`BF1942_r.exe` natively reads loose unpacked folders (`objects/`, `bf1942/game/`, `bf1942/levels/<Map>/`, `animations/`, `standardmesh/`, `texture/`, `sound/`, `menu/`) placed directly alongside `BF1942_r.exe`** and overlays them over `Mods/bf1942/Archives/*.rfa` (proven in both *Galactic Conquest* and ApacheThunder's dev setups; stock `BF1942_r.exe` requires a disc or tiny dummy `.iso` mounted with volume label `BATTLEFIELD_1942_CD1`). `+overlayPath <dir>` only redirects `Settings/` and `Logs/`.
+   - Pack a folder directly from the CLI without third-party GUI tools using DICE's built-in flag (or use `BF1942-Extraction-Readout-Scripts` `RefractorFlatArchive` / `mod_utilities.pack_mod` to avoid the `_001` rename trap):
      ```cmd
      bf1942_r +makeArchive objects 1 1
+     bf1942_r +makeArchive "bf1942\levels\MyMap" 1 1
+     del *.lst
      ```
      *(Gotcha: `bf1942_r` embeds the source folder name as the internal RFA root prefix — for `_001` patch archives, pack the folder without `_001` and rename the output `.rfa` afterward.)*
-   - Jump straight into a mod and map during dev:
+   - Jump straight into a mod and map (or headless dedicated server check) during dev:
      ```cmd
      BF1942_r.exe +game MyMod +level MyMap +restart 1 +hostServer 1
+     BF1942_r.exe +game MyMod +restart 1 +hostServer 1
+     BF1942_r.exe +dedicated 1 +hostServer 1 +restart 1 +game MyMod +level MyMap
      ```
 3. **Interactive Debug `.con` Scripting (`while`, `return`, `Utils.expr`):**
    - Refractor 1 console scripts also support `while <var> ... endwhile`, `return`, `Utils.expr` (boolean/comparison expressions), and `Utils.mathExprI` (integer arithmetic), enabling one-key debug toggle cycles (e.g., cycling `ai.aiMeshRendering`, `portal.showStats`, `standardMesh.drawCollisionLods`, `renderer.wireframe`, `ai.attachCameraCycle`, `aiTools.sensingMode`, and batch `ai.createMaps` — verified in [PoE/01 §4](../mods/PoE/01-poe-dcu-architecture-and-mechanics.md)).

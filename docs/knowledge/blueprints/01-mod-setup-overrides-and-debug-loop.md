@@ -26,9 +26,9 @@ Before starting, separate what you can author purely as plain text from what req
 
 ## #01 — Minimal Standalone Mod Skeleton
 
-### 1.1 Folder Layout (Loose vs. `.rfa` Boundary)
+### 1.1 Folder Layout (Release `.rfa` Boundary vs. `BF1942_r.exe` Unpacked Dev Root)
 
-Stock `BF1942.exe` and `BF1942_r.exe` **only** read a handful of loose files from `Mods/<MyMod>/`. All game scripts, objects, textures, meshes, sounds, menus, and maps **must** live inside `.rfa` archives under `Archives/`.
+**Retail `BF1942.exe` (and release distribution)** only reads a handful of loose files from `Mods/<MyMod>/` — all game scripts, objects, textures, meshes, sounds, menus, and maps **must** live inside `.rfa` archives under `Mods/<MyMod>/Archives/`.
 
 ```text
 <BF1942_Install>/Mods/MyMod/
@@ -40,7 +40,7 @@ Stock `BF1942.exe` and `BF1942_r.exe` **only** read a handful of loose files fro
 ├── Movies/                        # Optional (loose): custom background.bik / intro .bik
 ├── Settings/                      # Optional (loose): mod-specific ServerSettings.con / maplist.con
 ├── Logs/                          # Auto-created by BF1942_r.exe when logging is enabled
-└── Archives/                      # REQUIRED for any game content (.rfa only — never leave unpacked folders here)
+└── Archives/                      # REQUIRED for retail BF1942.exe (.rfa only — never leave loose folders here)
     ├── objects.rfa                # Delta object/weapon/vehicle .con & .ssc files
     ├── menu.rfa                   # Optional: custom HUD/icon .dds files (under menu/Texture/...)
     ├── texture.rfa                # Optional: custom world textures (mipmapped DXT1/DXT3)
@@ -52,7 +52,9 @@ Stock `BF1942.exe` and `BF1942_r.exe` **only** read a handful of loose files fro
             └── MyMap.rfa          # Optional: custom maps for this mod
 ```
 
-> **Hard Rule:** Keep your unpacked working source folders (e.g., `src/objects/...`) **outside** `Mods/MyMod/Archives/`. Leaving loose unpacked directories inside `Mods/` can confuse BF1942's archive loader.
+> **Unpacked Dev Mode (`BF1942_r.exe` Fast Iteration — Zero Packing Needed!):**
+> Unlike retail `BF1942.exe`, the debug binary **`BF1942_r.exe`** natively reads **loose unpacked folders placed directly in the game root alongside `BF1942_r.exe`** (`<DevRoot>/objects/`, `bf1942/game/`, `bf1942/levels/<Map>/`, `animations/`, `standardmesh/`, `texture/`, `sound/`, `menu/`, `Font/`) and overlays them on top of `Mods/bf1942/Archives/*.rfa`!
+> Both veteran mod teams (e.g., *Galactic Conquest* `src/` and ApacheThunder's `BF242`/`BFHeroes`/`GCN`/`PoE` dev trees) keep a dedicated unpacked dev copy next to `BF1942_r.exe` during iteration, and only pack `.rfa`s when testing in retail `BF1942.exe` or cutting a release. Keep loose folders **out of `Mods/<MyMod>/Archives/`** (which is `.rfa`-only).
 
 ### 1.2 Minimal Working `Mods/MyMod/Init.con`
 
@@ -344,23 +346,27 @@ python Scripts/tools/bf42_tool.py --use-local-paths --mod MyMod --level path\to\
 
 Fix every `[ERROR]` (BF2 contamination, unsupported properties on active type, unknown `c_*` constants, missing child/projectile templates) before packing.
 
-### Step 2 — Headless `.rfa` Packing via `bf1942_r.exe` (Zero Third-Party GUI Needed)
+### Step 2 — Fast Unpacked Iteration (`BF1942_r.exe`) & Packing `.rfa`s for Release
 
-`BF1942_r.exe` includes DICE's built-in RFA packer:
+**During rapid dev iteration**, you do **not** need to repack `.rfa`s at all if you run `BF1942_r.exe` from a dedicated dev root containing your unpacked `objects/`, `bf1942/game/`, `bf1942/levels/<Map>/`, etc. alongside `Mods/bf1942/Archives/*.rfa` (note: stock `BF1942_r.exe` requires a disc or tiny dummy `.iso` mounted with volume label `BATTLEFIELD_1942_CD1`).
 
-```cmd
-rem Run from your staging parent directory containing the folder "objects\"
-"C:\Path\To\BF1942_r.exe" +makeArchive objects 1 1
-```
+When you are ready to test in **retail `BF1942.exe`** or ship a release, choose one of two deterministic packing options:
 
-- **Arguments:** `+makeArchive <folderName> <compress: 0|1> <flat: 1>` (`1 1` produces a standard LZO-compressed `.rfa`).
-- **Output:** Creates `objects.rfa` right next to the `objects\` folder. Move it into `Mods\MyMod\Archives\objects.rfa`.
-- **CRITICAL `_001`/`_999` Rename Trap:** `bf1942_r +makeArchive` embeds `<folderName>` as the **internal VFS root prefix** inside the `.rfa`!
-  - **WRONG:** Packing a folder named `objects_999` creates internal paths `objects_999/HandWeapons/...` — the engine will **never** find them!
-  - **RIGHT:** Always name the staging folder `objects` (or `menu`, `texture`, `standardMesh`), run `bf1942_r +makeArchive objects 1 1`, and **then** rename `objects.rfa` → `objects_999.rfa`.
-- **Packing a level `.rfa`:** Stage under `bf1942\levels\MyMap\...` and pack from the directory containing `bf1942\` (or use a Python `RefractorFlatArchive` packer) so internal paths start with `bf1942/levels/MyMap/...`.
+- **Option A — `BF1942-Extraction-Readout-Scripts` (Recommended for Automated / Mod Dev):**
+  - Uses `RefractorFlatArchive` / `mod_utilities.pack_mod` (pure Python + `python-lzo`, no game launch required).
+  - Sets exact internal VFS prefixes cleanly (`bf1942/levels/<MapName>/...` for **all** mods — never `<ModName>/bf1942/levels/...`), avoids the `_001`/`_999` folder-name rename trap, supports delta `_00x.rfa` patches, and automatically compiles `lexiconAll.xml` → `lexiconAll.dat` and `Menu/*.meme.xml` → binary Meme UI files.
+- **Option B — Built-In `bf1942_r +makeArchive` (Zero-Python Fallback):**
+  ```cmd
+  rem Run from your dev root containing "objects\" or "bf1942\levels\MyMap\"
+  bf1942_r +makeArchive objects 1 1
+  bf1942_r +makeArchive "bf1942\levels\MyMap" 1 1
+  del *.lst
+  del bf1942\levels\*.lst
+  ```
+  - **Arguments:** `+makeArchive <relativeFolder> <compress: 0|1> <flat: 1>` (`1 1` produces a standard LZO-compressed `.rfa` and leaves temporary `.lst` files you should delete afterward).
+  - **CRITICAL `_001`/`_999` Rename Trap:** `bf1942_r +makeArchive` embeds `<relativeFolder>` as the **internal VFS root prefix** inside the `.rfa`. Always pack a folder named `objects` (or `bf1942\levels\MyMap`) and **then** rename `objects.rfa` → `objects_999.rfa` (or `MyMap.rfa` → `MyMap_001.rfa`).
 
-### Step 3 — Direct Launch & Non-Blocking `BF1942_r.exe` Log Capture
+### Step 3 — Direct Launch, Headless Server Check & Non-Blocking `BF1942_r.exe` Logs
 
 1. Create a tiny dev `Autoexec.con` (or enter in the `~` console) so `BF1942_r.exe` writes all assertions to `Logs/` instead of halting on 50 modal popup dialogs:
    ```con
@@ -370,10 +376,18 @@ rem Run from your staging parent directory containing the folder "objects\"
    ```
 2. Launch straight into your mod and test map, skipping main menus:
    ```cmd
+   rem Full client + local host test (catches BOTH server & client .dds/.sm/.ssc/.baf/HUD errors):
    BF1942_r.exe +game MyMod +level El_Alamein +restart 1 +hostServer 1
+
+   rem Re-launch your last played map in one click (verified in Henk's dev setup):
+   BF1942_r.exe +game MyMod +restart 1 +hostServer 1
+
+   rem Headless dedicated server check (skips D3D client rendering; fast check for .con/physics/AI/host logic):
+   BF1942_r.exe +dedicated 1 +hostServer 1 +restart 1 +game MyMod +level El_Alamein
    ```
    - Add `+gamePlayMode GPM_CQ` (or `GPM_COOP`, `GPM_CTF`, `GPM_TDM`, `GPM_OBJECTIVE`) to force a specific mode.
    - Add `+overlayPath "C:\Temp\bf42_dev_profile"` to isolate `Settings/` and `Logs/` without touching your normal player profile (`+overlayPath` only redirects `Settings/` and `Logs/`, **not** `Archives/`).
+   - *(Remember: `+dedicated 1` skips client-only rendering/audio/HUD checks — always do a full-client `BF1942_r.exe` pass before release.)*
 3. Inspect the generated log under `Mods/MyMod/Logs/` (or `<BF1942_Install>/Logs/`):
    - **`Unknown property '<prop>' on '<Type>'`** → Verify with `bf42_doc.py check <Type> <prop>`.
    - **`Template '<name>' not found`** → Check auto-discovered filename (`Objects.con`), missing `run`, or `setRandomGeometries N` (`Foo1..FooN`).
