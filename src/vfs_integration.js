@@ -542,8 +542,9 @@ function findExternalSymbolLocations(symbols, lineText, charIndex) {
 
     const rules = [
         { re: /^\s*ObjectTemplate\.create\s+\S+\s+(\S+)/i, reg: "object_templates", group: 1, isCreate: true },
-        { re: /^\s*ObjectTemplate\.(?:active|addTemplate|template|(?:set)?ProjectileTemplate)\s+(\S+)/i, reg: "object_templates", group: 1 },
+        { re: /^\s*ObjectTemplate\.(?:active|addTemplate|(?:set)?Template|(?:set)?ProjectileTemplate)\s+(\S+)/i, reg: "object_templates", group: 1 },
         { re: /^\s*ObjectTemplate\.(?:setObjectTemplate|addArmorEffect)\s+\S+\s+(\S+)/i, reg: "object_templates", group: 1 },
+        { re: /^\s*game\.setKit\s+\S+\s+\S+\s+(\S+)/i, reg: "object_templates", group: 1 },
         { re: /^\s*Object\.create\s+(\S+)/i, reg: "object_templates", group: 1 },
         { re: /^\s*GeometryTemplate\.create\s+\S+\s+(\S+)/i, reg: "geometry_templates", group: 1, isCreate: true },
         { re: /^\s*GeometryTemplate\.active\s+(\S+)/i, reg: "geometry_templates", group: 1 },
@@ -552,9 +553,11 @@ function findExternalSymbolLocations(symbols, lineText, charIndex) {
         { re: /^\s*NetworkableInfo\.createNewInfo\s+(\S+)/i, reg: "networkable_infos", group: 1, isCreate: true },
         { re: /^\s*ObjectTemplate\.(?:set)?NetworkableInfo\s+(\S+)/i, reg: "networkable_infos", group: 1 },
         { re: /^\s*LodSelectorTemplate\.create\s+\S+\s+(\S+)/i, reg: "lod_selectors", group: 1, isCreate: true },
-        { re: /^\s*ObjectTemplate\.lodSelector\s+(\S+)/i, reg: "lod_selectors", group: 1 },
+        { re: /^\s*ObjectTemplate\.(?:set)?LodSelector\s+(\S+)/i, reg: "lod_selectors", group: 1 },
         { re: /^\s*aiTemplate\.create\s+(\S+)/i, reg: "ai_templates", group: 1, isCreate: true },
-        { re: /^\s*ObjectTemplate\.aiTemplate\s+(\S+)/i, reg: "ai_templates", group: 1 }
+        { re: /^\s*ObjectTemplate\.(?:set)?AiTemplate\s+(\S+)/i, reg: "ai_templates", group: 1 },
+        { re: /^\s*aiTemplatePlugIn\.create\s+\S+\s+(\S+)/i, reg: "ai_plugins", group: 1, isCreate: true },
+        { re: /^\s*aiTemplate\.addPlugIn\s+(\S+)/i, reg: "ai_plugins", group: 1 }
     ];
 
     for (const rule of rules) {
@@ -626,6 +629,84 @@ function findExternalSymbolLocations(symbols, lineText, charIndex) {
 
 
 /**
+ * Resolve a binary BF1942 asset reference on a .con line (mesh, skeleton, texture, icon, audio)
+ * against symbols.vfs_assets / symbols.vfs_files so Hover can show its exact VFS layer & path
+ * plus a one-click "Reveal in File Explorer" or "Open Archive in RFA Inspector" action.
+ */
+function findExternalAssetLocation(symbols, lineText, charIndex) {
+    if (!symbols || !lineText || /^\s*rem\b/i.test(lineText)) return null;
+    const assets = symbols.vfs_assets || {};
+    const textFiles = symbols.vfs_files || {};
+    const rfaTable = Array.isArray(symbols.rfa_table) ? symbols.rfa_table : [];
+
+    const rules = [
+        { re: /^(\s*GeometryTemplate\.file\s+)("[^"]+"|\S+)/i, kind: "mesh" },
+        { re: /^(\s*ObjectTemplate\.createSkeleton\s+)("[^"]+"|\S+)/i, kind: "skeleton" },
+        { re: /^(\s*ObjectTemplate\.(?:set)?(?:VehicleIcon|KitIcon|MiniMapIcon|DamageIcon|Texture)\s+)("[^"]+"|\S+)/i, kind: "texture" },
+        { re: /^(\s*ShaderManager\.setTextureParam\s+\S+\s+)("[^"]+"|\S+)/i, kind: "texture" },
+        { re: /^(\s*GeometryTemplate\.texture\s+)("[^"]+"|\S+)/i, kind: "texture" }
+    ];
+
+    for (const rule of rules) {
+        const m = rule.re.exec(lineText);
+        if (!m) continue;
+        const rawTok = m[2];
+        const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
+        const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
+        if (charIndex < start || charIndex > end) continue;
+
+        const cleaned = rawTok.replace(/^"|"$/g, "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+        if (!cleaned) return null;
+        const strippedLevel = cleaned.replace(/^(?:\.\.\/)*bf1942\/levels\/[^/]+\//i, "");
+        const candidates = [cleaned, strippedLevel];
+        if (rule.kind === "mesh") {
+            const noExt = cleaned.replace(/\.(?:sm|tm)$/i, "");
+            candidates.push(
+                `standardmesh/${noExt}.sm`,
+                `treemesh/${noExt}.tm`,
+                `aimeshes/${noExt}.sm`,
+                `${noExt}.sm`,
+                `${noExt}.tm`
+            );
+        } else if (rule.kind === "skeleton") {
+            const noExt = cleaned.replace(/\.ske$/i, "");
+            candidates.push(`${noExt}.ske`, `animations/${noExt}.ske`);
+        } else if (rule.kind === "texture") {
+            const noExt = cleaned.replace(/\.(?:dds|tga|rcm)$/i, "");
+            candidates.push(
+                `texture/${cleaned}`,
+                `texture/${noExt}.dds`,
+                `texture/${noExt}.tga`,
+                `menu/${cleaned}`,
+                `menu/${noExt}.dds`,
+                `menu/${noExt}.tga`,
+                `${noExt}.dds`,
+                `${noExt}.tga`
+            );
+        }
+
+        for (const cand of candidates) {
+            const rec = assets[cand] || textFiles[cand];
+            if (!rec || !Array.isArray(rec) || rec.length < 4) continue;
+            const [layer, absPath, rfaIdx, rfaMember] = rec;
+            const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+            return {
+                kind: rule.kind,
+                relPath: cand,
+                layer: layer || "",
+                absPath: absPath || "",
+                rfaPath,
+                rfaMember: rfaMember || "",
+                start,
+                end
+            };
+        }
+        return null;
+    }
+    return null;
+}
+
+/**
  * Resolve a script/sound relative path against symbols.vfs_files when a local disk file is not present.
  */
 function resolveVfsScriptEntry(symbols, currentRelOrFsPath, rawTarget, levelDir, allowConSuffix) {
@@ -638,7 +719,7 @@ function resolveVfsScriptEntry(symbols, currentRelOrFsPath, rawTarget, levelDir,
 
     const lower = cleaned.toLowerCase();
     const candidates = [lower];
-    if (allowConSuffix && !/\.(?:con|inc|ssc|rs)$/i.test(lower)) {
+    if (allowConSuffix && !/\.(?:con|inc|ssc|rs|rcm)$/i.test(lower)) {
         candidates.push(`${lower}.con`);
     }
 
@@ -773,7 +854,11 @@ function resolveExternalSymbolCompletions(symbols, linePrefix, maxItems = 120, c
     let kind = "Reference";
     let m;
 
-    if ((m = /^\s*ObjectTemplate\.(?:active|addTemplate|template|(?:set)?ProjectileTemplate)\s+([A-Za-z0-9_.-]*)$/i.exec(linePrefix))) {
+    if ((m = /^\s*ObjectTemplate\.(?:active|addTemplate|(?:set)?Template|(?:set)?ProjectileTemplate)\s+([A-Za-z0-9_.-]*)$/i.exec(linePrefix))) {
+        regKey = "object_templates";
+        partial = m[1] || "";
+        kind = "Class";
+    } else if ((m = /^\s*game\.setKit\s+\S+\s+\S+\s+([A-Za-z0-9_.-]*)$/i.exec(linePrefix))) {
         regKey = "object_templates";
         partial = m[1] || "";
         kind = "Class";
@@ -789,14 +874,18 @@ function resolveExternalSymbolCompletions(symbols, linePrefix, maxItems = 120, c
         regKey = "networkable_infos";
         partial = m[1] || "";
         kind = "Event";
-    } else if ((m = /^\s*ObjectTemplate\.lodSelector\s+([A-Za-z0-9_.-]*)$/i.exec(linePrefix))) {
+    } else if ((m = /^\s*ObjectTemplate\.(?:set)?LodSelector\s+([A-Za-z0-9_.-]*)$/i.exec(linePrefix))) {
         regKey = "lod_selectors";
         partial = m[1] || "";
         kind = "Interface";
-    } else if ((m = /^\s*ObjectTemplate\.aiTemplate\s+([A-Za-z0-9_.-]*)$/i.exec(linePrefix))) {
+    } else if ((m = /^\s*ObjectTemplate\.(?:set)?AiTemplate\s+([A-Za-z0-9_.-]*)$/i.exec(linePrefix))) {
         regKey = "ai_templates";
         partial = m[1] || "";
         kind = "Reference";
+    } else if ((m = /^\s*aiTemplate\.addPlugIn\s+([A-Za-z0-9_.-]*)$/i.exec(linePrefix))) {
+        regKey = "ai_plugins";
+        partial = m[1] || "";
+        kind = "Interface";
     } else {
         return { items: [], isIncomplete: false };
     }
@@ -1791,7 +1880,9 @@ function createVfsController(vscode, context) {
             { reg: "object_templates", icon: "$(symbol-class)", label: "ObjectTemplate" },
             { reg: "geometry_templates", icon: "$(symbol-struct)", label: "GeometryTemplate" },
             { reg: "networkable_infos", icon: "$(symbol-event)", label: "NetworkableInfo" },
-            { reg: "lod_selectors", icon: "$(symbol-interface)", label: "LodSelector" }
+            { reg: "lod_selectors", icon: "$(symbol-interface)", label: "LodSelector" },
+            { reg: "ai_templates", icon: "$(symbol-reference)", label: "aiTemplate" },
+            { reg: "ai_plugins", icon: "$(symbol-interface)", label: "aiTemplatePlugIn" }
         ];
 
         const items = [];
@@ -2719,6 +2810,17 @@ function createVfsController(vscode, context) {
             await openAuditLocation(arg, vscode.ViewColumn.Active);
         }
     });
+    const subCmdRevealAsset = vscode.commands.registerCommand("bf1942.revealAsset", async (arg) => {
+        if (!arg || typeof arg !== "object") return;
+        if (arg.action === "inspect-rfa" && arg.rfaPath && fs.existsSync(arg.rfaPath)) {
+            await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(arg.rfaPath), "bf1942.rfaInspector");
+            return;
+        }
+        const target = arg.absPath || arg.rfaPath;
+        if (target && fs.existsSync(target)) {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(target));
+        }
+    });
     const subMdRfaLinks = vscode.languages.registerDocumentLinkProvider(
         { language: "markdown" },
         {
@@ -2780,7 +2882,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem,
         subRfaProvider, subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdClearAudit, subCmdBrowse,
-        subCmdOpenRfaLink, subMdRfaLinks,
+        subCmdOpenRfaLink, subCmdRevealAsset, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
 
@@ -2917,22 +3019,44 @@ function createVfsController(vscode, context) {
         },
         getExternalHover(lineText, charIndex) {
             const hit = findExternalSymbolLocations(state.symbols, lineText, charIndex);
-            if (!hit || !hit.locs || hit.locs.length === 0) return null;
-            const kindLabel = hit.kind.replace(/_/g, " ");
-            const header = hit.type
-                ? `**${hit.name}** (\`${hit.type}\`)`
-                : `**${hit.name}** (${kindLabel})`;
-            const lines = hit.locs.slice(0, 5).map((loc) => {
-                const where = loc.rfaMember
-                    ? `${path.basename(loc.rfaPath)} :: \`${loc.rfaMember}\``
-                    : `\`${loc.absPath}\``;
-                return `- **[${loc.layer}]** ${where} (line ${loc.line}, \`${loc.action}\`)`;
-            });
-            const refCount = Array.isArray(hit.refs) ? hit.refs.length : 0;
-            const refNote = refCount > 0 ? `\n\nReferenced in **${refCount}** location(s) — *Ctrl+Click or Shift+F12 to inspect.*` : "\n\n*Ctrl+Click to jump to definition.*";
-            return {
-                markdown: `${header}\n\n${lines.join("\n")}${refNote}`
-            };
+            if (hit && hit.locs && hit.locs.length > 0) {
+                const kindLabel = hit.kind.replace(/_/g, " ");
+                const header = hit.type
+                    ? `**${hit.name}** (\`${hit.type}\`)`
+                    : `**${hit.name}** (${kindLabel})`;
+                const lines = hit.locs.slice(0, 5).map((loc) => {
+                    const where = loc.rfaMember
+                        ? `${path.basename(loc.rfaPath)} :: \`${loc.rfaMember}\``
+                        : `\`${loc.absPath}\``;
+                    return `- **[${loc.layer}]** ${where} (line ${loc.line}, \`${loc.action}\`)`;
+                });
+                const refCount = Array.isArray(hit.refs) ? hit.refs.length : 0;
+                const refNote = refCount > 0 ? `\n\nReferenced in **${refCount}** location(s) — *Ctrl+Click or Shift+F12 to inspect.*` : "\n\n*Ctrl+Click to jump to definition.*";
+                return {
+                    markdown: `${header}\n\n${lines.join("\n")}${refNote}`,
+                    trusted: false
+                };
+            }
+            const asset = findExternalAssetLocation(state.symbols, lineText, charIndex);
+            if (asset) {
+                const title = `**BF1942 ${asset.kind.toUpperCase()} Asset** — \`${asset.relPath}\``;
+                if (asset.absPath) {
+                    const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: asset.absPath }));
+                    return {
+                        markdown: `${title}\n\n- **[${asset.layer}]** \`${asset.absPath}\`\n\n[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        trusted: true
+                    };
+                }
+                if (asset.rfaPath) {
+                    const inspectArg = encodeURIComponent(JSON.stringify({ action: "inspect-rfa", rfaPath: asset.rfaPath }));
+                    const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: asset.rfaPath }));
+                    return {
+                        markdown: `${title}\n\n- **[${asset.layer}]** ${path.basename(asset.rfaPath)} :: \`${asset.rfaMember}\`\n\n[Open Archive in RFA Inspector](command:bf1942.revealAsset?${inspectArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        trusted: true
+                    };
+                }
+            }
+            return null;
         },
         resolveVfsLinkUri(document, rawTarget, allowConSuffix) {
             if (!state.symbols) return null;
@@ -2978,6 +3102,7 @@ module.exports = {
     unpackSymbolLocation,
     lookupExternalTemplateType,
     findExternalSymbolLocations,
+    findExternalAssetLocation,
     resolveVfsScriptEntry,
     resolveExternalSymbolCompletions,
     pruneLevelModMap,

@@ -37,7 +37,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 3
+CACHE_SCHEMA_VERSION = 4
 
 # --- Regex Patterns ---
 
@@ -308,6 +308,8 @@ class VFSEntry:
     disk_path: Optional[Path] = None
     rfa_path: Optional[Path] = None
     rfa_member: Optional[str] = None
+    _abs_cache: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    _rfa_cache: Optional[str] = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def suffix(self) -> str:
@@ -322,11 +324,16 @@ class VFSEntry:
             return self.rel_path.rsplit("/", 1)[0]
         return ""
 
+    def rfa_path_str(self) -> str:
+        if self._rfa_cache is None:
+            self._rfa_cache = os.path.abspath(str(self.rfa_path)) if self.rfa_path else ""
+        return self._rfa_cache
+
     def unique_id(self) -> str:
         if self.source_kind == "rfa" and self.rfa_path and self.rfa_member:
-            return f"rfa://{self.rfa_path.resolve()}::{self.rfa_member.lower()}"
+            return f"rfa://{self.rfa_path_str()}::{self.rfa_member.lower()}"
         if self.disk_path:
-            return str(self.disk_path.resolve())
+            return self.abs_path_str()
         return f"{self.layer}::{self.rel_path}"
 
     def display_path(self) -> str:
@@ -335,7 +342,9 @@ class VFSEntry:
         return f"[{self.layer}]/{self.rel_path}"
 
     def abs_path_str(self) -> str:
-        return str(self.disk_path.resolve()) if self.disk_path else ""
+        if self._abs_cache is None:
+            self._abs_cache = os.path.abspath(str(self.disk_path)) if self.disk_path else ""
+        return self._abs_cache
 
     def to_source_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {
@@ -345,9 +354,9 @@ class VFSEntry:
             "display": self.display_path(),
         }
         if self.disk_path:
-            out["abs_path"] = str(self.disk_path.resolve())
+            out["abs_path"] = self.abs_path_str()
         if self.rfa_path:
-            out["rfa_path"] = str(self.rfa_path.resolve())
+            out["rfa_path"] = self.rfa_path_str()
             out["rfa_member"] = self.rfa_member or self.rel_path
         return out
 
@@ -432,6 +441,8 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
     nets: List[Dict[str, Any]] = []
     lods: List[Dict[str, Any]] = []
     ais: List[Dict[str, Any]] = []
+    ai_plugins: List[Dict[str, Any]] = []
+    ai_plugin_refs: List[List[Any]] = []
 
     in_block_comment = False
     cur_obj: Optional[Dict[str, Any]] = None
@@ -527,9 +538,9 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                         cur_obj["ch"].pop(add_indices[idx])
                 elif method_name == "setobjecttemplate" and len(args) >= 2:
                     cur_obj["ch"].append([args[1].lower(), line_no, f"setObjectTemplate(team {args[0]})"])
-                elif method_name == "template" and len(args) >= 1:
+                elif method_name in ("template", "settemplate") and len(args) >= 1:
                     cur_obj["ch"].append([args[0].lower(), line_no, "template(Emitter)"])
-                elif method_name == "projectiletemplate" and len(args) >= 1:
+                elif method_name in ("projectiletemplate", "setprojectiletemplate") and len(args) >= 1:
                     cur_obj["ch"].append([args[0].lower(), line_no, "projectileTemplate"])
                 elif method_name == "addarmoreffect" and len(args) >= 2:
                     cur_obj["ch"].append([args[1].lower(), line_no, f"addArmorEffect({args[0]})"])
@@ -539,11 +550,11 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                     cur_obj["gm"].append([args[1].lower(), line_no])
                 elif method_name in ("networkableinfo", "setnetworkableinfo") and len(args) >= 1:
                     cur_obj["nt"].append([args[0].lower(), line_no])
-                elif method_name == "lodselector" and len(args) >= 1:
+                elif method_name in ("lodselector", "setlodselector") and len(args) >= 1:
                     cur_obj["ld"].append([args[0].lower(), line_no])
                 elif method_name == "loadsoundscript" and len(args) >= 1:
                     cur_obj["sc"].append([args_str, line_no])
-                elif method_name == "aitemplate" and len(args) >= 1:
+                elif method_name in ("aitemplate", "setaitemplate") and len(args) >= 1:
                     cur_obj["ai"].append([args[0].lower(), line_no])
 
         elif cls_name == "geometrytemplate":
@@ -586,6 +597,17 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                 ais.append(cur_other)
                 cur_obj = cur_geom = None
                 continue
+            if method_name == "addplugin" and len(args) >= 1:
+                ai_plugin_refs.append([args[0].lower(), line_no])
+            if cur_other is not None:
+                cur_other["end"] = line_no
+
+        elif cls_name == "aitemplateplugin":
+            if method_name == "create" and len(args) >= 2:
+                cur_other = {"name": args[1], "type": args[0], "start": line_no, "end": line_no}
+                ai_plugins.append(cur_other)
+                cur_obj = cur_geom = None
+                continue
             if cur_other is not None:
                 cur_other["end"] = line_no
 
@@ -600,6 +622,10 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
         out["lod"] = lods
     if ais:
         out["ai"] = ais
+    if ai_plugins:
+        out["aip"] = ai_plugins
+    if ai_plugin_refs:
+        out["aip_ref"] = ai_plugin_refs
     return out
 
 
@@ -1070,8 +1096,10 @@ class BF42Analyzer:
             self.networkable_infos: Dict[str, TemplateRecord] = dict(base_snapshot.networkable_infos)
             self.lod_selectors: Dict[str, TemplateRecord] = dict(base_snapshot.lod_selectors)
             self.ai_templates: Dict[str, TemplateRecord] = dict(base_snapshot.ai_templates)
+            self.ai_plugins: Dict[str, TemplateRecord] = dict(base_snapshot.ai_plugins)
+            self.ai_plugin_refs: List[Tuple[str, int, str, str, str]] = list(base_snapshot.ai_plugin_refs)
             self._shared_records: Set[int] = set()
-            for reg in (self.object_templates, self.geometry_templates, self.networkable_infos, self.lod_selectors, self.ai_templates):
+            for reg in (self.object_templates, self.geometry_templates, self.networkable_infos, self.lod_selectors, self.ai_templates, self.ai_plugins):
                 for rec in reg.values():
                     self._shared_records.add(id(rec))
         else:
@@ -1080,6 +1108,8 @@ class BF42Analyzer:
             self.networkable_infos = {}
             self.lod_selectors = {}
             self.ai_templates = {}
+            self.ai_plugins = {}
+            self.ai_plugin_refs = []
             self._shared_records = set()
 
         self.placed_objects: List[Tuple[str, str, int, str, str, str]] = []  # (tpl_lower, disp, line, abs, rfa, member)
@@ -1105,7 +1135,7 @@ class BF42Analyzer:
         layer = entry.layer
         disp = entry.display_path()
         abs_str = entry.abs_path_str()
-        rfa_str = str(entry.rfa_path.resolve()) if entry.rfa_path else ""
+        rfa_str = entry.rfa_path_str()
         rfa_mem = entry.rfa_member or ""
 
         for o in summary.get("obj", []):
@@ -1151,6 +1181,15 @@ class BF42Analyzer:
             a_key = a_name.lower()
             rec = self._get_or_create_template(self.ai_templates, a_key, a_name, "aiTemplate", "aiTemplate", layer, disp)
             rec.blocks.append(CodeBlock(layer, disp, a["start"], a["end"], "create", [], abs_str, rfa_str, rfa_mem))
+
+        for ap in summary.get("aip", []):
+            ap_name = ap["name"]
+            ap_key = ap_name.lower()
+            rec = self._get_or_create_template(self.ai_plugins, ap_key, ap_name, "aiTemplatePlugIn", ap.get("type"), layer, disp)
+            rec.blocks.append(CodeBlock(layer, disp, ap["start"], ap["end"], "create", [], abs_str, rfa_str, rfa_mem))
+
+        for ap_key, ln in summary.get("aip_ref", []):
+            self.ai_plugin_refs.append((ap_key, ln, abs_str, rfa_str, rfa_mem))
 
     def load_standalone_files(self, files: List[Path]) -> None:
         """Parses and validates one or more standalone .con/.inc files."""
@@ -1258,7 +1297,7 @@ class BF42Analyzer:
         layer = entry.layer
         disp = entry.display_path()
         abs_str = entry.abs_path_str()
-        rfa_str = str(entry.rfa_path.resolve()) if entry.rfa_path else ""
+        rfa_str = entry.rfa_path_str()
         rfa_mem = entry.rfa_member or ""
 
         in_block_comment = False
@@ -1516,9 +1555,9 @@ class BF42Analyzer:
                             current_obj.children.pop(add_indices[idx])
                     elif method_name == "setobjecttemplate" and len(args) >= 2:
                         current_obj.children.append((args[1].lower(), disp, line_no, f"setObjectTemplate(team {args[0]})", abs_str, rfa_str, rfa_mem))
-                    elif method_name == "template" and len(args) >= 1:
+                    elif method_name in ("template", "settemplate") and len(args) >= 1:
                         current_obj.children.append((args[0].lower(), disp, line_no, "template(Emitter)", abs_str, rfa_str, rfa_mem))
-                    elif method_name == "projectiletemplate" and len(args) >= 1:
+                    elif method_name in ("projectiletemplate", "setprojectiletemplate") and len(args) >= 1:
                         current_obj.children.append((args[0].lower(), disp, line_no, "projectileTemplate", abs_str, rfa_str, rfa_mem))
                     elif method_name == "addarmoreffect" and len(args) >= 2:
                         current_obj.children.append((args[1].lower(), disp, line_no, f"addArmorEffect({args[0]})", abs_str, rfa_str, rfa_mem))
@@ -1528,11 +1567,11 @@ class BF42Analyzer:
                         current_obj.geometries.append((args[1].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
                     elif method_name in ("networkableinfo", "setnetworkableinfo") and len(args) >= 1:
                         current_obj.networkables.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
-                    elif method_name == "lodselector" and len(args) >= 1:
+                    elif method_name in ("lodselector", "setlodselector") and len(args) >= 1:
                         current_obj.lod_selectors.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
                     elif method_name == "loadsoundscript" and len(args) >= 1:
                         current_obj.sound_scripts.append((args_str, disp, line_no, entry))
-                    elif method_name == "aitemplate" and len(args) >= 1:
+                    elif method_name in ("aitemplate", "setaitemplate") and len(args) >= 1:
                         current_obj.ai_templates.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
 
             elif cls_name == "geometrytemplate":
@@ -1618,9 +1657,29 @@ class BF42Analyzer:
                     active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
                     continue
+                if method_name == "addplugin" and len(args) >= 1:
+                    self.ai_plugin_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
                 if current_ai is not None and active_block:
                     active_block.lines.append(raw_line)
                     active_block.end_line = line_no
+
+            elif cls_name == "aitemplateplugin":
+                if method_name == "create" and len(args) >= 2:
+                    ap_type, ap_name = args[0], args[1]
+                    ap_key = ap_name.lower()
+                    rec = self._get_or_create_template(self.ai_plugins, ap_key, ap_name, "aiTemplatePlugIn", ap_type, layer, disp)
+                    current_ai = rec
+                    current_obj = current_geom = current_net = current_lod = None
+                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
+                    rec.blocks.append(active_block)
+                    continue
+                if current_ai is not None and active_block:
+                    active_block.lines.append(raw_line)
+                    active_block.end_line = line_no
+
+            elif cls_name == "game" and method_name == "setkit" and len(args) >= 3:
+                if layer in ("LEVEL", "FILE"):
+                    self.placed_objects.append((args[2].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
 
             elif cls_name == "shadermanager" and method_name == "settextureparam" and len(args) >= 2:
                 if record_syntax_warnings and args[0].lower() == "envmap":
@@ -1887,6 +1946,7 @@ class BF42Analyzer:
         net_refs: Dict[str, List[List[Any]]] = defaultdict(list)
         lod_refs: Dict[str, List[List[Any]]] = defaultdict(list)
         ai_refs: Dict[str, List[List[Any]]] = defaultdict(list)
+        aip_refs: Dict[str, List[List[Any]]] = defaultdict(list)
 
         def add_ref(bucket: Dict[str, List[List[Any]]], key: str, line_no: int, abs_str: str, rfa_str: str, rfa_mem: str) -> None:
             lst = bucket[key]
@@ -1900,6 +1960,8 @@ class BF42Analyzer:
         # Put LEVEL/FILE references first so local usages show at the top
         for tpl_key, _, line_no, abs_str, rfa_str, rfa_mem in self.placed_objects:
             add_ref(obj_refs, tpl_key, line_no, abs_str, rfa_str, rfa_mem)
+        for ap_key, line_no, abs_str, rfa_str, rfa_mem in self.ai_plugin_refs:
+            add_ref(aip_refs, ap_key, line_no, abs_str, rfa_str, rfa_mem)
 
         # Two passes: disk/level templates first, then .rfa base/mod templates
         for only_disk in (True, False):
@@ -1953,22 +2015,39 @@ class BF42Analyzer:
             return out
 
         vfs_files: Dict[str, List[Any]] = {}
+        vfs_assets: Dict[str, List[Any]] = {}
+        _TEXT_VFS_EXTS = (".con", ".inc", ".ssc", ".rs", ".rcm")
+        _ASSET_VFS_EXTS = (".sm", ".tm", ".ske", ".dds", ".tga", ".wav", ".bik", ".baf")
         for rel, entry in self.vfs.base_files.items():
-            if entry.suffix in (".con", ".inc", ".ssc", ".rs"):
-                rfa_str = str(entry.rfa_path.resolve()) if entry.rfa_path else ""
+            suf = entry.suffix
+            if suf in _TEXT_VFS_EXTS:
                 vfs_files[rel] = [
                     entry.layer,
                     entry.abs_path_str(),
-                    rfa_id(rfa_str),
+                    rfa_id(entry.rfa_path_str()),
+                    entry.rfa_member or "",
+                ]
+            elif suf in _ASSET_VFS_EXTS:
+                vfs_assets[rel] = [
+                    entry.layer,
+                    entry.abs_path_str(),
+                    rfa_id(entry.rfa_path_str()),
                     entry.rfa_member or "",
                 ]
         for rel, entry in self.vfs.level_files.items():
-            if entry.suffix in (".con", ".inc", ".ssc", ".rs"):
-                rfa_str = str(entry.rfa_path.resolve()) if entry.rfa_path else ""
+            suf = entry.suffix
+            if suf in _TEXT_VFS_EXTS:
                 vfs_files[rel] = [
                     entry.layer,
                     entry.abs_path_str(),
-                    rfa_id(rfa_str),
+                    rfa_id(entry.rfa_path_str()),
+                    entry.rfa_member or "",
+                ]
+            elif suf in _ASSET_VFS_EXTS:
+                vfs_assets[rel] = [
+                    entry.layer,
+                    entry.abs_path_str(),
+                    rfa_id(entry.rfa_path_str()),
                     entry.rfa_member or "",
                 ]
 
@@ -1979,7 +2058,9 @@ class BF42Analyzer:
             "networkable_infos": pack_registry(self.networkable_infos, net_refs, include_type=False),
             "lod_selectors": pack_registry(self.lod_selectors, lod_refs, include_type=True),
             "ai_templates": pack_registry(self.ai_templates, ai_refs, include_type=False),
+            "ai_plugins": pack_registry(self.ai_plugins, aip_refs, include_type=True),
             "vfs_files": vfs_files,
+            "vfs_assets": vfs_assets,
         }
 
     def trace_template_data(self, root_name: str) -> Dict[str, Any]:

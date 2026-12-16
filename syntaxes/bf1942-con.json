@@ -134,7 +134,7 @@
         },
         "con-engine-command": {
             "name": "meta.command.bf1942",
-            "begin": "^\\s*([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)",
+            "begin": "^\\s*([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)(?:(\\.)([A-Za-z_][A-Za-z0-9_]*))?",
             "beginCaptures": {
                 "1": {
                     "patterns": [
@@ -156,6 +156,21 @@
                         {
                             "name": "keyword.control.template.bf1942",
                             "match": "(?i)^(create|active|createBehaviourModifiers|createNewInfo)$"
+                        },
+                        {
+                            "name": "support.function.command.bf1942",
+                            "match": ".+"
+                        }
+                    ]
+                },
+                "4": {
+                    "name": "punctuation.accessor.bf1942"
+                },
+                "5": {
+                    "patterns": [
+                        {
+                            "name": "keyword.control.template.bf1942",
+                            "match": "(?i)^(create|active)$"
                         },
                         {
                             "name": "support.function.command.bf1942",

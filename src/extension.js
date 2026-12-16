@@ -255,8 +255,8 @@ function resolveConHover(docs, lineText, charIndex, activeTemplateCtx) {
         return null;
     }
 
-    // 1. Hovering on a Class.property token (e.g. ObjectTemplate.setTorque)
-    const cmdMatch = /^(\s*)([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)/.exec(lineText);
+    // 1. Hovering on a Class.property or Class.sub.property token (e.g. ObjectTemplate.setTorque, rayTracer.light.direction)
+    const cmdMatch = /^(\s*)([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\.([A-Za-z_][A-Za-z0-9_]*)/.exec(lineText);
     if (cmdMatch) {
         const cmdStart = cmdMatch[1].length;
         const cmdEnd = cmdStart + cmdMatch[2].length + 1 + cmdMatch[3].length;
@@ -431,8 +431,8 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx, conSnippets)
         return items;
     }
 
-    // 1. After `<Class>.` -> suggest engine-verified & MDT properties for that class
-    const dotMatch = /^\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]*)$/.exec(linePrefix);
+    // 1. After `<Class>.` or `<Class>.<sub>.` -> suggest engine-verified & MDT properties for that class
+    const dotMatch = /^\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\.([A-Za-z0-9_]*)$/.exec(linePrefix);
     if (dotMatch) {
         const clsLower = dotMatch[1].toLowerCase();
         const prefixLower = dotMatch[2].toLowerCase();
@@ -444,11 +444,32 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx, conSnippets)
         const specificCutoff = matrixKind === "geometryTemplate" ? 3 : 12;
 
         const items = [];
+        const seenSubNamespaces = new Set();
         for (const key of Object.keys(docs.properties || {})) {
-            if (!key.startsWith(`${clsLower}.`)) {
+            const pdoc = docs.properties[key];
+            const pClsLower = String(pdoc.class || "").toLowerCase();
+            if (pClsLower !== clsLower) {
+                // Also suggest sub-namespaces (e.g. `light.` after `rayTracer.`, `geometry.` after `object.`)
+                if (pClsLower.startsWith(`${clsLower}.`)) {
+                    const sub = pdoc.class.slice(clsLower.length + 1).split(".")[0];
+                    const subLow = sub.toLowerCase();
+                    if (!seenSubNamespaces.has(subLow) && (!prefixLower || subLow.startsWith(prefixLower))) {
+                        seenSubNamespaces.add(subLow);
+                        items.push({
+                            label: sub,
+                            labelDescription: "sub-object",
+                            insertText: `${sub}.`,
+                            isSnippet: false,
+                            kind: "Class",
+                            detail: `${dotMatch[1]}.${sub}.*`,
+                            documentation: `Sub-object commands under \`${dotMatch[1]}.${sub}.*\``,
+                            sortText: `0_sub_${subLow}`,
+                            retriggerSuggest: true
+                        });
+                    }
+                }
                 continue;
             }
-            const pdoc = docs.properties[key];
             if (prefixLower && !pdoc.name.toLowerCase().startsWith(prefixLower)) {
                 continue;
             }
@@ -1063,7 +1084,7 @@ function resolveConSignatureHelp(docs, lineText, charIndex) {
     if (!docs || /^\s*rem\b/i.test(lineText)) {
         return null;
     }
-    const cmdMatch = /^(\s*([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s+)/.exec(lineText);
+    const cmdMatch = /^(\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\.([A-Za-z_][A-Za-z0-9_]*)\s+)/.exec(lineText);
     if (!cmdMatch || charIndex < cmdMatch[1].length) {
         return null;
     }
@@ -1215,41 +1236,28 @@ function extractSscFoldingRanges(lines) {
  * setNetworkableInfo / setObjectTemplate / active to their definition line in the same file.
  * Returns { line, start, end } or null.
  */
-function findConSameFileDefinition(lines, lineIndex, charIndex) {
-    if (lineIndex < 0 || lineIndex >= lines.length) {
-        return null;
-    }
-    const lineText = lines[lineIndex];
-    if (/^\s*rem\b/i.test(lineText)) {
-        return null;
-    }
-
-    // Check if cursor is on the referenced template name of a known reference command
-    let targetName = null;
-    let m;
-    const singleArgRef = /^(\s*(?:ObjectTemplate\.(?:addTemplate|template|projectileTemplate|lodSelector|(?:set)?geometry|(?:set)?networkableInfo|aiTemplate|active)|Object\.create)\s+)([A-Za-z0-9_\-&]+)/i.exec(lineText);
-    const teamArgRef = /^(\s*ObjectTemplate\.setObjectTemplate\s+\d+\s+)([A-Za-z0-9_\-&]+)/i.exec(lineText);
-
-    if (singleArgRef) {
-        const s = singleArgRef[1].length;
-        const e = s + singleArgRef[2].length;
+function extractConRefTargetAtCursor(lineText, charIndex) {
+    if (!lineText || /^\s*rem\b/i.test(lineText)) return null;
+    const patterns = [
+        /^(\s*(?:ObjectTemplate\.(?:addTemplate|(?:set)?template|(?:set)?projectileTemplate|(?:set)?lodSelector|(?:set)?geometry|(?:set)?networkableInfo|(?:set)?aiTemplate|active)|Object\.create|aiTemplate\.addPlugIn)\s+)([A-Za-z0-9_\-&]+)/i,
+        /^(\s*ObjectTemplate\.(?:setObjectTemplate|setTeamGeometry|addArmorEffect)\s+\S+\s+)([A-Za-z0-9_\-&]+)/i,
+        /^(\s*game\.setKit\s+\S+\s+\S+\s+)([A-Za-z0-9_\-&]+)/i
+    ];
+    for (const pat of patterns) {
+        const m = pat.exec(lineText);
+        if (!m) continue;
+        const s = m[1].length;
+        const e = s + m[2].length;
         if (charIndex >= s && charIndex <= e) {
-            targetName = singleArgRef[2];
-        }
-    } else if (teamArgRef) {
-        const s = teamArgRef[1].length;
-        const e = s + teamArgRef[2].length;
-        if (charIndex >= s && charIndex <= e) {
-            targetName = teamArgRef[2];
+            return m[2];
         }
     }
+    return null;
+}
 
-    if (!targetName) {
-        return null;
-    }
-
-    const want = targetName.toLowerCase();
+function findConDefinitionInLines(lines, wantLower) {
     let inBlock = false;
+    let m;
     for (let i = 0; i < lines.length; i++) {
         const l = lines[i];
         if (inBlock) {
@@ -1265,15 +1273,70 @@ function findConSameFileDefinition(lines, lineIndex, charIndex) {
         }
         // Match ObjectTemplate/GeometryTemplate/LodSelectorTemplate/aiTemplatePlugin .create <Type> <Name>
         if ((m = /^(\s*(?:ObjectTemplate|GeometryTemplate|LodSelectorTemplate|aiTemplatePlugin)\.create\s+\S+\s+)([A-Za-z0-9_\-&]+)/i.exec(l))) {
-            if (m[2].toLowerCase() === want) {
+            if (m[2].toLowerCase() === wantLower) {
                 return { line: i, start: m[1].length, end: m[1].length + m[2].length };
             }
         }
         // Match NetworkableInfo.createNewInfo <Name> or aiTemplate.create <Name>
         if ((m = /^(\s*(?:NetworkableInfo\.createNewInfo|aiTemplate\.create)\s+)([A-Za-z0-9_\-&]+)/i.exec(l))) {
-            if (m[2].toLowerCase() === want) {
+            if (m[2].toLowerCase() === wantLower) {
                 return { line: i, start: m[1].length, end: m[1].length + m[2].length };
             }
+        }
+    }
+    return null;
+}
+
+function findConSameFileDefinition(lines, lineIndex, charIndex) {
+    if (lineIndex < 0 || lineIndex >= lines.length) {
+        return null;
+    }
+    const targetName = extractConRefTargetAtCursor(lines[lineIndex], charIndex);
+    if (!targetName) {
+        return null;
+    }
+    return findConDefinitionInLines(lines, targetName.toLowerCase());
+}
+
+/**
+ * Instant (<1 ms) Tier 1 fallback: when a referenced template/NetworkableInfo/Geometry/aiTemplate
+ * lives in a sibling script inside the same object folder (e.g. Network.con, Geometries.con,
+ * Objects.con, Physics.con, Weapons.con, AI/Objects.con), jump straight to it even before Python loads.
+ */
+function findConSiblingDefinition(currentFilePath, lineText, charIndex) {
+    if (!currentFilePath) return null;
+    const targetName = extractConRefTargetAtCursor(lineText, charIndex);
+    if (!targetName) return null;
+    const wantLower = targetName.toLowerCase();
+    const dir = path.dirname(currentFilePath);
+    const curNorm = path.resolve(currentFilePath).toLowerCase();
+    const candidates = [];
+    try {
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (e.isFile() && /\.(con|inc)$/i.test(e.name)) {
+                const full = path.join(dir, e.name);
+                if (path.resolve(full).toLowerCase() !== curNorm) candidates.push(full);
+            } else if (e.isDirectory() && e.name.toLowerCase() === "ai") {
+                const aiDir = path.join(dir, e.name);
+                for (const ae of fs.readdirSync(aiDir, { withFileTypes: true })) {
+                    if (ae.isFile() && /\.(con|inc)$/i.test(ae.name)) {
+                        candidates.push(path.join(aiDir, ae.name));
+                    }
+                }
+            }
+        }
+    } catch (_err) {
+        return null;
+    }
+    for (const fpath of candidates) {
+        try {
+            const lines = fs.readFileSync(fpath, "utf8").split(/\r?\n/);
+            const hit = findConDefinitionInLines(lines, wantLower);
+            if (hit) {
+                return { fsPath: fpath, line: hit.line, start: hit.start, end: hit.end };
+            }
+        } catch (_err) {
+            // ignore unreadable sibling
         }
     }
     return null;
@@ -1471,6 +1534,8 @@ function extractConFileLinks(lines, currentFilePath, workspaceRoot, vfsLinkResol
         if ((m = /^(\s*(?:run|include)\s+)("[^"]+"|\S+)/i.exec(line))) {
             allowCon = true;
         } else if ((m = /^(\s*ObjectTemplate\.loadSoundScript\s+)("[^"]+"|\S+)/i.exec(line))) {
+            allowCon = false;
+        } else if ((m = /^(\s*ShaderManager\.setTextureParam\s+envmap\s+)("[^"]+"|\S+)/i.exec(line))) {
             allowCon = false;
         } else {
             continue;
@@ -2216,7 +2281,9 @@ function activate(context) {
             }
             const extHit = vfsCtrl.getExternalHover(document.lineAt(position.line).text, position.character);
             if (extHit) {
-                return new vscode.Hover(new vscode.MarkdownString(extHit.markdown));
+                const md = new vscode.MarkdownString(extHit.markdown);
+                if (extHit.trusted) md.isTrusted = true;
+                return new vscode.Hover(md);
             }
             return null;
         }
@@ -2339,6 +2406,20 @@ function activate(context) {
                 if (!seenKeys.has(k)) {
                     seenKeys.add(k);
                     results.push(loc);
+                }
+            }
+
+            if (results.length === 0 && document.uri.scheme === "file") {
+                const sibHit = findConSiblingDefinition(
+                    document.uri.fsPath,
+                    document.lineAt(position.line).text,
+                    position.character
+                );
+                if (sibHit) {
+                    return new vscode.Location(
+                        vscode.Uri.file(sibHit.fsPath),
+                        new vscode.Range(sibHit.line, sibHit.start, sibHit.line, sibHit.end)
+                    );
                 }
             }
 

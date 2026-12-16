@@ -427,7 +427,7 @@ def strip_html_keep_cpp_generics(fragment: str) -> str:
 def parse_cmd_signature_html(cell_html: str) -> Optional[Dict[str, object]]:
     """Parse one styled command line from allCMD.html / objectTemplate.html / geometryTemplate.html."""
     plain = re.sub(r"\s+", " ", strip_html_keep_cpp_generics(cell_html)).strip()
-    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(.*)$", plain)
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\.([A-Za-z_][A-Za-z0-9_]*)(.*)$", plain)
     if not m:
         return None
     cls_name = m.group(1)
@@ -568,6 +568,30 @@ def parse_engine_cmd_dumps(cmd_dir: Path) -> Dict[str, object]:
     parse_matrix(cmd_dir / "geometryTemplate.html", result["geometryTypes"], add_aliases=False)
     parse_matrix(cmd_dir / "objectTemplate.html", result["objectTypes"], add_aliases=True)
 
+    # Dynamic sub-object commands registered at runtime after rayTracer.light.create
+    # (verified across vanilla BF1942 & community mod LightMapGeneration.con scripts)
+    _RAYTRACER_LIGHT_DYNAMIC = [
+        ("direction", "[Vec3] -> Vec3", ["Vec3"], "Vec3", "Sets the directional light vector (x/y/z) used by the BF1942 lightmap raytracer."),
+        ("intensity", "[float] -> float", ["float"], "float", "Sets the light intensity multiplier for raytraced terrain and object lightmaps."),
+        ("shadowIntensity", "[float] -> float", ["float"], "float", "Sets shadow darkness factor (0.0 to 1.0) cast by this raytracer light."),
+        ("selfshadowing", "[bool] -> bool", ["bool"], "bool", "Enables (1) or disables (0) object self-shadowing during lightmap generation."),
+        ("objectShadows", "[bool] -> bool", ["bool"], "bool", "Enables (1) or disables (0) shadows cast onto static objects during lightmap generation."),
+        ("fov", "[float] -> float", ["float"], "float", "Sets the field of view angle for the raytracer light frustum."),
+        ("viewDistance", "[float] -> float", ["float"], "float", "Sets the maximum raycast distance (in meters) for shadow generation."),
+        ("softness", "[float] -> float", ["float"], "float", "Sets the shadow edge softness / penumbra blur amount (0.0 = sharp)."),
+    ]
+    for fn, sig, opt_a, ret_t, desc in _RAYTRACER_LIGHT_DYNAMIC:
+        k = f"raytracer.light.{fn.lower()}"
+        if k not in commands:
+            commands[k] = {
+                "class": "rayTracer.light",
+                "name": fn,
+                "sig": sig,
+                "optArgs": opt_a,
+                "ret": ret_t,
+                "description": desc,
+            }
+
     result["commands"] = commands
     return result
 
@@ -604,7 +628,9 @@ def merge_engine_commands_into_properties(
                 "name": fn_name,
                 "usage": usage,
             }
-            if alias_doc:
+            if ecmd.get("description"):
+                entry["description"] = ecmd["description"]
+            elif alias_doc:
                 if alias_doc.get("description"):
                     entry["description"] = alias_doc["description"]
                 if alias_doc.get("args"):
