@@ -14,6 +14,24 @@
                 "panel": "shared"
             },
             "problemMatcher": []
+        },
+        {
+            "label": "Package & Install BF1942 VSIX",
+            "type": "process",
+            "command": "node",
+            "args": [
+                "-e",
+                "const cp = require('child_process'); const pkg = require('./package.json'); const vsix = `builds/${pkg.name}-${pkg.version}.vsix`; console.log('Installing ' + vsix + '...'); const r = cp.spawnSync('code', ['--install-extension', vsix, '--force'], { stdio: 'inherit', shell: true }); process.exit(r.status || 0);"
+            ],
+            "dependsOn": [
+                "Package BF1942 VSIX"
+            ],
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": []
         }
     ]
 }
