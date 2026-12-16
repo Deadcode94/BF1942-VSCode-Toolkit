@@ -4,6 +4,8 @@ const cp = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { showAuditReportPanel } = require("./audit_report");
+const { createConfigPanelController } = require("./config_panel");
+const backupMgr = require("./backup_manager");
 
 const RFA_URI_SCHEME = "bf1942-rfa";
 const MAX_BUFFER_BYTES = 32 * 1024 * 1024;
@@ -1779,7 +1781,7 @@ function createVfsController(vscode, context) {
         if (!chosen) return;
 
         if (chosen.action === "configure-paths") {
-            await configurePathsWizard(true);
+            await configurePathsWizard(false);
             return;
         }
             if (chosen.action === "reset-auto") {
@@ -2058,155 +2060,214 @@ function createVfsController(vscode, context) {
         return false;
     }
 
-    async function configurePathsWizard(guidedSequence = false) {
-        await context.globalState.update("bf1942.setupDismissed", false);
+    let configPanelCtrl = null;
 
-        if (guidedSequence) {
-            const gdir = await pickAndSaveGameDir();
-            if (!gdir) return;
-            const rdir = await pickAndSaveReadoutDir();
-            if (rdir) {
-                const ok = await probeRfaEngine(false);
-                if (!ok) {
-                    const pickPy = await vscode.window.showInformationMessage(
-                        "Default Python does not have 'python-lzo' installed. Select the Python executable from your lzo environment?",
-                        "Select Python",
-                        "Later"
-                    );
-                    if (pickPy === "Select Python") {
-                        await pickAndSavePythonExe();
+    function ensureConfigPanel() {
+        if (configPanelCtrl) return configPanelCtrl;
+        configPanelCtrl = createConfigPanelController(vscode, context, {
+            getSnapshot() {
+                const rawCfg = vscode.workspace.getConfiguration("bf1942");
+                const cfg = getEffectiveConfig();
+                const gameSetting = String(rawCfg.get("gameInstallPath") || "").trim();
+                const readoutSetting = String(rawCfg.get("readoutScriptsPath") || "").trim();
+                const pySetting = String(rawCfg.get("pythonPath") || "").trim();
+
+                const gameOk = Boolean(cfg.gameInstallPath && fs.existsSync(cfg.gameInstallPath));
+                const readoutOk = Boolean(cfg.readoutScriptsPath && fs.existsSync(path.join(cfg.readoutScriptsPath, "refractor_flat_archive.py")));
+                const pythonExplicit = Boolean(cfg.pythonPath && cfg.pythonPath.toLowerCase() !== "python" && cfg.pythonPath.toLowerCase() !== "python3");
+                const pythonExists = !pythonExplicit || fs.existsSync(cfg.pythonPath);
+                const installedModsCount = gameOk ? listInstalledModsFast(cfg.gameInstallPath).length : 0;
+
+                const st = packerHooks && typeof packerHooks.getStorageStatusSummary === "function"
+                    ? packerHooks.getStorageStatusSummary()
+                    : {
+                        backupsMode: String(rawCfg.get("backupsMode", "ask") || "ask"),
+                        maxRollingBackups: Number(rawCfg.get("maxRollingBackups", 3)) || 0,
+                        backupRoot: "",
+                        backupTotalLabel: "0 B",
+                        backupTargetCount: 0,
+                        operationLogMode: String(rawCfg.get("operationLogMode", "ask") || "ask"),
+                        logFilePath: ""
+                    };
+
+                const wsRoot = state.currentModRoot
+                    || (Array.isArray(vscode.workspace.workspaceFolders) && vscode.workspace.workspaceFolders.length > 0
+                        ? vscode.workspace.workspaceFolders[0].uri.fsPath
+                        : "");
+                const gitDetected = Boolean(wsRoot && backupMgr.findGitRepoRoot(wsRoot));
+
+                return {
+                    activeMod: state.activeMod || "bf1942",
+                    currentModRoot: state.currentModRoot || "",
+                    gitDetected,
+                    gameInstallPath: cfg.gameInstallPath,
+                    gameOk,
+                    gameSettingExplicit: Boolean(gameSetting),
+                    gameSource: !gameSetting && cfg.gameInstallPath ? "local-paths" : "settings",
+                    installedModsCount,
+                    readoutScriptsPath: cfg.readoutScriptsPath,
+                    readoutOk,
+                    readoutSettingExplicit: Boolean(readoutSetting),
+                    readoutSource: !readoutSetting && cfg.readoutScriptsPath ? "local-paths" : "settings",
+                    pythonPath: cfg.pythonPath,
+                    pythonExplicit,
+                    pythonExists,
+                    pythonSettingExplicit: Boolean(pySetting),
+                    pythonSource: !pySetting && pythonExplicit ? "local-paths" : "settings",
+                    backupsMode: st.backupsMode,
+                    maxRollingBackups: st.maxRollingBackups,
+                    backupRoot: st.backupRoot,
+                    backupTotalLabel: st.backupTotalLabel,
+                    backupTargetCount: st.backupTargetCount,
+                    operationLogMode: st.operationLogMode,
+                    logFilePath: st.logFilePath
+                };
+            },
+            async browseGame() {
+                await pickAndSaveGameDir();
+                updateStatusBar();
+            },
+            async browseReadout() {
+                await pickAndSaveReadoutDir();
+                updateStatusBar();
+            },
+            async browsePython() {
+                await pickAndSavePythonExe();
+                updateStatusBar();
+            },
+            async clearSetting(key) {
+                await vscode.workspace.getConfiguration("bf1942").update(key, "", vscode.ConfigurationTarget.Global);
+                updateStatusBar();
+            },
+            async testEngine() {
+                const cfg = getEffectiveConfig();
+                const args = [];
+                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
+                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
+                args.push("probe-rfa", "--json");
+                const res = await execTool(args);
+                let data = null;
+                try {
+                    data = JSON.parse(res.stdout);
+                } catch (_e) {
+                    return {
+                        ok: false,
+                        message: `Could not launch Python ('${cfg.pythonPath}'): ${(res.stderr || "unknown error").trim().slice(0, 220)}`
+                    };
+                }
+                if (data && data.ok && data.ready) {
+                    const modCount = cfg.gameInstallPath && fs.existsSync(cfg.gameInstallPath)
+                        ? listInstalledModsFast(cfg.gameInstallPath).length
+                        : 0;
+                    return {
+                        ok: true,
+                        message: `RFA Engine ready — Python + python-lzo + Readout Scripts OK (${modCount} mod(s) detected in game folder).`
+                    };
+                }
+                return {
+                    ok: false,
+                    message: `RFA Engine check failed: ${(data && data.error) || "Unknown error"}`
+                };
+            },
+            async setBackupsMode(mode) {
+                const allowed = new Set(["ask", "workspace", "system", "custom", "disabled"]);
+                if (!allowed.has(mode)) return;
+                const wsCfg = vscode.workspace.getConfiguration("bf1942");
+                if (mode === "custom") {
+                    const cur = String(wsCfg.get("backupsCustomPath", "") || "").trim();
+                    if (!cur) {
+                        const dlg = await vscode.window.showOpenDialog({
+                            canSelectFiles: false,
+                            canSelectFolders: true,
+                            canSelectMany: false,
+                            openLabel: "Select Custom Backups Folder"
+                        });
+                        if (!dlg || dlg.length === 0) return;
+                        await wsCfg.update("backupsCustomPath", dlg[0].fsPath, vscode.ConfigurationTarget.Global);
                     }
                 }
-                await probeRfaEngine(true);
-            }
-            updateStatusBar();
-            if (vscode.window.activeTextEditor) {
-                await runCheck(vscode.window.activeTextEditor.document, { silent: true });
-            }
-            return;
-        }
-
-        while (true) {
-            const cfg = getEffectiveConfig();
-            const gameOk = Boolean(cfg.gameInstallPath && fs.existsSync(cfg.gameInstallPath));
-            const readoutOk = Boolean(cfg.readoutScriptsPath && fs.existsSync(path.join(cfg.readoutScriptsPath, "refractor_flat_archive.py")));
-            const pySet = Boolean(cfg.pythonPath && cfg.pythonPath !== "python");
-            const st = packerHooks && typeof packerHooks.getStorageStatusSummary === "function"
-                ? packerHooks.getStorageStatusSummary()
-                : null;
-
-            const backupIcon = !st
-                ? "$(question)"
-                : (st.backupsMode === "disabled" ? "$(circle-slash)" : (st.backupsMode === "ask" ? "$(question)" : "$(check)"));
-            const backupDesc = !st
-                ? "Not configured"
-                : (st.backupsMode === "disabled"
-                    ? "Disabled"
-                    : (st.backupsMode === "ask"
-                        ? "Ask on first overwrite"
-                        : `Enabled (${st.backupsMode} · ${st.maxRollingBackups === 0 ? ".original only" : `${st.maxRollingBackups} rolling + .original`} · ${st.backupTotalLabel})`));
-            const backupDetail = st && st.backupRoot
-                ? `Folder: ${st.backupRoot}`
-                : "Choose Workspace (<root>/backup/), System Storage, Custom folder, or Disabled";
-
-            const logIcon = !st
-                ? "$(question)"
-                : (st.operationLogMode === "disabled" ? "$(circle-slash)" : (st.operationLogMode === "ask" ? "$(question)" : "$(check)"));
-            const logDesc = !st
-                ? "Not configured"
-                : (st.operationLogMode === "disabled"
-                    ? "Disabled"
-                    : (st.operationLogMode === "ask" ? "Ask on first operation" : `Enabled (${st.operationLogMode})`));
-            const logDetail = st && st.logFilePath
-                ? `File: ${st.logFilePath}`
-                : "Logs every pack, delta patch, deploy, and backup restore";
-
-            const menuItems = [
-                { label: "Core Paths & RFA Engine", kind: vscode.QuickPickItemKind.Separator },
-                {
-                    label: `${gameOk ? "$(check)" : "$(warning)"} BF1942 Game Install Folder`,
-                    description: cfg.gameInstallPath || "(missing — click to set)",
-                    detail: "Main Battlefield 1942 directory containing Mods/bf1942/Archives/",
-                    action: "game"
-                },
-                {
-                    label: `${readoutOk ? "$(check)" : "$(warning)"} Extraction Readout Scripts Folder`,
-                    description: cfg.readoutScriptsPath || "(missing — click to set)",
-                    detail: "External BF1942-Extraction-Readout-Scripts directory containing refractor_flat_archive.py",
-                    action: "readout"
-                },
-                {
-                    label: `${pySet ? "$(check)" : "$(terminal)"} Python Executable (with python-lzo)`,
-                    description: cfg.pythonPath || "python (system PATH)",
-                    detail: "Python interpreter used for bf42_tool.py and .rfa reading/packing",
-                    action: "python"
-                },
-                {
-                    label: "$(beaker) Test RFA Engine & Paths",
-                    description: "Verify Python, python-lzo, Readout Scripts, and Mods/",
-                    action: "test"
-                },
-                { label: "Packing Storage, Backups & Logs", kind: vscode.QuickPickItemKind.Separator },
-                {
-                    label: `${backupIcon} .rfa Backups`,
-                    description: backupDesc,
-                    detail: backupDetail,
-                    action: "backups"
-                },
-                {
-                    label: `${logIcon} Operation Audit Log`,
-                    description: logDesc,
-                    detail: logDetail,
-                    action: "oplog"
+                await wsCfg.update("backupsMode", mode, vscode.ConfigurationTarget.Global);
+                updateStatusBar();
+            },
+            async browseBackupCustom() {
+                const dlg = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    openLabel: "Select Custom Backups Folder"
+                });
+                if (!dlg || dlg.length === 0) return;
+                const wsCfg = vscode.workspace.getConfiguration("bf1942");
+                await wsCfg.update("backupsCustomPath", dlg[0].fsPath, vscode.ConfigurationTarget.Global);
+                await wsCfg.update("backupsMode", "custom", vscode.ConfigurationTarget.Global);
+                updateStatusBar();
+            },
+            async setMaxRolling(val) {
+                const clamped = Math.max(0, Math.min(20, Math.round(Number(val) || 0)));
+                await vscode.workspace.getConfiguration("bf1942").update("maxRollingBackups", clamped, vscode.ConfigurationTarget.Global);
+                updateStatusBar();
+            },
+            async revealBackups() {
+                if (!packerHooks || typeof packerHooks.getStorageStatusSummary !== "function") return;
+                const st = packerHooks.getStorageStatusSummary();
+                if (!st.backupRoot) return;
+                fs.mkdirSync(st.backupRoot, { recursive: true });
+                await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(st.backupRoot));
+            },
+            async manageBackups() {
+                if (packerHooks && typeof packerHooks.manageBackupsCommand === "function") {
+                    await packerHooks.manageBackupsCommand();
                 }
-            ];
-            if (packerHooks) {
-                menuItems.push({
-                    label: "$(trash) Manage / Clean Backups...",
-                    description: st ? `${st.backupTotalLabel} across ${st.backupTargetCount} archive(s)` : "",
-                    detail: "Inspect sizes, restore a backup, clean rolling snapshots, or open backups folder",
-                    action: "manage-backups"
+                updateStatusBar();
+            },
+            async setLogMode(mode) {
+                const allowed = new Set(["ask", "workspace", "system", "custom", "disabled"]);
+                if (!allowed.has(mode)) return;
+                const wsCfg = vscode.workspace.getConfiguration("bf1942");
+                if (mode === "custom") {
+                    const cur = String(wsCfg.get("operationLogCustomPath", "") || "").trim();
+                    if (!cur) {
+                        const dlg = await vscode.window.showOpenDialog({
+                            canSelectFiles: false,
+                            canSelectFolders: true,
+                            canSelectMany: false,
+                            openLabel: "Select Operation Log Folder"
+                        });
+                        if (!dlg || dlg.length === 0) return;
+                        await wsCfg.update("operationLogCustomPath", dlg[0].fsPath, vscode.ConfigurationTarget.Global);
+                    }
+                }
+                await wsCfg.update("operationLogMode", mode, vscode.ConfigurationTarget.Global);
+                updateStatusBar();
+            },
+            async browseLogCustom() {
+                const dlg = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    openLabel: "Select Operation Log Folder"
                 });
-                menuItems.push({
-                    label: "$(output) Show Operation Log",
-                    description: "View recent packs, delta patches, and restores",
-                    action: "show-oplog"
-                });
+                if (!dlg || dlg.length === 0) return;
+                const wsCfg = vscode.workspace.getConfiguration("bf1942");
+                await wsCfg.update("operationLogCustomPath", dlg[0].fsPath, vscode.ConfigurationTarget.Global);
+                await wsCfg.update("operationLogMode", "custom", vscode.ConfigurationTarget.Global);
+                updateStatusBar();
+            },
+            async showLog() {
+                if (packerHooks && typeof packerHooks.showOperationLogCommand === "function") {
+                    await packerHooks.showOperationLogCommand();
+                }
+            },
+            async clearCache() {
+                await clearCacheCommand();
             }
-            menuItems.push({ label: "Other", kind: vscode.QuickPickItemKind.Separator });
-            menuItems.push({
-                label: "$(settings-gear) Open VS Code Settings (bf1942.*)",
-                description: "Edit all settings directly in Settings UI",
-                action: "settings"
-            });
-            menuItems.push({
-                label: "$(check) Done",
-                description: "Close configuration menu",
-                action: "done"
-            });
+        });
+        return configPanelCtrl;
+    }
 
-            const pick = await vscode.window.showQuickPick(menuItems, {
-                title: "BF1942: Configure Paths, Engine & Storage",
-                placeHolder: "Check status indicators ($(check) set, $(warning) missing, $(circle-slash) disabled) or click any item to configure"
-            });
-
-            if (!pick || pick.action === "done") break;
-            if (pick.action === "game") await pickAndSaveGameDir();
-            else if (pick.action === "readout") await pickAndSaveReadoutDir();
-            else if (pick.action === "python") await pickAndSavePythonExe();
-            else if (pick.action === "test") await probeRfaEngine(true);
-            else if (pick.action === "backups" && packerHooks) await packerHooks.configureBackupsMenu(null, false);
-            else if (pick.action === "oplog" && packerHooks) await packerHooks.configureOperationLogMenu(null, false);
-            else if (pick.action === "manage-backups" && packerHooks) await packerHooks.manageBackupsCommand();
-            else if (pick.action === "show-oplog" && packerHooks) {
-                await packerHooks.showOperationLogCommand();
-                break;
-            } else if (pick.action === "settings") {
-                await vscode.commands.executeCommand("workbench.action.openSettings", "bf1942.");
-                break;
-            }
-        }
-        updateStatusBar();
+    async function configurePathsWizard(_guidedSequence = false) {
+        await context.globalState.update("bf1942.setupDismissed", false);
+        ensureConfigPanel().open();
     }
 
     async function clearCacheCommand() {
@@ -2719,7 +2780,7 @@ function createVfsController(vscode, context) {
                     "Not Now"
                 );
                 if (pick === "Configure Paths") {
-                    await configurePathsWizard(true);
+                    await configurePathsWizard(false);
                 }
             }
             return;
