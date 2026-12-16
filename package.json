@@ -28,7 +28,17 @@
             },
             {
                 "command": "bf1942.selectMod",
-                "title": "Select Active Mod",
+                "title": "Select Active Mod / Dev Environment",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.browseSymbols",
+                "title": "Browse Templates & Symbols...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.openFromRfa",
+                "title": "Open File from .rfa Archive...",
                 "category": "BF1942"
             },
             {
@@ -50,6 +60,18 @@
                 "command": "bf1942.clearCache",
                 "title": "Clear VFS Cache",
                 "category": "BF1942"
+            }
+        ],
+        "customEditors": [
+            {
+                "viewType": "bf1942.rfaInspector",
+                "displayName": "BF1942 RFA Archive Inspector",
+                "selector": [
+                    {
+                        "filenamePattern": "*.rfa"
+                    }
+                ],
+                "priority": "default"
             }
         ],
         "configuration": {

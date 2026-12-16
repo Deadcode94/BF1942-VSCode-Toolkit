@@ -28,9 +28,11 @@ from rfa_bridge import (  # noqa: E402
     discover_game_archive_layers,
     discover_level_rfas,
     discover_mod_levels,
+    discover_mod_root_layers,
     list_installed_mods,
     load_local_paths_config,
     normalize_rfa_member,
+    resolve_unpacked_mod_root,
     sort_rfa_paths,
 )
 
@@ -56,6 +58,8 @@ RE_VEC2 = re.compile(r"^-?(?:\d+(?:\.\d+)?|\.\d+)/-?(?:\d+(?:\.\d+)?|\.\d+)$")
 RE_INT = re.compile(r"^-?\d+$")
 RE_FLOAT = re.compile(r"^-?(?:\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?$")
 RE_LEVEL_RFA_PREFIX = re.compile(r"^bf1942/levels/[^/]+/", re.IGNORECASE)
+RE_NON_BF42_LEVELS_PREFIX = re.compile(r"^(?:\.\./)*([A-Za-z0-9_-]+)/levels/([^/]+)/(.+)$", re.IGNORECASE)
+RE_RCM_FACE = re.compile(r"^(Positive|Negative)[XYZ]\s*=\s*(.+)$", re.IGNORECASE)
 RE_CROSS_LEVEL_REF = re.compile(r"(?:^|[\s\"'(=])((?:\.\.[/\\])*bf1942[/\\]levels[/\\]([^/\\\"'\s]+)[/\\][^\s\"']+)", re.IGNORECASE)
 RE_EXPLICIT_LEVEL_PATH = re.compile(r"(?:^|/)bf1942/levels/([^/]+)/(.+)$", re.IGNORECASE)
 
@@ -720,8 +724,18 @@ class VFSIndex:
         preloaded_base: Optional["VFSIndex"] = None,
         preloaded_rfa_listings: Optional[Dict[str, List[Dict[str, Any]]]] = None,
         preloaded_rfa_texts: Optional[Dict[str, Dict[str, str]]] = None,
+        base_dir_layers: Optional[List[Tuple[str, Path]]] = None,
     ) -> None:
-        self.base_dirs = [d.resolve() for d in (base_dirs or [])]
+        if base_dir_layers is not None:
+            self.base_dir_layers: List[Tuple[str, Path]] = [(lbl, d.resolve()) for lbl, d in base_dir_layers]
+            self.base_dirs = [d for _, d in self.base_dir_layers]
+        else:
+            resolved_bases = [d.resolve() for d in (base_dirs or [])]
+            self.base_dirs = resolved_bases
+            self.base_dir_layers = [
+                ("BASE" if len(resolved_bases) == 1 else f"BASE_{idx + 1}", d)
+                for idx, d in enumerate(resolved_bases)
+            ]
         self.level_dir = level_dir.resolve() if level_dir else None
         self.rfa_layers = rfa_layers or []
         self.level_rfas = sort_rfa_paths([p.resolve() for p in (level_rfas or [])])
@@ -790,9 +804,8 @@ class VFSIndex:
                 for rel, summary in layer_data.get("parsed", {}).items():
                     self.cached_parsed[(layer_label, rel)] = summary
 
-            # 2. Unpacked --base directories (layered on top of .rfa base layers if both given)
-            for idx, bdir in enumerate(self.base_dirs):
-                label = "BASE" if len(self.base_dirs) == 1 else f"BASE_{idx + 1}"
+            # 2. Unpacked --base / --mod-root directories (layered on top of .rfa base layers)
+            for label, bdir in self.base_dir_layers:
                 if not bdir.exists():
                     continue
 
@@ -801,9 +814,10 @@ class VFSIndex:
                     for entry in bdir.iterdir():
                         if entry.is_dir() and entry.name.lower() in BASE_ASSET_SUBDIRS:
                             asset_roots.append(entry)
-                    bf_game = bdir / "bf1942" / "game"
-                    if bf_game.is_dir():
-                        asset_roots.append(bf_game)
+                        elif entry.is_dir() and entry.name.lower() == "bf1942":
+                            for sub in entry.iterdir():
+                                if sub.is_dir() and sub.name.lower() == "game":
+                                    asset_roots.append(sub)
                 except OSError:
                     pass
 
@@ -1069,6 +1083,7 @@ class BF42Analyzer:
             self._shared_records = set()
 
         self.placed_objects: List[Tuple[str, str, int, str, str, str]] = []  # (tpl_lower, disp, line, abs, rfa, member)
+        self.envmap_refs: List[Tuple[str, str, int, str, str, str, VFSEntry]] = []  # (raw_path, disp, line, abs, rfa, member, entry)
         self.diagnostics: List[Diagnostic] = []
         self.executed_level_files: Set[str] = set()
         self.checked_standalone_files: List[Path] = []
@@ -1143,7 +1158,12 @@ class BF42Analyzer:
         for fpath in files:
             resolved = fpath.resolve()
             self.checked_standalone_files.append(resolved)
-            entry = VFSEntry(layer="FILE", rel_path=resolved.name.lower(), source_kind="disk", disk_path=resolved)
+            rel_path = resolved.name.lower()
+            for bdir in self.vfs.base_dirs:
+                if self.vfs._is_under(resolved, bdir):
+                    rel_path = resolved.relative_to(bdir).as_posix().lower()
+                    break
+            entry = VFSEntry(layer="FILE", rel_path=rel_path, source_kind="disk", disk_path=resolved)
             self._execute_recursive(entry, visited=visited, record_warnings=True)
 
     def load_level(self) -> None:
@@ -1602,6 +1622,12 @@ class BF42Analyzer:
                     active_block.lines.append(raw_line)
                     active_block.end_line = line_no
 
+            elif cls_name == "shadermanager" and method_name == "settextureparam" and len(args) >= 2:
+                if record_syntax_warnings and args[0].lower() == "envmap":
+                    raw_env = args_str[len(args[0]):].strip().strip('"').strip("'")
+                    if raw_env:
+                        self.envmap_refs.append((raw_env, disp, line_no, abs_str, rfa_str, rfa_mem, entry))
+
             elif cls_name == "object" and method_name == "create" and len(args) >= 1:
                 if layer in ("LEVEL", "FILE"):
                     self.placed_objects.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
@@ -1728,6 +1754,117 @@ class BF42Analyzer:
                         self.diagnostics.append(
                             Diagnostic("MISSING_MESH", "WARN", disp, line_no, f"Mesh file '{mesh_ref}' not found in standardmesh/treemesh/aimeshes (used by GeometryTemplate '{rec.name}').", abs_str, rfa_str, rfa_mem)
                         )
+
+        self._validate_envmaps_and_rcms()
+
+    def _resolve_vfs_asset(self, raw_path: str) -> Optional[VFSEntry]:
+        norm = raw_path.strip().strip('"').strip("'").replace("\\", "/").lstrip("/")
+        while norm.startswith("../"):
+            norm = norm[3:]
+        low = norm.lower()
+        stripped = RE_LEVEL_RFA_PREFIX.sub("", low)
+        if stripped in self.vfs.level_files:
+            return self.vfs.level_files[stripped]
+        if low in self.vfs.level_files:
+            return self.vfs.level_files[low]
+        if low in self.vfs.base_files:
+            return self.vfs.base_files[low]
+        if stripped in self.vfs.base_files:
+            return self.vfs.base_files[stripped]
+        return None
+
+    def _validate_envmaps_and_rcms(self) -> None:
+        """Validate ShaderManager.setTextureParam envmap paths and referenced .rcm [CubeMap] face files."""
+        if not self.envmap_refs:
+            return
+        checked_rcms: Set[str] = set()
+        has_vfs_assets = bool(self.vfs.level_files or self.vfs.base_files)
+
+        for raw_env, disp, line_no, abs_str, rfa_str, rfa_mem, _src_entry in self.envmap_refs:
+            norm = raw_env.replace("\\", "/").lstrip("/")
+            m_prefix = RE_NON_BF42_LEVELS_PREFIX.match(norm)
+            if m_prefix and m_prefix.group(1).lower() != "bf1942":
+                self.diagnostics.append(
+                    Diagnostic(
+                        "BAD_ENVMAP_PREFIX",
+                        "WARN",
+                        disp,
+                        line_no,
+                        f"Envmap path '{raw_env}' uses '{m_prefix.group(1)}/levels/...' instead of 'bf1942/levels/...' (known Battlecraft bug; level VFS paths always start with 'bf1942/levels/').",
+                        abs_str,
+                        rfa_str,
+                        rfa_mem,
+                    )
+                )
+
+            if not has_vfs_assets:
+                continue
+
+            rcm_entry = self._resolve_vfs_asset(raw_env)
+            if rcm_entry is None:
+                self.diagnostics.append(
+                    Diagnostic(
+                        "MISSING_ENVMAP_RCM",
+                        "WARN",
+                        disp,
+                        line_no,
+                        f"Envmap cubemap '{raw_env}' not found in level or base VFS.",
+                        abs_str,
+                        rfa_str,
+                        rfa_mem,
+                    )
+                )
+                continue
+
+            uid = rcm_entry.unique_id()
+            if uid in checked_rcms or rcm_entry.suffix != ".rcm":
+                continue
+            checked_rcms.add(uid)
+            try:
+                rcm_text = self.vfs.read_entry_text(rcm_entry)
+            except (OSError, RfaBridgeError):
+                continue
+
+            rcm_disp = rcm_entry.display_path()
+            rcm_abs = rcm_entry.abs_path_str()
+            rcm_rfa = str(rcm_entry.rfa_path.resolve()) if rcm_entry.rfa_path else ""
+            rcm_mem = rcm_entry.rfa_member or ""
+
+            for r_ln, r_raw in enumerate(rcm_text.splitlines(), 1):
+                m_face = RE_RCM_FACE.match(r_raw.strip())
+                if not m_face:
+                    continue
+                face_path = m_face.group(2).strip().strip('"').strip("'")
+                if not face_path:
+                    continue
+                face_norm = face_path.replace("\\", "/").lstrip("/")
+                m_fp = RE_NON_BF42_LEVELS_PREFIX.match(face_norm)
+                if m_fp and m_fp.group(1).lower() != "bf1942":
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "BAD_RCM_FACE_PREFIX",
+                            "WARN",
+                            rcm_disp,
+                            r_ln,
+                            f"CubeMap face '{face_path}' uses '{m_fp.group(1)}/levels/...' instead of 'bf1942/levels/...' (Battlecraft bug).",
+                            rcm_abs,
+                            rcm_rfa,
+                            rcm_mem,
+                        )
+                    )
+                elif self._resolve_vfs_asset(face_path) is None:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "MISSING_RCM_FACE",
+                            "WARN",
+                            rcm_disp,
+                            r_ln,
+                            f"CubeMap face texture '{face_path}' referenced in '{os.path.basename(rcm_entry.rel_path)}' not found in VFS.",
+                            rcm_abs,
+                            rcm_rfa,
+                            rcm_mem,
+                        )
+                    )
 
     def export_symbols_data(self) -> Dict[str, Any]:
         """Export compact symbol & VFS script lookup tables for VS Code navigation & completion."""
@@ -2445,6 +2582,7 @@ def main() -> int:
     parser.add_argument("--rfa", type=Path, action="append", default=[], help="Explicit .rfa archive(s) to load as base or level layer.")
     parser.add_argument("--level-rfa", type=Path, action="append", default=[], help="Packed level .rfa archive(s) (e.g., aberdeen.rfa, aberdeen_003.rfa).")
     parser.add_argument("--base", type=Path, action="append", default=[], help="Unpacked base/mod directory containing objects/, standardmesh/, etc.")
+    parser.add_argument("--mod-root", type=Path, default=None, help="Unpacked/hybrid BF1942 mod dev root (e.g., GCMod src/ or ApacheThunder BFHeroes/) layered over vanilla .rfa archives.")
     parser.add_argument("--use-local-paths", action="store_true", help="Auto-load 'BF1942-Game-Install' (or fallback 'bf-dev') from gitignored local-paths.json.")
     parser.add_argument("--level", type=Path, default=None, help="Path to unpacked level directory.")
     parser.add_argument("--file", type=Path, action="append", default=[], help="Standalone .con/.inc file(s) to check.")
@@ -2605,40 +2743,54 @@ def main() -> int:
                 print(f"  {item['level']} -> {deps}")
         return 0
 
-    # Resolve game_dir / base_dirs / rfa_layers / level_rfas
+    # Resolve game_dir / mod_root / base_dirs / rfa_layers / level_rfas
     game_dir: Optional[Path] = args.game_dir
     base_dirs: List[Path] = list(args.base)
+    base_dir_layers: List[Tuple[str, Path]] = []
     rfa_layers: List[Tuple[str, List[Path]]] = []
     level_rfas: List[Path] = list(args.level_rfa)
+    resolved_mod_root: Optional[Path] = None
+    detected_mod_name: Optional[str] = args.mod
 
-    if args.use_local_paths and not game_dir and not base_dirs:
+    if args.use_local_paths and not game_dir and (not base_dirs or args.mod_root):
         lp_game = load_local_game_install_path()
         if lp_game:
             game_dir = lp_game
-        else:
+        elif not args.mod_root:
             lp_base = load_local_base_path()
             if lp_base:
                 base_dirs.append(lp_base)
 
-    if game_dir:
-        rfa_layers.extend(discover_game_archive_layers(game_dir, args.mod))
-        if args.level_name:
-            discovered_lvl = discover_level_rfas(game_dir, args.level_name, args.mod)
-            if not discovered_lvl:
-                print(f"[LEVEL_RFA_NOT_FOUND] No .rfa archives found for level '{args.level_name}' under {game_dir}.", file=sys.stderr)
-                return 2
-            level_rfas.extend(discovered_lvl)
+    if args.mod_root:
+        mod_stack = discover_mod_root_layers(args.mod_root, args.mod, fallback_game_dir=game_dir)
+        resolved_mod_root = mod_stack["mod_root"]
+        detected_mod_name = mod_stack["mod_name"]
+        rfa_layers.extend(mod_stack["rfa_layers"])
+        base_dir_layers.extend(mod_stack["base_dir_layers"])
+        for idx, bdir in enumerate(base_dirs):
+            base_dir_layers.append(("BASE" if len(base_dirs) == 1 else f"BASE_{idx + 1}", bdir))
+    else:
+        if game_dir:
+            rfa_layers.extend(discover_game_archive_layers(game_dir, args.mod))
+            if args.level_name:
+                discovered_lvl = discover_level_rfas(game_dir, args.level_name, args.mod)
+                if not discovered_lvl:
+                    print(f"[LEVEL_RFA_NOT_FOUND] No .rfa archives found for level '{args.level_name}' under {game_dir}.", file=sys.stderr)
+                    return 2
+                level_rfas.extend(discovered_lvl)
+        for idx, bdir in enumerate(base_dirs):
+            base_dir_layers.append(("BASE" if len(base_dirs) == 1 else f"BASE_{idx + 1}", bdir))
 
     if args.rfa:
         rfa_layers.append(("RFA", sort_rfa_paths([p.resolve() for p in args.rfa])))
 
-    if not rfa_layers and not base_dirs and not level_rfas and not args.level and not args.file:
-        parser.error("Provide at least one of --game-dir, --base, --rfa, --level-rfa, --level, --file, or --use-local-paths.")
+    if not rfa_layers and not base_dir_layers and not level_rfas and not args.level and not args.file:
+        parser.error("Provide at least one of --game-dir, --mod-root, --base, --rfa, --level-rfa, --level, --file, or --use-local-paths.")
 
     cache_mgr = LayerCacheManager(cache_dir=args.cache_dir, enabled=not args.no_cache)
     try:
         vfs = VFSIndex(
-            base_dirs=base_dirs,
+            base_dir_layers=base_dir_layers,
             level_dir=args.level,
             rfa_layers=rfa_layers,
             level_rfas=level_rfas,
@@ -2693,6 +2845,8 @@ def main() -> int:
         payload = {
             "ok": True,
             "cache": vfs.cache_stats,
+            "mod_root": str(resolved_mod_root) if resolved_mod_root else "",
+            "detected_mod": detected_mod_name or "",
             "symbols": analyzer.export_symbols_data(),
         }
         print(json.dumps(payload, separators=(",", ":")))

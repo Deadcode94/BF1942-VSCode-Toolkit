@@ -320,6 +320,137 @@ def discover_game_archive_layers(
     return layers
 
 
+UNPACKED_MOD_SIBLING_DIRS = (
+    "bf1942",
+    "animations",
+    "standardmesh",
+    "texture",
+    "sound",
+    "menu",
+    "mods",
+    "ai",
+    "treemesh",
+)
+
+
+def resolve_unpacked_mod_root(candidate: Path) -> Optional[Path]:
+    """
+    Resolve an unpacked/hybrid BF1942 mod dev root from either the directory itself
+    (e.g. ApacheThunder's BFHeroes/ or Henk's src/) or a parent repo folder containing src/.
+    Requires an 'objects' folder plus at least one sibling canonical game root folder.
+    """
+    if not candidate or not candidate.is_dir():
+        return None
+
+    def _is_mod_root(d: Path) -> bool:
+        if _find_subdir_ci(d, "objects") is None:
+            return False
+        return any(_find_subdir_ci(d, sib) is not None for sib in UNPACKED_MOD_SIBLING_DIRS)
+
+    resolved = candidate.resolve()
+    if _is_mod_root(resolved):
+        return resolved
+
+    src_sub = _find_subdir_ci(resolved, "src")
+    if src_sub is not None and _is_mod_root(src_sub):
+        return src_sub.resolve()
+
+    return None
+
+
+def _collect_dir_rfas(archives_dir: Optional[Path]) -> List[Path]:
+    if archives_dir is None or not archives_dir.is_dir():
+        return []
+    try:
+        rfas = [
+            p.resolve()
+            for p in archives_dir.iterdir()
+            if p.is_file() and p.suffix.lower() == ".rfa"
+        ]
+    except OSError:
+        return []
+    return sort_rfa_paths(rfas)
+
+
+def discover_mod_root_layers(
+    mod_root: Path,
+    mod_name: Optional[str] = None,
+    fallback_game_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Build the deterministic 5-layer hybrid VFS stack for an unpacked/hybrid BF1942 mod dev root:
+      Layer 5 (Lowest): Vanilla bf1942 .rfa(s) (embedded <root>/Mods/bf1942/Archives/ or fallback_game_dir)
+      Layer 4 (Cascade): Parent mod .rfa(s) from Mods/<Mod>/Init.con game.addModPath (excludes bf1942 & self)
+      Layer 3 (Hybrid): Local packed mod .rfa(s) inside <root>/Mods/<Mod>/Archives/ (if present)
+      Layer 2 (Unpacked): Loose folders inside <root> (objects/, bf1942/game/, animations/, standardmesh/, ...)
+    (Layer 1 is the active unpacked/packed level passed via --level / --level-rfa.)
+    """
+    resolved_root = resolve_unpacked_mod_root(mod_root) or mod_root.resolve()
+    local_mods_dir = _find_subdir_ci(resolved_root, "Mods")
+    fallback_mods_dir = _find_subdir_ci(fallback_game_dir, "Mods") if fallback_game_dir else None
+
+    # 1. Determine active mod name (explicit --mod > non-bf1942 folder in <root>/Mods/ > root folder name)
+    detected_mod = (mod_name or "").strip()
+    local_mod_dir: Optional[Path] = None
+    if detected_mod and local_mods_dir is not None:
+        local_mod_dir = _find_subdir_ci(local_mods_dir, detected_mod)
+    if not detected_mod and local_mods_dir is not None:
+        try:
+            for d in sorted(local_mods_dir.iterdir(), key=lambda p: p.name.lower()):
+                if d.is_dir() and d.name.lower() != "bf1942":
+                    detected_mod = d.name
+                    local_mod_dir = d
+                    break
+        except OSError:
+            pass
+    if not detected_mod:
+        detected_mod = resolved_root.parent.name if resolved_root.name.lower() == "src" else resolved_root.name
+
+    rfa_layers: List[Tuple[str, List[Path]]] = []
+
+    # Layer 5: Vanilla bf1942 .rfa(s) — prefer embedded <root>/Mods/bf1942/Archives, else fallback_game_dir
+    bf_local = _find_subdir_ci(local_mods_dir, "bf1942") if local_mods_dir else None
+    bf_rfas = _collect_dir_rfas(_find_subdir_ci(bf_local, "Archives") if bf_local else None)
+    if not bf_rfas and fallback_mods_dir is not None:
+        bf_fb = _find_subdir_ci(fallback_mods_dir, "bf1942")
+        bf_rfas = _collect_dir_rfas(_find_subdir_ci(bf_fb, "Archives") if bf_fb else None)
+    if bf_rfas:
+        rfa_layers.append(("BF1942", bf_rfas))
+
+    # Layer 4: Parent cascade mods declared in <root>/Mods/<Mod>/Init.con (excluding bf1942 & self)
+    if local_mod_dir is not None:
+        meta = parse_mod_init(local_mod_dir)
+        raw_paths = meta.get("mod_paths") or []
+        seen_parents: Set[str] = {"bf1942", detected_mod.lower()}
+        for parent in reversed(raw_paths):
+            pl = parent.lower()
+            if pl in seen_parents:
+                continue
+            seen_parents.add(pl)
+            pdir = (_find_subdir_ci(local_mods_dir, parent) if local_mods_dir else None) or (
+                _find_subdir_ci(fallback_mods_dir, parent) if fallback_mods_dir else None
+            )
+            p_rfas = _collect_dir_rfas(_find_subdir_ci(pdir, "Archives") if pdir else None)
+            if p_rfas:
+                rfa_layers.append((f"MOD:{pdir.name}", p_rfas))
+
+    # Layer 3 (Hybrid): Local packed .rfa(s) inside <root>/Mods/<Mod>/Archives/
+    if local_mod_dir is not None:
+        hybrid_rfas = _collect_dir_rfas(_find_subdir_ci(local_mod_dir, "Archives"))
+        if hybrid_rfas:
+            rfa_layers.append((f"MOD_HYBRID:{detected_mod}", hybrid_rfas))
+
+    # Layer 2: Unpacked mod folders inside resolved_root
+    base_dir_layers: List[Tuple[str, Path]] = [(f"MOD:{detected_mod}", resolved_root)]
+
+    return {
+        "mod_root": resolved_root,
+        "mod_name": detected_mod,
+        "rfa_layers": rfa_layers,
+        "base_dir_layers": base_dir_layers,
+    }
+
+
 def discover_mod_levels(
     game_dir: Path,
     mod_name: Optional[str] = None,

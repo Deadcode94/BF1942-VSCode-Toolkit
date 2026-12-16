@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const scaffold = require("./scaffold");
 const vfsIntegration = require("./vfs_integration");
+const rfaInspector = require("./rfa_inspector");
 
 let cachedDocs = null;
 let cachedConSnippets = null;
@@ -2196,6 +2197,7 @@ function activate(context) {
     const docs = loadDocs(context.extensionPath);
     const conSnippets = loadConSnippets(context.extensionPath);
     const vfsCtrl = vfsIntegration.createVfsController(vscode, context);
+    rfaInspector.registerRfaInspector(vscode, context, vfsCtrl);
 
     // --- .con / .inc providers ---
     const conHover = vscode.languages.registerHoverProvider("bf1942", {
@@ -2230,9 +2232,15 @@ function activate(context) {
                 for (let i = 0; i <= position.line; i++) {
                     lines.push(document.lineAt(i).text);
                 }
+                const allLines = lines.slice();
+                for (let i = position.line + 1; i < document.lineCount; i++) {
+                    allLines.push(document.lineAt(i).text);
+                }
                 const activeCtx = findActiveTemplateContext(lines, position.line, vfsCtrl.lookupExternalType);
                 const rawItems = resolveConCompletions(docs, linePrefix, activeCtx, conSnippets);
-                const extItems = vfsCtrl.getExternalCompletions(linePrefix);
+                const extRes = vfsCtrl.getExternalCompletions(linePrefix, allLines);
+                const extItems = Array.isArray(extRes) ? extRes : (extRes && Array.isArray(extRes.items) ? extRes.items : []);
+                const isIncomplete = Boolean(extRes && extRes.isIncomplete);
                 const items = toVsCodeCompletionItems(vscode, rawItems.concat(extItems));
 
                 // If completing a Class.property when a space already follows the word, avoid inserting a double space
@@ -2265,7 +2273,7 @@ function activate(context) {
                         ci.range = replaceRange;
                     }
                 }
-                return items;
+                return isIncomplete ? new vscode.CompletionList(items, true) : items;
             }
         },
         ".", " ", "/"

@@ -27,6 +27,7 @@ function findEntryCaseInsensitive(dirPath, targetName, wantDir) {
     return null;
 }
 
+
 /**
  * Parse Mods/<ModName>/Init.con metadata and game.addModPath cascade in pure Node (~1 ms).
  */
@@ -198,6 +199,90 @@ function detectLevelRoot(filePath) {
     return null;
 }
 
+const UNPACKED_MOD_SIBLINGS = [
+    "bf1942",
+    "animations",
+    "standardmesh",
+    "texture",
+    "sound",
+    "menu",
+    "mods",
+    "ai",
+    "treemesh"
+];
+
+/**
+ * Walk up from a file or folder path (and inspect optional src/ child) to detect a canonical
+ * unpacked/hybrid BF1942 mod dev root (e.g. GCMod src/ or ApacheThunder BFHeroes/).
+ * Requires an 'objects/' directory plus at least one sibling canonical game folder.
+ */
+function detectUnpackedModRoot(fileOrDirPath) {
+    if (!fileOrDirPath || typeof fileOrDirPath !== "string") return null;
+
+    function checkDir(d) {
+        if (!d || !fs.existsSync(d)) return null;
+        if (!findEntryCaseInsensitive(d, "objects", true)) return null;
+        const hasSibling = UNPACKED_MOD_SIBLINGS.some((sib) => Boolean(findEntryCaseInsensitive(d, sib, true)));
+        if (!hasSibling) return null;
+        // Distinguish from a level folder that merely has Init.con + Objects/ (levels don't have bf1942/ or Mods/ or animations/)
+        const hasInitCon = Boolean(findEntryCaseInsensitive(d, "Init.con", false));
+        const hasStrongModRoot = Boolean(
+            findEntryCaseInsensitive(d, "bf1942", true) ||
+            findEntryCaseInsensitive(d, "Mods", true) ||
+            findEntryCaseInsensitive(d, "animations", true) ||
+            findEntryCaseInsensitive(d, "standardmesh", true)
+        );
+        if (hasInitCon && !hasStrongModRoot) return null;
+
+        let modName = "";
+        const modsDir = findEntryCaseInsensitive(d, "Mods", true);
+        if (modsDir) {
+            try {
+                const subDirs = fs.readdirSync(modsDir, { withFileTypes: true })
+                    .filter((e) => e.isDirectory() && e.name.toLowerCase() !== "bf1942")
+                    .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+                if (subDirs.length > 0) modName = subDirs[0].name;
+            } catch (_err) {
+                // ignore
+            }
+        }
+        if (!modName) {
+            const base = path.basename(d);
+            modName = base.toLowerCase() === "src" ? path.basename(path.dirname(d)) : base;
+        }
+        return { modRoot: path.resolve(d), modName };
+    }
+
+    let cur;
+    try {
+        const st = fs.statSync(fileOrDirPath);
+        cur = st.isDirectory() ? path.resolve(fileOrDirPath) : path.dirname(path.resolve(fileOrDirPath));
+    } catch (_err) {
+        cur = path.dirname(path.resolve(fileOrDirPath));
+    }
+
+    // Check direct child src/ first if user opened a repo root like BF1942-Galactic-Conquest/
+    const directHit = checkDir(cur);
+    if (directHit) return directHit;
+    const srcSub = findEntryCaseInsensitive(cur, "src", true);
+    if (srcSub) {
+        const srcHit = checkDir(srcSub);
+        if (srcHit) return srcHit;
+    }
+
+    // Walk up up to 9 parent directories from an open file inside objects/ or bf1942/levels/...
+    let walker = path.dirname(cur);
+    for (let depth = 0; depth < 9; depth++) {
+        if (!walker || walker === cur) break;
+        const hit = checkDir(walker);
+        if (hit) return hit;
+        const parent = path.dirname(walker);
+        if (!parent || parent === walker) break;
+        walker = parent;
+    }
+    return null;
+}
+
 /**
  * Read optional gitignored local-paths.json from the extension folder for local development convenience.
  */
@@ -278,6 +363,7 @@ function lookupExternalTemplateType(symbols, templateKind, templateName) {
     }
     return null;
 }
+
 
 /**
  * Unpack a compact reference tuple [line, absPath, rfaIdx, rfaMember] using symbols.rfa_table.
@@ -388,6 +474,7 @@ function findExternalSymbolLocations(symbols, lineText, charIndex) {
     return null;
 }
 
+
 /**
  * Resolve a script/sound relative path against symbols.vfs_files when a local disk file is not present.
  */
@@ -471,11 +558,65 @@ function resolveVfsScriptEntry(symbols, currentRelOrFsPath, rawTarget, levelDir,
     return null;
 }
 
+
 /**
- * Provide autocomplete items for external template/geometry/networkable names from the loaded VFS symbol table.
+ * Scan the currently open document lines (including unsaved edits) for template definitions
+ * so `[THIS FILE]` entries always appear first in `.active` / `addTemplate` / `geometry` autocomplete.
  */
-function resolveExternalSymbolCompletions(symbols, linePrefix, maxItems = 80) {
-    if (!symbols || !linePrefix || /^\s*rem\b/i.test(linePrefix)) return [];
+function scanCurrentFileSymbols(lines) {
+    const out = {
+        object_templates: new Map(),
+        geometry_templates: new Map(),
+        networkable_infos: new Map(),
+        lod_selectors: new Map(),
+        ai_templates: new Map()
+    };
+    if (!Array.isArray(lines) || lines.length === 0) return out;
+
+    let inBlockRem = false;
+    for (let i = 0; i < lines.length; i++) {
+        const raw = String(lines[i] || "").trim();
+        if (!raw) continue;
+        if (/^beginrem\b/i.test(raw)) { inBlockRem = true; continue; }
+        if (inBlockRem) { if (/^endrem\b/i.test(raw)) inBlockRem = false; continue; }
+        if (/^rem\b/i.test(raw)) continue;
+
+        let m;
+        if ((m = /^ObjectTemplate\.create\s+(\S+)\s+(\S+)/i.exec(raw))) {
+            const k = m[2].toLowerCase();
+            if (!out.object_templates.has(k)) out.object_templates.set(k, { n: m[2], t: m[1], line: i + 1 });
+        } else if ((m = /^GeometryTemplate\.create\s+(\S+)\s+(\S+)/i.exec(raw))) {
+            const k = m[2].toLowerCase();
+            if (!out.geometry_templates.has(k)) out.geometry_templates.set(k, { n: m[2], t: m[1], line: i + 1 });
+        } else if ((m = /^NetworkableInfo\.createNewInfo\s+(\S+)/i.exec(raw))) {
+            const k = m[1].toLowerCase();
+            if (!out.networkable_infos.has(k)) out.networkable_infos.set(k, { n: m[1], t: "NetworkableInfo", line: i + 1 });
+        } else if ((m = /^LodSelectorTemplate\.create\s+(\S+)\s+(\S+)/i.exec(raw))) {
+            const k = m[2].toLowerCase();
+            if (!out.lod_selectors.has(k)) out.lod_selectors.set(k, { n: m[2], t: m[1], line: i + 1 });
+        } else if ((m = /^aiTemplate\.create\s+(\S+)/i.exec(raw))) {
+            const k = m[1].toLowerCase();
+            if (!out.ai_templates.has(k)) out.ai_templates.set(k, { n: m[1], t: "aiTemplate", line: i + 1 });
+        }
+    }
+    return out;
+}
+
+function getLayerSortRank(layer) {
+    const up = String(layer || "").toUpperCase();
+    if (up === "THIS FILE") return 0;
+    if (up === "LEVEL" || up === "FILE") return 1;
+    if (up.startsWith("MOD") || up.startsWith("BASE")) return 2;
+    return 3; // BF1942 / RFA base
+}
+
+/**
+ * Provide layered autocomplete items for template/geometry/networkable names.
+ * Priority: [THIS FILE] -> [LEVEL] -> [MOD] -> [BF1942], prefix matches ahead of substring matches.
+ * Returns `{ items, isIncomplete }` so VS Code dynamically re-queries across all 3,500+ templates.
+ */
+function resolveExternalSymbolCompletions(symbols, linePrefix, maxItems = 120, currentDocLines = null) {
+    if (!linePrefix || /^\s*rem\b/i.test(linePrefix)) return { items: [], isIncomplete: false };
 
     let regKey = null;
     let partial = "";
@@ -502,53 +643,106 @@ function resolveExternalSymbolCompletions(symbols, linePrefix, maxItems = 80) {
         regKey = "lod_selectors";
         partial = m[1] || "";
         kind = "Interface";
+    } else if ((m = /^\s*ObjectTemplate\.aiTemplate\s+([A-Za-z0-9_.-]*)$/i.exec(linePrefix))) {
+        regKey = "ai_templates";
+        partial = m[1] || "";
+        kind = "Reference";
     } else {
-        return [];
+        return { items: [], isIncomplete: false };
     }
-
-    const registry = symbols[regKey];
-    if (!registry) return [];
 
     const needle = partial.toLowerCase();
-    const prefixHits = [];
-    const containsHits = [];
+    const candidates = [];
+    const seenKeys = new Set();
 
-    for (const key of Object.keys(registry)) {
-        if (!needle || key.startsWith(needle)) {
-            prefixHits.push(registry[key]);
-        } else if (key.includes(needle)) {
-            containsHits.push(registry[key]);
+    // 1. Live [THIS FILE] definitions first (includes unsaved edits)
+    if (Array.isArray(currentDocLines) && currentDocLines.length > 0) {
+        const localSyms = scanCurrentFileSymbols(currentDocLines)[regKey];
+        if (localSyms) {
+            for (const [key, localRec] of localSyms.entries()) {
+                const isPrefix = !needle || key.startsWith(needle);
+                const isContains = !isPrefix && key.includes(needle);
+                if (!isPrefix && !isContains) continue;
+                seenKeys.add(key);
+                const extRec = symbols && symbols[regKey] ? symbols[regKey][key] : null;
+                candidates.push({
+                    key,
+                    name: localRec.n,
+                    type: localRec.t || (extRec && extRec.t) || "",
+                    layer: "THIS FILE",
+                    rank: 0,
+                    matchRank: isPrefix ? 0 : 1,
+                    localLine: localRec.line,
+                    extRec
+                });
+            }
         }
     }
 
-    const combined = prefixHits.concat(containsHits).slice(0, maxItems);
-    return combined.map((rec, idx) => {
-        const firstLoc = Array.isArray(rec.l) && rec.l.length > 0 ? rec.l[0] : null;
-        const layer = firstLoc ? firstLoc[0] : "";
-        const typeStr = rec.t ? `${rec.t}` : regKey.replace(/_/g, " ");
-        const detail = layer ? `${typeStr} [${layer}]` : typeStr;
-        const docParts = [`**${rec.n}** (${typeStr})`];
-        if (Array.isArray(rec.l) && rec.l.length > 0) {
-            const locLines = rec.l.slice(0, 4).map((t) => {
+    // 2. Indexed VFS symbols ([LEVEL] -> [MOD] -> [BF1942])
+    const registry = symbols && symbols[regKey] ? symbols[regKey] : null;
+    if (registry) {
+        for (const key of Object.keys(registry)) {
+            if (seenKeys.has(key)) continue;
+            const isPrefix = !needle || key.startsWith(needle);
+            const isContains = !isPrefix && key.includes(needle);
+            if (!isPrefix && !isContains) continue;
+            const rec = registry[key];
+            const firstLoc = Array.isArray(rec.l) && rec.l.length > 0 ? rec.l[0] : null;
+            const layer = firstLoc ? firstLoc[0] : "BF1942";
+            candidates.push({
+                key,
+                name: rec.n,
+                type: rec.t || "",
+                layer,
+                rank: getLayerSortRank(layer),
+                matchRank: isPrefix ? 0 : 1,
+                localLine: 0,
+                extRec: rec
+            });
+        }
+    }
+
+    candidates.sort((a, b) => {
+        if (a.rank !== b.rank) return a.rank - b.rank;
+        if (a.matchRank !== b.matchRank) return a.matchRank - b.matchRank;
+        return a.key.localeCompare(b.key);
+    });
+
+    const isIncomplete = candidates.length > maxItems;
+    const sliced = candidates.slice(0, maxItems);
+
+    const items = sliced.map((c) => {
+        const typeStr = c.type || regKey.replace(/_/g, " ");
+        const detail = `${typeStr} [${c.layer}]`;
+        const docParts = [`**${c.name}** (${typeStr})`];
+        const locLines = [];
+        if (c.localLine > 0) {
+            locLines.push(`- \`[THIS FILE]\` line ${c.localLine} (create)`);
+        }
+        if (c.extRec && Array.isArray(c.extRec.l) && c.extRec.l.length > 0) {
+            for (const t of c.extRec.l.slice(0, 4)) {
                 const u = unpackSymbolLocation(symbols, t);
-                if (!u) return "";
+                if (!u) continue;
                 const where = u.rfaMember ? `${path.basename(u.rfaPath)}::${u.rfaMember}` : path.basename(u.absPath || "");
-                return `- \`[${u.layer}]\` ${where}:${u.line} (${u.action})`;
-            }).filter(Boolean);
-            if (locLines.length > 0) {
-                docParts.push(locLines.join("\n"));
+                locLines.push(`- \`[${u.layer}]\` ${where}:${u.line} (${u.action})`);
             }
         }
+        if (locLines.length > 0) {
+            docParts.push(locLines.join("\n"));
+        }
         return {
-            label: rec.n,
-            labelDescription: layer ? `${rec.t || ""} [${layer}]`.trim() : (rec.t || ""),
-            insertText: rec.n,
+            label: c.name,
+            labelDescription: c.type ? `${c.type} [${c.layer}]` : `[${c.layer}]`,
+            insertText: c.name,
             kind,
             detail,
             documentation: docParts.join("\n\n"),
-            sortText: `${idx < prefixHits.length ? "0" : "1"}_${rec.n.toLowerCase()}`
+            sortText: `${c.rank}_${c.matchRank}_${c.key}`
         };
     });
+
+    return { items, isIncomplete };
 }
 
 /**
@@ -735,8 +929,11 @@ function createVfsController(vscode, context) {
 
     const state = {
         activeMod: context.globalState.get("bf1942.defaultMod", "bf1942"),
+        currentModRoot: null,
         currentLevelDir: null,
         currentLevelName: null,
+        currentLevelRfa: null,
+        devEnvMode: "auto", // "auto" | "mod-root" | "level"
         symbols: null,
         symbolsKey: "",
         lastSummary: null,
@@ -747,6 +944,69 @@ function createVfsController(vscode, context) {
         saveTimer: null,
         runSeq: 0
     };
+
+    function getWorkspaceDevEnvOverride() {
+        const raw = context.workspaceState ? context.workspaceState.get("bf1942.devEnvOverride", null) : null;
+        if (!raw || typeof raw !== "object") return null;
+        if (raw.mode === "mod-root" && raw.modRoot && fs.existsSync(raw.modRoot)) return raw;
+        if (raw.mode === "level" && raw.levelDir && fs.existsSync(raw.levelDir)) return raw;
+        return null;
+    }
+
+    async function setWorkspaceDevEnvOverride(overrideObj) {
+        if (context.workspaceState) {
+            await context.workspaceState.update("bf1942.devEnvOverride", overrideObj || null);
+        }
+    }
+
+    function resolveDevContextForDoc(doc) {
+        const override = getWorkspaceDevEnvOverride();
+        let modRootInfo = null;
+        let levelInfo = null;
+        let standaloneFile = null;
+        let mode = "auto";
+
+        if (override && override.mode === "mod-root") {
+            modRootInfo = detectUnpackedModRoot(override.modRoot) || {
+                modRoot: path.resolve(override.modRoot),
+                modName: override.modName || path.basename(override.modRoot)
+            };
+            mode = "mod-root";
+            if (doc && doc.uri.scheme === "file") {
+                const detLvl = detectLevelRoot(doc.uri.fsPath);
+                if (detLvl) levelInfo = detLvl;
+                else if (doc.languageId === "bf1942") standaloneFile = doc.uri.fsPath;
+            }
+            return { mode, isManual: true, modRootInfo, levelInfo, standaloneFile };
+        }
+
+        if (override && override.mode === "level") {
+            levelInfo = { levelDir: path.resolve(override.levelDir), levelName: path.basename(override.levelDir) };
+            mode = "level";
+            return { mode, isManual: true, modRootInfo: null, levelInfo, standaloneFile: null };
+        }
+
+        // Auto-detect from active file first, then workspace folder
+        if (doc && doc.uri.scheme === "file") {
+            modRootInfo = detectUnpackedModRoot(doc.uri.fsPath);
+            levelInfo = detectLevelRoot(doc.uri.fsPath);
+            if (!levelInfo && doc.languageId === "bf1942") {
+                standaloneFile = doc.uri.fsPath;
+            }
+        }
+        if (!modRootInfo && Array.isArray(vscode.workspace.workspaceFolders)) {
+            for (const wf of vscode.workspace.workspaceFolders) {
+                const hit = detectUnpackedModRoot(wf.uri.fsPath);
+                if (hit) {
+                    modRootInfo = hit;
+                    break;
+                }
+            }
+        }
+        if (modRootInfo) mode = "mod-root";
+        else if (levelInfo) mode = "level";
+        return { mode, isManual: false, modRootInfo, levelInfo, standaloneFile };
+    }
 
     function getEffectiveConfig() {
         const cfg = vscode.workspace.getConfiguration("bf1942");
@@ -834,7 +1094,7 @@ function createVfsController(vscode, context) {
             return;
         }
 
-        if (!cfg.gameInstallPath) {
+        if (!cfg.gameInstallPath && !state.currentModRoot) {
             statusBarItem.text = "$(gear) BF1942: Setup...";
             statusBarItem.command = "bf1942.configurePaths";
             statusBarItem.tooltip = "Click to configure BF1942 game folder & RFA reader (optional — Tier 1 editing already active).";
@@ -849,12 +1109,22 @@ function createVfsController(vscode, context) {
             const w = state.lastSummary.warnings || 0;
             badge = (e > 0 || w > 0) ? ` ($(error)${e} $(warning)${w})` : " $(check)";
         }
-        statusBarItem.text = `$(layers) BF1942: ${state.activeMod}${badge}`;
+        let envLabel = state.activeMod;
+        if (state.currentModRoot) {
+            envLabel = state.currentLevelName
+                ? `${state.activeMod} (Unpacked · ${state.currentLevelName})`
+                : `${state.activeMod} (Unpacked Mod)`;
+        } else if (state.currentLevelName) {
+            envLabel = `${state.activeMod} · ${state.currentLevelName}`;
+        }
+        statusBarItem.text = `$(layers) BF1942: ${envLabel}${badge}`;
         const tipLines = [
             `Active Mod: ${state.activeMod}`,
-            state.currentLevelName ? `Active Level: ${state.currentLevelName}` : "Standalone Script Mode",
-            "Click to switch active mod (Ctrl+Shift+P: BF1942: Select Active Mod)"
-        ];
+            state.currentModRoot ? `Unpacked Mod Root: ${state.currentModRoot}` : null,
+            state.currentLevelName ? `Active Level: ${state.currentLevelName}` : (state.currentModRoot ? "Editing Mod Objects / Game Scripts" : "Standalone Script Mode"),
+            getWorkspaceDevEnvOverride() ? "Dev Environment: Manual Override" : "Dev Environment: Auto-Detected",
+            "Click to switch Mod or Dev Environment (Ctrl+Shift+P: BF1942: Select Active Mod / Dev Environment)"
+        ].filter(Boolean);
         statusBarItem.tooltip = tipLines.join("\n");
         statusBarItem.show();
     }
@@ -889,13 +1159,19 @@ function createVfsController(vscode, context) {
         });
     }
 
-    function buildCommonCliArgs(cfg, modName) {
+    function buildCommonCliArgs(cfg, modName, modRootPath = null) {
         const args = [];
+        if (modRootPath) {
+            args.push("--mod-root", modRootPath);
+        }
         if (cfg.gameInstallPath) {
             args.push("--game-dir", cfg.gameInstallPath);
-            if (modName && modName.toLowerCase() !== "bf1942") {
+            if (!modRootPath && modName && modName.toLowerCase() !== "bf1942") {
                 args.push("--mod", modName);
             }
+        }
+        if (modRootPath && modName && modName.toLowerCase() !== "bf1942") {
+            args.push("--mod", modName);
         }
         if (cfg.readoutScriptsPath) {
             args.push("--readout-dir", cfg.readoutScriptsPath);
@@ -941,34 +1217,44 @@ function createVfsController(vscode, context) {
         const doc = docOrNull || (vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null);
         const cfg = getEffectiveConfig();
 
-        let levelInfo = null;
-        let standaloneFile = null;
-        if (doc && doc.uri.scheme === "file") {
-            levelInfo = detectLevelRoot(doc.uri.fsPath);
-            if (!levelInfo && doc.languageId === "bf1942") {
-                standaloneFile = doc.uri.fsPath;
-            }
-        }
+        const explicitLevelRfa = options.levelRfaPath ? path.resolve(options.levelRfaPath) : null;
+        const devCtx = explicitLevelRfa
+            ? { mode: "level-rfa", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null }
+            : resolveDevContextForDoc(doc);
 
-        if (!levelInfo && !standaloneFile && !cfg.gameInstallPath) {
+        const modRootInfo = devCtx.modRootInfo;
+        const levelInfo = devCtx.levelInfo;
+        const standaloneFile = devCtx.standaloneFile;
+
+        if (!explicitLevelRfa && !modRootInfo && !levelInfo && !standaloneFile && !cfg.gameInstallPath) {
             if (!silent) {
                 vscode.window.showInformationMessage("Open a BF1942 .con file or configure your BF1942 game folder first.");
             }
             return null;
         }
 
-        const modName = levelInfo ? getModForLevel(levelInfo.levelDir) : (state.activeMod || "bf1942");
+        const modName = modRootInfo
+            ? modRootInfo.modName
+            : (levelInfo ? getModForLevel(levelInfo.levelDir) : (state.activeMod || "bf1942"));
         state.activeMod = modName;
+        state.currentModRoot = modRootInfo ? modRootInfo.modRoot : null;
         state.currentLevelDir = levelInfo ? levelInfo.levelDir : null;
-        state.currentLevelName = levelInfo ? levelInfo.levelName : null;
+        state.currentLevelName = explicitLevelRfa
+            ? path.basename(explicitLevelRfa, path.extname(explicitLevelRfa))
+            : (levelInfo ? levelInfo.levelName : null);
+        state.currentLevelRfa = explicitLevelRfa;
+        state.devEnvMode = devCtx.mode;
 
         const seq = ++state.runSeq;
         state.isBusy = true;
-        state.busyText = levelInfo ? `${modName} (${levelInfo.levelName})` : modName;
+        state.busyText = state.currentLevelName ? `${modName} (${state.currentLevelName})` : modName;
         updateStatusBar();
 
-        const args = buildCommonCliArgs(cfg, modName);
-        if (levelInfo) {
+        const args = buildCommonCliArgs(cfg, modName, modRootInfo ? modRootInfo.modRoot : null);
+        if (explicitLevelRfa) {
+            args.push("--level-rfa", explicitLevelRfa);
+            args.push("check", "--json", "--include-symbols");
+        } else if (levelInfo) {
             args.push("--level", levelInfo.levelDir);
             args.push("check", "--json", "--include-symbols");
         } else if (standaloneFile) {
@@ -1014,9 +1300,12 @@ function createVfsController(vscode, context) {
 
             if (payload.symbols) {
                 state.symbols = payload.symbols;
-                state.symbolsKey = levelInfo
-                    ? `${modName}::${levelInfo.levelDir}`
-                    : (standaloneFile ? `${modName}::FILE::${standaloneFile}` : `${modName}::`);
+                const rootTag = modRootInfo ? `MODROOT::${modRootInfo.modRoot}` : modName;
+                state.symbolsKey = explicitLevelRfa
+                    ? `${rootTag}::RFA::${explicitLevelRfa}`
+                    : (levelInfo
+                        ? `${rootTag}::${levelInfo.levelDir}`
+                        : (standaloneFile ? `${rootTag}::FILE::${standaloneFile}` : `${rootTag}::`));
             }
 
             if (payload.summary) {
@@ -1049,57 +1338,185 @@ function createVfsController(vscode, context) {
 
     async function selectModCommand() {
         const cfg = getEffectiveConfig();
-        if (!cfg.gameInstallPath) {
-            const pick = await vscode.window.showInformationMessage(
-                "Configure your BF1942 game folder first so installed mods can be listed.",
-                "Configure Paths"
-            );
-            if (pick === "Configure Paths") {
-                await configurePathsWizard(true);
-            }
-            return;
-        }
-
-        const mods = listInstalledModsFast(cfg.gameInstallPath);
-        if (mods.length === 0) {
-            vscode.window.showWarningMessage(
-                `No BF1942 mods found under '${cfg.gameInstallPath}'. Make sure the folder contains a 'Mods' directory.`
-            );
-            return;
-        }
-
         const activeEditor = vscode.window.activeTextEditor;
-        const levelInfo = (activeEditor && activeEditor.document.uri.scheme === "file")
-            ? detectLevelRoot(activeEditor.document.uri.fsPath)
-            : null;
-        const currentMod = levelInfo ? getModForLevel(levelInfo.levelDir) : state.activeMod;
+        const devCtx = resolveDevContextForDoc(activeEditor ? activeEditor.document : null);
+        const override = getWorkspaceDevEnvOverride();
+        const levelInfo = devCtx.levelInfo;
+        const currentMod = devCtx.modRootInfo
+            ? devCtx.modRootInfo.modName
+            : (levelInfo ? getModForLevel(levelInfo.levelDir) : state.activeMod);
 
-        const items = mods.map((m) => {
-            const isCurrent = m.folder.toLowerCase() === String(currentMod || "bf1942").toLowerCase();
-            const ver = m.version ? `v${m.version}` : "";
-            const cascade = m.cascade.length > 1 ? m.cascade.join(" -> ") : "vanilla base";
-            return {
-                label: `${isCurrent ? "$(check) " : "$(layers) "}${m.folder}`,
-                description: [ver, `${m.archiveCount} rfa`, `${m.levelRfaCount} levels`].filter(Boolean).join(" · "),
-                detail: [m.info ? m.info.slice(0, 100) : "", `Cascade: ${cascade}`].filter(Boolean).join(" — "),
-                modFolder: m.folder
-            };
+        const items = [];
+
+        // Dev Environment Manual Override controls (top section)
+        if (override) {
+            items.push({
+                label: "$(sparkle) Reset to Auto-Detect Dev Environment",
+                description: "Clear manual folder override",
+                detail: override.mode === "mod-root" ? `Currently pinned to mod root: ${override.modRoot}` : `Currently pinned to level: ${override.levelDir}`,
+                action: "reset-auto"
+            });
+        }
+        items.push({
+            label: "$(folder-opened) Select Unpacked Mod Folder...",
+            description: "Pin an unpacked/hybrid mod dev root (e.g. GCMod src/ or BFHeroes/)",
+            detail: state.currentModRoot ? `Active: ${state.currentModRoot}` : "Overlays local objects/ & bf1942/game/ over vanilla .rfa archives",
+            action: "pick-mod-root"
+        });
+        items.push({
+            label: "$(map) Select Unpacked Level Folder...",
+            description: "Pin a specific unpacked level folder for validation & navigation",
+            detail: state.currentLevelDir ? `Active: ${state.currentLevelDir}` : "Choose any unpacked BF1942 map directory",
+            action: "pick-level-dir"
         });
 
-        const title = levelInfo
-            ? `Select Active BF1942 Mod for '${levelInfo.levelName}'`
-            : "Select Active BF1942 Mod";
+        const mods = cfg.gameInstallPath ? listInstalledModsFast(cfg.gameInstallPath) : [];
+        if (mods.length > 0) {
+            items.push({ label: "Installed Mods (Packed .rfa)", kind: vscode.QuickPickItemKind.Separator });
+            for (const m of mods) {
+                const isCurrent = !state.currentModRoot && m.folder.toLowerCase() === String(currentMod || "bf1942").toLowerCase();
+                const ver = m.version ? `v${m.version}` : "";
+                const cascade = m.cascade.length > 1 ? m.cascade.join(" -> ") : "vanilla base";
+                items.push({
+                    label: `${isCurrent ? "$(check) " : "$(layers) "}${m.folder}`,
+                    description: [ver, `${m.archiveCount} rfa`, `${m.levelRfaCount} levels`].filter(Boolean).join(" · "),
+                    detail: [m.info ? m.info.slice(0, 100) : "", `Cascade: ${cascade}`].filter(Boolean).join(" — "),
+                    action: "select-installed-mod",
+                    modFolder: m.folder
+                });
+            }
+        } else if (!cfg.gameInstallPath) {
+            items.push({
+                label: "$(gear) Configure BF1942 Install Folder...",
+                description: "Needed to list installed Mods/*.rfa",
+                action: "configure-paths"
+            });
+        }
+
+        const title = state.currentModRoot
+            ? `BF1942 Dev Environment (Unpacked Mod: ${currentMod})`
+            : (levelInfo ? `BF1942 Mod & Dev Environment ('${levelInfo.levelName}')` : "BF1942 Mod & Dev Environment");
         const chosen = await vscode.window.showQuickPick(items, {
             title,
-            placeHolder: "Pick the mod this level/script belongs to (cached automatically on first use)"
+            placeHolder: "Switch installed mod, or manually pin an unpacked Mod / Level folder"
         });
         if (!chosen) return;
 
-        await setModForLevel(levelInfo ? levelInfo.levelDir : null, chosen.modFolder);
-        if (levelInfo) await markLevelPrompted(levelInfo.levelDir);
-        state.lastSummary = null;
-        updateStatusBar();
-        await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
+        if (chosen.action === "configure-paths") {
+            await configurePathsWizard(true);
+            return;
+        }
+        if (chosen.action === "reset-auto") {
+            await setWorkspaceDevEnvOverride(null);
+            state.currentModRoot = null;
+            state.symbolsKey = "";
+            state.lastSummary = null;
+            updateStatusBar();
+            await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
+            return;
+        }
+        if (chosen.action === "pick-mod-root") {
+            const res = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Unpacked Mod Dev Folder"
+            });
+            if (!res || res.length === 0) return;
+            const picked = res[0].fsPath;
+            const det = detectUnpackedModRoot(picked) || { modRoot: path.resolve(picked), modName: path.basename(picked) };
+            await setWorkspaceDevEnvOverride({ mode: "mod-root", modRoot: det.modRoot, modName: det.modName });
+            state.symbolsKey = "";
+            state.lastSummary = null;
+            updateStatusBar();
+            await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
+            return;
+        }
+        if (chosen.action === "pick-level-dir") {
+            const res = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Unpacked Level Folder"
+            });
+            if (!res || res.length === 0) return;
+            const picked = res[0].fsPath;
+            await setWorkspaceDevEnvOverride({ mode: "level", levelDir: path.resolve(picked) });
+            state.symbolsKey = "";
+            state.lastSummary = null;
+            updateStatusBar();
+            await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
+            return;
+        }
+        if (chosen.action === "select-installed-mod") {
+            // Switching to an installed packed mod clears any manual mod-root override
+            if (override && override.mode === "mod-root") {
+                await setWorkspaceDevEnvOverride(null);
+            }
+            await setModForLevel(levelInfo ? levelInfo.levelDir : null, chosen.modFolder);
+            if (levelInfo) await markLevelPrompted(levelInfo.levelDir);
+            state.symbolsKey = "";
+            state.lastSummary = null;
+            updateStatusBar();
+            await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
+        }
+    }
+
+    async function browseSymbolsCommand() {
+        const activeEditor = vscode.window.activeTextEditor;
+        if (!state.symbols) {
+            await runCheck(activeEditor ? activeEditor.document : null, { silent: true });
+        }
+        if (!state.symbols) {
+            vscode.window.showInformationMessage("No BF1942 symbols loaded yet. Configure your BF1942 folder or open a BF1942 file first.");
+            return;
+        }
+
+        const sections = [
+            { reg: "object_templates", icon: "$(symbol-class)", label: "ObjectTemplate" },
+            { reg: "geometry_templates", icon: "$(symbol-struct)", label: "GeometryTemplate" },
+            { reg: "networkable_infos", icon: "$(symbol-event)", label: "NetworkableInfo" },
+            { reg: "lod_selectors", icon: "$(symbol-interface)", label: "LodSelector" }
+        ];
+
+        const items = [];
+        for (const sec of sections) {
+            const reg = state.symbols[sec.reg];
+            if (!reg) continue;
+            for (const key of Object.keys(reg)) {
+                const rec = reg[key];
+                const firstTuple = Array.isArray(rec.l) && rec.l.length > 0 ? rec.l[0] : null;
+                if (!firstTuple) continue;
+                const loc = unpackSymbolLocation(state.symbols, firstTuple);
+                if (!loc) continue;
+                const where = loc.rfaMember
+                    ? `${path.basename(loc.rfaPath)} :: ${loc.rfaMember}:${loc.line}`
+                    : `${path.basename(loc.absPath || "")}:${loc.line}`;
+                items.push({
+                    label: `${sec.icon} ${rec.n}`,
+                    description: `${rec.t || sec.label} [${loc.layer}]`,
+                    detail: where,
+                    loc,
+                    rank: getLayerSortRank(loc.layer),
+                    sortKey: key
+                });
+            }
+        }
+
+        items.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.sortKey.localeCompare(b.sortKey)));
+
+        const chosen = await vscode.window.showQuickPick(items, {
+            title: `BF1942 Symbols (${items.length} indexed · ${state.activeMod})`,
+            placeHolder: "Type template name, type (e.g. PlayerControlObject, Emitter), or layer (e.g. LEVEL, MOD, BF1942)...",
+            matchOnDescription: true,
+            matchOnDetail: true
+        });
+        if (!chosen || !chosen.loc) return;
+
+        const vloc = locationToVsCodeLocation(chosen.loc);
+        if (!vloc) return;
+        const doc = await vscode.workspace.openTextDocument(vloc.uri);
+        await vscode.window.showTextDocument(doc, { selection: vloc.range, preview: false });
     }
 
     async function pickAndSaveGameDir() {
@@ -1467,11 +1884,13 @@ function createVfsController(vscode, context) {
         updateStatusBar();
         if (!doc || doc.uri.scheme !== "file" || doc.languageId !== "bf1942") return;
 
-        const levelInfo = detectLevelRoot(doc.uri.fsPath);
+        const devCtx = resolveDevContextForDoc(doc);
+        const modRootInfo = devCtx.modRootInfo;
+        const levelInfo = devCtx.levelInfo;
         const cfg = getEffectiveConfig();
 
         // Option A (2): Gentle one-time setup prompt on first open of an unpacked level if game path isn't configured
-        if (!cfg.gameInstallPath) {
+        if (!cfg.gameInstallPath && !modRootInfo) {
             if (levelInfo && !context.globalState.get("bf1942.setupDismissed", false)) {
                 await context.globalState.update("bf1942.setupDismissed", true);
                 const pick = await vscode.window.showInformationMessage(
@@ -1486,6 +1905,26 @@ function createVfsController(vscode, context) {
             return;
         }
 
+        if (modRootInfo) {
+            state.activeMod = modRootInfo.modName;
+            state.currentModRoot = modRootInfo.modRoot;
+            state.currentLevelDir = levelInfo ? levelInfo.levelDir : null;
+            state.currentLevelName = levelInfo ? levelInfo.levelName : null;
+            updateStatusBar();
+
+            const rootTag = `MODROOT::${modRootInfo.modRoot}`;
+            const wantedKey = levelInfo
+                ? `${rootTag}::${levelInfo.levelDir}`
+                : `${rootTag}::FILE::${doc.uri.fsPath}`;
+            if (state.symbolsKey !== wantedKey) {
+                state.lastSummary = null;
+                diagnosticCollection.clear();
+                runCheck(doc, { silent: true });
+            }
+            return;
+        }
+
+        state.currentModRoot = null;
         if (levelInfo) {
             const levelKey = path.resolve(levelInfo.levelDir).toLowerCase();
             const activeMod = getModForLevel(levelInfo.levelDir);
@@ -1591,6 +2030,7 @@ function createVfsController(vscode, context) {
     const subCmdCheck = vscode.commands.registerCommand("bf1942.checkLevel", () => runCheck(null, { silent: false }));
     const subCmdClear = vscode.commands.registerCommand("bf1942.clearCache", clearCacheCommand);
     const subCmdAudit = vscode.commands.registerCommand("bf1942.auditModLevels", auditModLevelsCommand);
+    const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
 
     const subActiveEditor = vscode.window.onDidChangeActiveTextEditor((ed) => {
         handleActiveDocument(ed ? ed.document : null);
@@ -1600,7 +2040,7 @@ function createVfsController(vscode, context) {
     const subSave = vscode.workspace.onDidSaveTextDocument((doc) => {
         if (doc.uri.scheme !== "file" || doc.languageId !== "bf1942") return;
         const cfg = getEffectiveConfig();
-        if (!cfg.gameInstallPath) return;
+        if (!cfg.gameInstallPath && !state.currentModRoot) return;
         if (state.saveTimer) clearTimeout(state.saveTimer);
         state.saveTimer = setTimeout(() => {
             state.saveTimer = null;
@@ -1617,7 +2057,7 @@ function createVfsController(vscode, context) {
 
     context.subscriptions.push(
         diagnosticCollection, outputChannel, statusBarItem,
-        subRfaProvider, subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit,
+        subRfaProvider, subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdBrowse,
         subActiveEditor, subSave, subCfgChange
     );
 
@@ -1691,8 +2131,22 @@ function createVfsController(vscode, context) {
             }
             return combined;
         },
-        getExternalCompletions(linePrefix) {
-            return resolveExternalSymbolCompletions(state.symbols, linePrefix);
+        getExternalCompletions(linePrefix, currentDocLines = null) {
+            return resolveExternalSymbolCompletions(state.symbols, linePrefix, 120, currentDocLines);
+        },
+        execTool,
+        getEffectiveConfig,
+        listInstalledMods: () => {
+            const cfg = getEffectiveConfig();
+            return cfg.gameInstallPath ? listInstalledModsFast(cfg.gameInstallPath) : [];
+        },
+        async openRfaMember(rfaPath, rfaMember, layer = "RFA") {
+            const uri = vscode.Uri.from(buildRfaUriComponents(rfaPath, rfaMember, layer));
+            const doc = await vscode.workspace.openTextDocument(uri);
+            await vscode.window.showTextDocument(doc, { preview: false });
+        },
+        async checkLevelRfa(rfaPath) {
+            return runCheck(null, { silent: false, levelRfaPath: rfaPath });
         },
         getExternalHover(lineText, charIndex) {
             const hit = findExternalSymbolLocations(state.symbols, lineText, charIndex);
@@ -1744,6 +2198,9 @@ module.exports = {
     parseModInitFast,
     listInstalledModsFast,
     detectLevelRoot,
+    detectUnpackedModRoot,
+    scanCurrentFileSymbols,
+    getLayerSortRank,
     loadLocalPathsFallback,
     buildRfaUriComponents,
     parseRfaUriQuery,
