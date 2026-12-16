@@ -69,8 +69,12 @@ Powered by external `BF1942-Extraction-Readout-Scripts` (`RefractorFlatArchive` 
   - If blocked (`EACCES` / `Program Files`): warn cleanly, pack into local `build/` instead, and offer **"Open Output Folder"** + **"Open Target Archives Folder"** buttons.
   - If writable: execute the **Two-Tier Backup Policy** before replacing any existing `.rfa`:
     - **Never place `.bak` files inside `<GameDir>/Mods/.../Archives/`!** Store all backups outside the game folder in `<Workspace>/build/backups/<ModName>/<TargetName>/` (or VS Code `globalStorageUri/backups/`).
-    - **Tier 1 (Immutable Pristine Original):** Save `<Name>.rfa.original` the **first time** our tool ever overwrites a target `.rfa` — **never overwritten or pruned**, protecting non-Git users permanently.
-    - **Tier 2 (Rolling Timestamped Snapshots):** Save `<Name>_YYYY-MM-DD_HHMMSS.rfa` on every subsequent deploy (keeping the last `10` snapshots by default, configurable), plus a **`BF1942: Restore Backup...`** command.
+    - **Tier 1 (Immutable Pristine Original):** Save `<Name>.rfa.original` the **first time** our tool ever overwrites a target `.rfa` — **never overwritten or auto-pruned**, protecting non-Git users permanently.
+    - **Tier 2 (Lean Rolling Snapshots):** Save `<Name>_YYYY-MM-DD_HHMMSS.rfa` on subsequent deploys, defaulting to **`bf1942.maxRollingBackups = 3`** (configurable `0..20`; `0` = keep `.original` only, `1` = `.original` + previous build) so large `150–400 MB` archives don't quietly bloat disk space.
+    - **Disk-Space Visibility & Cleanup UX (Native VS Code):**
+      - **`BF1942: Manage / Clean Backups...`** — Quick Pick showing total backup disk usage in the title (e.g. `BF1942 Backups — 248 MB`), per-target sizes, one-click **"Clean Rolling Snapshots (Keep `.original`)"**, **"Delete All Backups for Target..."**, **"Restore Backup..."**, and **"Reveal Backups Folder"**.
+      - **Status Bar Tooltip:** Shows total backup disk usage on hover (`Backups: 248 MB`) with zero extra bar clutter.
+      - **Soft Threshold Notice:** If total backup size exceeds `500 MB` after a pack, show a single non-blocking notification with a **[Manage Backups]** button.
 
 ---
 
