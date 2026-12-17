@@ -314,5 +314,143 @@ class TestModPackAndXmlCompile(unittest.TestCase):
             self.assertFalse((dest_sub / "Archives" / "Sound.rfa").exists())
 
 
+class TestEngineGroundedValidationUpgrades(unittest.TestCase):
+    def test_one_way_set_prefix_unknown_property_vec3_and_duplicate_create(self) -> None:
+        from Scripts.tools import bf42_tool
+
+        with tempfile.TemporaryDirectory() as td:
+            lvl = Path(td) / "CheckMap"
+            (lvl / "Conquest").mkdir(parents=True)
+            (lvl / "Coop").mkdir(parents=True)
+
+            (lvl / "Init.con").write_text(
+                "\n".join([
+                    "water.deepColor 0.3",
+                    "water.color 0.2/0.3/0.4",
+                    "ObjectTemplate.create EffectBundle TestEB",
+                    "ObjectTemplate.startOnEffects 1",
+                    "ObjectTemplate.setStartOnEffects 1",
+                    "ObjectTemplate.create SimpleObject TestSO",
+                    "ObjectTemplate.setGeometry someMesh",
+                    "ObjectTemplate.triggerRadius 100",
+                    "ObjectTemplate.setHitpointss 50",
+                    "ObjectTemplate.create AreaObject TestAO",
+                    "ObjectTemplate.triggerRadius 100",
+                    "ObjectTemplate.create LensFlare TestSun",
+                    "ObjectTemplate.setBackFlareCount 0",
+                    "ObjectTemplate.create Bundle TestSO",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            # Same spawner name in mutually exclusive gamemodes (Conquest vs Coop) must NOT warn;
+            # duplicate within Conquest MUST warn!
+            (lvl / "Conquest.con").write_text("run Conquest/ObjectSpawnTemplates\n", encoding="utf-8")
+            (lvl / "Coop.con").write_text("run Coop/ObjectSpawnTemplates\n", encoding="utf-8")
+            (lvl / "Conquest" / "ObjectSpawnTemplates.con").write_text(
+                "ObjectTemplate.create ObjectSpawner TankSpawn\n"
+                "ObjectTemplate.create ObjectSpawner TankSpawn\n",
+                encoding="utf-8",
+            )
+            (lvl / "Coop" / "ObjectSpawnTemplates.con").write_text(
+                "ObjectTemplate.create ObjectSpawner TankSpawn\n",
+                encoding="utf-8",
+            )
+
+            vfs = bf42_tool.VFSIndex(level_dir=lvl)
+            analyzer = bf42_tool.BF42Analyzer(vfs)
+            analyzer.load_level()
+
+            by_code = {}
+            for d in analyzer.diagnostics:
+                by_code.setdefault(d.code, []).append(d)
+
+            # 1. Vec3 scalar shorthand flagged ONLY on water.deepColor 0.3
+            vec3 = by_code.get("VEC3_SCALAR_SHORTHAND", [])
+            self.assertEqual(len(vec3), 1)
+            self.assertIn("water.deepColor", vec3[0].message)
+
+            # 2. One-way set-prefix & unknown engine properties
+            unk = by_code.get("UNKNOWN_ENGINE_PROPERTY", [])
+            unk_msgs = "\n".join(d.message for d in unk)
+            self.assertIn("objecttemplate.setstartoneffects", unk_msgs.lower())
+            self.assertIn("ObjectTemplate.setHitpointss", unk_msgs)
+            self.assertIn("ObjectTemplate.setBackFlareCount", unk_msgs)
+
+            # 3. Wrong-type triggerRadius flagged ONLY on SimpleObject, NOT AreaObject
+            mm = by_code.get("PROPERTY_TYPE_MISMATCH", [])
+            self.assertEqual(len(mm), 1)
+            self.assertIn("SimpleObject", mm[0].message)
+
+            # 4. Duplicate create: Bundle TestSO (ERROR type conflict) + Conquest TankSpawn (WARN),
+            #    while Coop TankSpawn is NOT flagged against Conquest!
+            dups = by_code.get("DUPLICATE_TEMPLATE_CREATE", [])
+            self.assertEqual(len(dups), 2)
+            sev_by_name = {(d.severity, "TestSO" in d.message) for d in dups}
+            self.assertIn(("ERROR", True), sev_by_name)
+            self.assertIn(("WARN", False), sev_by_name)
+
+    def test_polluting_level_rfa_and_cross_level_run_resolution(self) -> None:
+        from Scripts.tools import bf42_tool
+
+        bridge = rfa_bridge.RfaBridge()
+        try:
+            bridge.probe()
+        except rfa_bridge.RfaBridgeError as exc:
+            self.skipTest(f"External RFA backend unavailable in this Python env: {exc.message}")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            gdir = root / "Game"
+            lvls_rfa_dir = gdir / "Mods" / "bf1942" / "Archives" / "bf1942" / "levels"
+            lvls_rfa_dir.mkdir(parents=True)
+
+            # Pack MapA.rfa containing a cross-level template script
+            mapa_disk = root / "src_mapa"
+            (mapa_disk / "Objects").mkdir(parents=True)
+            (mapa_disk / "Init.con").write_text("rem mapa\n", encoding="utf-8")
+            (mapa_disk / "Objects" / "CustomTank.con").write_text(
+                "ObjectTemplate.create SimpleObject CustomMapATank\n", encoding="utf-8"
+            )
+            pairs_a, _ = rfa_bridge.collect_packable_files(mapa_disk, "bf1942/levels/MapA")
+            bridge.pack_files(lvls_rfa_dir / "MapA.rfa", pairs_a, compressed=True)
+
+            # Pack MapB.rfa that (a) runs bf1942/levels/MapA/Objects/CustomTank and places CustomMapATank,
+            # AND (b) includes a polluting root file 'Objects/Hijack.con' outside bf1942/levels/MapB/!
+            mapb_init = root / "mapb_init.con"
+            mapb_init.write_text(
+                "run bf1942/levels/MapA/Objects/CustomTank\n"
+                "Object.create CustomMapATank\n",
+                encoding="utf-8",
+            )
+            hijack = root / "hijack.con"
+            hijack.write_text("rem root polluting file\n", encoding="utf-8")
+            mapb_rfa = lvls_rfa_dir / "MapB.rfa"
+            bridge.pack_files(
+                mapb_rfa,
+                [
+                    ("bf1942/levels/MapB/Init.con", mapb_init),
+                    ("Objects/Hijack.con", hijack),
+                ],
+                compressed=True,
+            )
+
+            vfs = bf42_tool.VFSIndex(
+                level_rfas=[mapb_rfa],
+                rfa_bridge=bridge,
+                game_dir=gdir,
+                mod_name="bf1942",
+            )
+            analyzer = bf42_tool.BF42Analyzer(vfs)
+            analyzer.load_level()
+            analyzer.validate_references()
+
+            codes = [d.code for d in analyzer.diagnostics]
+            self.assertIn("POLLUTING_LEVEL_ARCHIVE", codes)
+            self.assertIn("CROSS_LEVEL_DEPENDENCY", codes)
+            # Cross-level run was resolved from MapA.rfa -> NO false UNRESOLVED_RUN or MISSING_TEMPLATE!
+            self.assertNotIn("UNRESOLVED_RUN", codes)
+            self.assertNotIn("MISSING_TEMPLATE", codes)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

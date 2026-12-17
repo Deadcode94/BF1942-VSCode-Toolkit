@@ -199,12 +199,16 @@ class ReferenceData:
         self.repo_root = repo_root or Path(__file__).resolve().parents[2]
         self.constants: Set[str] = set()
         self.mdt_properties: Set[str] = set()
+        self.mdt_prop_names: Dict[str, str] = {}
         self.mdt_classes: Set[str] = set()
         self.object_types: Set[str] = set(VALID_BF1942_OBJECT_TYPES)
         self.obj_type_props: Dict[str, Set[str]] = {}
         self.geom_type_props: Dict[str, Set[str]] = {}
+        self.obj_type_props_orig: Dict[str, Dict[str, str]] = {}
+        self.geom_type_props_orig: Dict[str, Dict[str, str]] = {}
         self.all_matrix_obj_props: Set[str] = set()
         self.all_matrix_geom_props: Set[str] = set()
+        self.vec3_properties: Set[str] = set()
         self.loaded_constants = False
         self.loaded_mdt = False
         self._load()
@@ -230,41 +234,93 @@ class ReferenceData:
                 for prop_key, pdoc in data.get("properties", {}).items():
                     key_l = prop_key.lower()
                     self.mdt_properties.add(key_l)
+                    if pdoc.get("name"):
+                        self.mdt_prop_names[key_l] = str(pdoc["name"])
                     cls = (pdoc.get("class") or key_l.split(".", 1)[0]).lower()
                     self.mdt_classes.add(cls)
+                    sig = str(pdoc.get("sig") or pdoc.get("signature") or "").strip()
+                    if re.match(r"^\[?Vec3\]?\s*->", sig):
+                        self.vec3_properties.add(key_l)
                 matrices = data.get("typeMatrices", {})
                 for tkey, tinfo in matrices.get("objectTemplate", {}).items():
-                    pset = {p.lower() for p in tinfo.get("props", [])}
+                    raw_props = list(tinfo.get("props", []))
+                    pset = {p.lower() for p in raw_props}
                     self.obj_type_props[tkey.lower()] = pset
+                    self.obj_type_props_orig[tkey.lower()] = {p.lower(): p for p in raw_props}
                     self.all_matrix_obj_props.update(pset)
                     self.object_types.add(tkey.lower())
                 for tkey, tinfo in matrices.get("geometryTemplate", {}).items():
-                    pset = {p.lower() for p in tinfo.get("props", [])}
+                    raw_props = list(tinfo.get("props", []))
+                    pset = {p.lower() for p in raw_props}
                     self.geom_type_props[tkey.lower()] = pset
+                    self.geom_type_props_orig[tkey.lower()] = {p.lower(): p for p in raw_props}
                     self.all_matrix_geom_props.update(pset)
                 self.loaded_mdt = True
             except (OSError, json.JSONDecodeError):
                 pass
 
-    def is_property_valid_for_type(self, kind: str, type_name: Optional[str], method_lower: str) -> Optional[bool]:
-        """Check whether an engine-matrix property is supported on the given ObjectTemplate/GeometryTemplate type."""
+    def check_property_for_type(
+        self,
+        kind: str,
+        type_name: Optional[str],
+        method_lower: str,
+    ) -> Tuple[str, str]:
+        """
+        Validate an ObjectTemplate/GeometryTemplate method against the BF1942_r.exe engine matrix
+        using Refractor 1's empirically verified one-way 'set'-prefix rule:
+          - Properties registered bare in BF1942_r.exe (e.g. 'geometry') accept BOTH 'geometry' and 'setGeometry'.
+          - Methods registered WITH 'set' (e.g. 'setStartOnEffects') ONLY accept 'setStartOnEffects';
+            stripping 'set' ('startOnEffects') fails with 'Unknown object or method!'.
+        Returns (status, hint) where status is 'ok', 'missing_set_prefix', 'wrong_type', or 'unknown'.
+        """
         if not type_name:
-            return None
+            return ("ok", "")
         matrix = self.obj_type_props if kind == "objectTemplate" else self.geom_type_props
+        orig_map = self.obj_type_props_orig if kind == "objectTemplate" else self.geom_type_props_orig
         known_all = self.all_matrix_obj_props if kind == "objectTemplate" else self.all_matrix_geom_props
-        allowed = matrix.get(type_name.lower())
+        t_low = type_name.lower()
+        allowed = matrix.get(t_low)
         if allowed is None or not known_all:
-            return None
+            return ("ok", "")
 
-        candidates = [method_lower]
+        direct_cands = [method_lower]
         if method_lower.startswith("set") and len(method_lower) > 3:
-            candidates.append(method_lower[3:])
-        else:
-            candidates.append(f"set{method_lower}")
+            direct_cands.append(method_lower[3:])
 
-        if not any(c in known_all for c in candidates):
-            return None
-        return any(c in allowed for c in candidates)
+        if any(c in allowed for c in direct_cands):
+            return ("ok", "")
+
+        # One-way 'set' check: engine requires 'set<Method>' on this exact type
+        if not method_lower.startswith("set"):
+            set_key = f"set{method_lower}"
+            if set_key in allowed:
+                cls_prefix = "objecttemplate" if kind == "objectTemplate" else "geometrytemplate"
+                exact_name = self.mdt_prop_names.get(f"{cls_prefix}.{set_key}") or orig_map.get(t_low, {}).get(set_key, set_key)
+                return ("missing_set_prefix", exact_name)
+
+        # Exists on another BF1942_r.exe template type, but NOT on this one
+        if any(c in known_all for c in direct_cands) or (
+            not method_lower.startswith("set") and f"set{method_lower}" in known_all
+        ):
+            return ("wrong_type", "")
+
+        # Completely absent from BF1942_r.exe's method matrix (typo or dead alpha command)
+        return ("unknown", "")
+
+    def is_property_valid_for_type(self, kind: str, type_name: Optional[str], method_lower: str) -> Optional[bool]:
+        """Backwards-compatible boolean wrapper around check_property_for_type."""
+        status, _ = self.check_property_for_type(kind, type_name, method_lower)
+        return status == "ok"
+
+    def is_vec3_property(self, cls_lower: str, method_lower: str) -> bool:
+        """Return True if Class.method expects a single Vec3 (x/y/z) argument in BF1942_r.exe."""
+        if not self.vec3_properties:
+            return False
+        if f"{cls_lower}.{method_lower}" in self.vec3_properties:
+            return True
+        if method_lower.startswith("set") and len(method_lower) > 3:
+            return f"{cls_lower}.{method_lower[3:]}" in self.vec3_properties
+        return False
 
     def is_known_constant(self, token: str) -> bool:
         if not self.constants:
@@ -762,6 +818,8 @@ class VFSIndex:
         preloaded_rfa_listings: Optional[Dict[str, List[Dict[str, Any]]]] = None,
         preloaded_rfa_texts: Optional[Dict[str, Dict[str, str]]] = None,
         base_dir_layers: Optional[List[Tuple[str, Path]]] = None,
+        game_dir: Optional[Path] = None,
+        mod_name: Optional[str] = None,
     ) -> None:
         if base_dir_layers is not None:
             self.base_dir_layers: List[Tuple[str, Path]] = [(lbl, d.resolve()) for lbl, d in base_dir_layers]
@@ -781,6 +839,10 @@ class VFSIndex:
         self._preloaded_base = preloaded_base
         self._preloaded_rfa_listings = preloaded_rfa_listings
         self._preloaded_rfa_texts = preloaded_rfa_texts
+        self.game_dir: Optional[Path] = game_dir.resolve() if game_dir else (preloaded_base.game_dir if preloaded_base else None)
+        self.mod_name: Optional[str] = mod_name or (preloaded_base.mod_name if preloaded_base else None)
+        self._foreign_level_entries: Dict[str, Dict[str, VFSEntry]] = {}
+        self.polluting_level_entries: List[Tuple[Path, str]] = []
 
         # Winning normalized rel_lower -> VFSEntry
         self.base_files: Dict[str, VFSEntry] = preloaded_base.base_files if preloaded_base else {}
@@ -881,11 +943,15 @@ class VFSIndex:
                 if self.rfa_bridge is None:
                     raise RfaBridgeError("RFA_BACKEND_UNAVAILABLE", "RfaBridge is required to read level .rfa archives.")
                 listed = self.rfa_bridge.list_entries_multi(self.level_rfas)
+            expected_lvl_stem = parse_rfa_patch_key(self.level_rfas[0])[0] if self.level_rfas else (self.level_name.lower() if self.level_name else "")
+            expected_lvl_prefix = f"bf1942/levels/{expected_lvl_stem}/" if expected_lvl_stem else ""
             for rfa_path in self.level_rfas:
                 rfa_str = str(rfa_path.resolve())
                 for item in listed.get(rfa_str, []):
                     raw_norm = item["norm"]
                     orig = item["path"]
+                    if expected_lvl_prefix and not raw_norm.startswith(expected_lvl_prefix):
+                        self.polluting_level_entries.append((rfa_path, orig))
                     if not self.level_name:
                         m_lvl = RE_EXPLICIT_LEVEL_PATH.search(raw_norm)
                         if m_lvl:
@@ -1074,7 +1140,46 @@ class VFSIndex:
                     if rel_key.endswith(suffix):
                         return val
 
+        # 4. Cross-level 'run bf1942/levels/<OtherMap>/...' resolution from installed cascade .rfa(s)
+        if self.game_dir and self.rfa_bridge:
+            for cand in candidates_suffix:
+                norm = os.path.normpath(cand).replace("\\", "/").lstrip("./").lower()
+                m_xlvl = RE_EXPLICIT_LEVEL_PATH.search(norm)
+                if not m_xlvl:
+                    continue
+                other_lvl, sub_rel = m_xlvl.group(1), m_xlvl.group(2).lstrip("/")
+                if self.level_name and other_lvl.lower() == self.level_name.lower():
+                    continue
+                foreign_map = self._load_foreign_level_index(other_lvl)
+                if sub_rel in foreign_map:
+                    return foreign_map[sub_rel]
+
         return None
+
+    def _load_foreign_level_index(self, other_level: str) -> Dict[str, VFSEntry]:
+        key = other_level.lower()
+        if key in self._foreign_level_entries:
+            return self._foreign_level_entries[key]
+        entries_map: Dict[str, VFSEntry] = {}
+        if self.game_dir and self.rfa_bridge:
+            rfas = discover_level_rfas(self.game_dir, other_level, self.mod_name)
+            if rfas:
+                try:
+                    listings = self.rfa_bridge.list_entries_multi(rfas)
+                    for rfa_p in rfas:
+                        for item in listings.get(str(rfa_p.resolve()), []):
+                            rel = RE_LEVEL_RFA_PREFIX.sub("", item["norm"])
+                            entries_map[rel] = VFSEntry(
+                                layer=f"FOREIGN_LEVEL:{other_level}",
+                                rel_path=rel,
+                                source_kind="rfa",
+                                rfa_path=rfa_p,
+                                rfa_member=item["path"],
+                            )
+                except RfaBridgeError:
+                    pass
+        self._foreign_level_entries[key] = entries_map
+        return entries_map
 
     @staticmethod
     def _is_under(path: Path, parent: Path) -> bool:
@@ -1109,6 +1214,9 @@ class BF42Analyzer:
             self.ai_templates: Dict[str, TemplateRecord] = dict(base_snapshot.ai_templates)
             self.ai_plugins: Dict[str, TemplateRecord] = dict(base_snapshot.ai_plugins)
             self.ai_plugin_refs: List[Tuple[str, int, str, str, str]] = list(base_snapshot.ai_plugin_refs)
+            self._created_sites: Dict[Tuple[str, str], List[Tuple[str, str, str, int, str]]] = {
+                k: list(v) for k, v in base_snapshot._created_sites.items()
+            }
             self._shared_records: Set[int] = set()
             for reg in (self.object_templates, self.geometry_templates, self.networkable_infos, self.lod_selectors, self.ai_templates, self.ai_plugins):
                 for rec in reg.values():
@@ -1121,6 +1229,7 @@ class BF42Analyzer:
             self.ai_templates = {}
             self.ai_plugins = {}
             self.ai_plugin_refs = []
+            self._created_sites = defaultdict(list)
             self._shared_records = set()
 
         self.placed_objects: List[Tuple[str, str, int, str, str, str]] = []  # (tpl_lower, disp, line, abs, rfa, member)
@@ -1153,6 +1262,10 @@ class BF42Analyzer:
             t_name = o["name"]
             t_key = t_name.lower()
             rec = self._get_or_create_template(self.object_templates, t_key, t_name, "ObjectTemplate", o.get("type"), layer, disp)
+            if o.get("action") == "create" and not entry.rel_path.startswith("ai/"):
+                self._created_sites[("ObjectTemplate", t_key)].append(
+                    (layer, "common", disp, int(o.get("start") or 1), str(o.get("type") or ""))
+                )
             rec.blocks.append(CodeBlock(layer, disp, o["start"], o["end"], o["action"], [], abs_str, rfa_str, rfa_mem))
             for ch_key, ln, rel in o.get("ch", []):
                 rec.children.append((ch_key, disp, ln, rel, abs_str, rfa_str, rfa_mem))
@@ -1171,6 +1284,10 @@ class BF42Analyzer:
             g_name = g["name"]
             g_key = g_name.lower()
             rec = self._get_or_create_template(self.geometry_templates, g_key, g_name, "GeometryTemplate", g.get("type"), layer, disp)
+            if g.get("action") == "create":
+                self._created_sites[("GeometryTemplate", g_key)].append(
+                    (layer, "common", disp, int(g.get("start") or 1), str(g.get("type") or ""))
+                )
             rec.blocks.append(CodeBlock(layer, disp, g["start"], g["end"], g["action"], [], abs_str, rfa_str, rfa_mem))
             for mf, ln in g.get("mf", []):
                 rec.mesh_files.append((mf, disp, ln, abs_str, rfa_str, rfa_mem))
@@ -1220,6 +1337,28 @@ class BF42Analyzer:
         """Executes level entry scripts (unpacked and/or packed level .rfa) and follows all 'run'/'include' chains."""
         if not self.vfs.level_files:
             return
+
+        # Warn on polluting level .rfa entries outside bf1942/levels/<ThisLevel>/
+        if self.vfs.polluting_level_entries:
+            by_rfa: Dict[Path, List[str]] = defaultdict(list)
+            for rp, orig in self.vfs.polluting_level_entries:
+                by_rfa[rp].append(orig)
+            for rp, bad_paths in sorted(by_rfa.items(), key=lambda kv: kv[0].name.lower()):
+                sample = ", ".join(bad_paths[:5])
+                more = f" (+{len(bad_paths) - 5} more)" if len(bad_paths) > 5 else ""
+                self.diagnostics.append(
+                    Diagnostic(
+                        "POLLUTING_LEVEL_ARCHIVE",
+                        "WARN",
+                        f"[LEVEL:{rp.name}]",
+                        1,
+                        f"Level archive '{rp.name}' contains {len(bad_paths)} file(s) outside 'bf1942/levels/{self.vfs.level_name or rp.stem}/' "
+                        f"({sample}{more}). Because Refractor 1 mounts all level .rfa archives in one merged VFS, these paths can silently overwrite other maps or base files.",
+                        str(rp.resolve()),
+                        str(rp.resolve()),
+                        bad_paths[0],
+                    )
+                )
 
         visited_runs: Set[str] = set()
         entry_list: List[VFSEntry] = []
@@ -1477,6 +1616,22 @@ class BF42Analyzer:
             args_str = (m_stmt.group(3) or "").strip()
             args = args_str.split()
 
+            if record_syntax_warnings and len(args) == 1 and RE_FLOAT.match(args[0]):
+                if self.ref.is_vec3_property(cls_name, method_name):
+                    val = args[0]
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "VEC3_SCALAR_SHORTHAND",
+                            "WARN",
+                            disp,
+                            line_no,
+                            f"Property '{cls_orig}.{method_orig}' expects a Vec3 (x/y/z), got single number '{val}'. BF1942 accepts this shorthand, but '{val}/{val}/{val}' is explicit and enables the color picker.",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+
             if record_syntax_warnings and self.strict_mdt and self.ref.loaded_mdt:
                 if cls_name in self.ref.mdt_classes and not self.ref.is_known_mdt_property(cls_name, method_name):
                     self.diagnostics.append(
@@ -1507,6 +1662,10 @@ class BF42Analyzer:
                             )
 
                     t_key = t_name.lower()
+                    if record_syntax_warnings:
+                        self._check_duplicate_create("ObjectTemplate", t_key, t_name, t_type, layer, entry.rel_path, disp, line_no, abs_str, rfa_str, rfa_mem)
+                    else:
+                        self._created_sites[("ObjectTemplate", t_key)].append((layer, self._gamemode_bucket(entry.rel_path), disp, line_no, t_type))
                     rec = self._get_or_create_template(self.object_templates, t_key, t_name, "ObjectTemplate", t_type, layer, disp)
                     current_obj = rec
                     current_geom = current_net = current_lod = current_ai = None
@@ -1530,8 +1689,21 @@ class BF42Analyzer:
                         active_block.end_line = line_no
 
                     if record_syntax_warnings and current_obj.template_type:
-                        ok = self.ref.is_property_valid_for_type("objectTemplate", current_obj.template_type, method_name)
-                        if ok is False:
+                        prop_status, prop_hint = self.ref.check_property_for_type("objectTemplate", current_obj.template_type, method_name)
+                        if prop_status == "missing_set_prefix":
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    "UNKNOWN_ENGINE_PROPERTY",
+                                    "WARN",
+                                    disp,
+                                    line_no,
+                                    f"Property 'ObjectTemplate.{method_orig}' requires the 'set' prefix in BF1942_r.exe — use 'ObjectTemplate.{prop_hint}' instead (bare form fails with 'Unknown object or method!').",
+                                    abs_str,
+                                    rfa_str,
+                                    rfa_mem,
+                                )
+                            )
+                        elif prop_status == "wrong_type":
                             self.diagnostics.append(
                                 Diagnostic(
                                     "PROPERTY_TYPE_MISMATCH",
@@ -1539,6 +1711,19 @@ class BF42Analyzer:
                                     disp,
                                     line_no,
                                     f"Property 'ObjectTemplate.{method_orig}' is not supported on '{current_obj.template_type}' in BF1942_r.exe (likely a silent no-op).",
+                                    abs_str,
+                                    rfa_str,
+                                    rfa_mem,
+                                )
+                            )
+                        elif prop_status == "unknown":
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    "UNKNOWN_ENGINE_PROPERTY",
+                                    "WARN",
+                                    disp,
+                                    line_no,
+                                    f"Unknown property 'ObjectTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command — logs 'Unknown object or method!').",
                                     abs_str,
                                     rfa_str,
                                     rfa_mem,
@@ -1589,6 +1774,10 @@ class BF42Analyzer:
                 if method_name == "create" and len(args) >= 2:
                     g_type, g_name = args[0], args[1]
                     g_key = g_name.lower()
+                    if record_syntax_warnings:
+                        self._check_duplicate_create("GeometryTemplate", g_key, g_name, g_type, layer, entry.rel_path, disp, line_no, abs_str, rfa_str, rfa_mem)
+                    else:
+                        self._created_sites[("GeometryTemplate", g_key)].append((layer, self._gamemode_bucket(entry.rel_path), disp, line_no, g_type))
                     rec = self._get_or_create_template(self.geometry_templates, g_key, g_name, "GeometryTemplate", g_type, layer, disp)
                     current_geom = rec
                     current_obj = current_net = current_lod = current_ai = None
@@ -1596,7 +1785,7 @@ class BF42Analyzer:
                     rec.blocks.append(active_block)
                     continue
 
-                if method_name == "active" and len(args) >= 1:
+                if method_name in ("active", "setactive") and len(args) >= 1:
                     g_name = args[0]
                     g_key = g_name.lower()
                     rec = self._get_or_create_template(self.geometry_templates, g_key, g_name, "GeometryTemplate", None, layer, disp)
@@ -1612,8 +1801,21 @@ class BF42Analyzer:
                         active_block.end_line = line_no
 
                     if record_syntax_warnings and current_geom.template_type:
-                        ok = self.ref.is_property_valid_for_type("geometryTemplate", current_geom.template_type, method_name)
-                        if ok is False:
+                        prop_status, prop_hint = self.ref.check_property_for_type("geometryTemplate", current_geom.template_type, method_name)
+                        if prop_status == "missing_set_prefix":
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    "UNKNOWN_ENGINE_PROPERTY",
+                                    "WARN",
+                                    disp,
+                                    line_no,
+                                    f"Property 'GeometryTemplate.{method_orig}' requires the 'set' prefix in BF1942_r.exe — use 'GeometryTemplate.{prop_hint}' instead.",
+                                    abs_str,
+                                    rfa_str,
+                                    rfa_mem,
+                                )
+                            )
+                        elif prop_status == "wrong_type":
                             self.diagnostics.append(
                                 Diagnostic(
                                     "PROPERTY_TYPE_MISMATCH",
@@ -1621,6 +1823,19 @@ class BF42Analyzer:
                                     disp,
                                     line_no,
                                     f"Property 'GeometryTemplate.{method_orig}' is not supported on '{current_geom.template_type}' in BF1942_r.exe (likely a silent no-op).",
+                                    abs_str,
+                                    rfa_str,
+                                    rfa_mem,
+                                )
+                            )
+                        elif prop_status == "unknown":
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    "UNKNOWN_ENGINE_PROPERTY",
+                                    "WARN",
+                                    disp,
+                                    line_no,
+                                    f"Unknown property 'GeometryTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command).",
                                     abs_str,
                                     rfa_str,
                                     rfa_mem,
@@ -1714,6 +1929,74 @@ class BF42Analyzer:
                 )
 
         return discovered_runs
+
+    @staticmethod
+    def _gamemode_bucket(rel_path: str) -> str:
+        norm = RE_LEVEL_RFA_PREFIX.sub("", rel_path.replace("\\", "/").lstrip("/").lower())
+        if norm.startswith("gametypes/"):
+            norm = norm[len("gametypes/"):]
+        head = norm.split("/", 1)[0]
+        if head in ("conquest", "conquest.con"):
+            return "conquest"
+        if head in ("coop", "coop.con"):
+            return "coop"
+        if head in ("ctf", "ctf.con"):
+            return "ctf"
+        if head in ("tdm", "tdm.con"):
+            return "tdm"
+        if head in ("singleplayer", "singleplayer.con", "singleplayerallied.con", "singleplayeraxis.con"):
+            return "singleplayer"
+        if head in ("objectivemode", "objectivemode.con"):
+            return "objectivemode"
+        return "common"
+
+    def _check_duplicate_create(
+        self,
+        kind: str,
+        key: str,
+        display_name: str,
+        t_type: str,
+        layer: str,
+        rel_path: str,
+        disp: str,
+        line_no: int,
+        abs_str: str,
+        rfa_str: str,
+        rfa_mem: str,
+    ) -> None:
+        bucket = self._gamemode_bucket(rel_path) if layer == "LEVEL" else "common"
+        sites = self._created_sites.setdefault((kind, key), [])
+        for prev_layer, prev_bucket, prev_disp, prev_line, prev_type in sites:
+            # Skip mutually exclusive gamemode folders within the same level (e.g. Conquest/ vs Coop/)
+            if layer == "LEVEL" and prev_layer == "LEVEL" and bucket != "common" and prev_bucket != "common" and bucket != prev_bucket:
+                continue
+            # Ignore exact same file & line (re-parsed)
+            if prev_disp == disp and prev_line == line_no:
+                return
+            type_conflict = bool(prev_type and t_type and prev_type.lower() != t_type.lower())
+            sev = "ERROR" if type_conflict else "WARN"
+            active_cmd = f"{kind}.active" if kind == "ObjectTemplate" else f"{kind}.setActive"
+            if prev_layer != layer:
+                msg = (
+                    f"Duplicate {kind}.create '{display_name}' (type '{t_type}') collides with existing {prev_layer} template "
+                    f"({prev_type or 'unknown'} at {prev_disp}:{prev_line}) — BF1942_r.exe fails 'create' on existing names ('create fails.'); "
+                    f"use '{active_cmd} {display_name}' to edit it."
+                )
+            elif type_conflict:
+                msg = (
+                    f"Duplicate {kind}.create '{display_name}' with conflicting type '{t_type}' (already created as '{prev_type}' at {prev_disp}:{prev_line}) — "
+                    f"BF1942_r.exe fails 'create' on existing names and drops the active cursor."
+                )
+            else:
+                msg = (
+                    f"Duplicate {kind}.create '{display_name}' (already created at {prev_disp}:{prev_line}) — "
+                    f"BF1942_r.exe fails 'create' on existing names ('create fails.'); use '{active_cmd} {display_name}' instead."
+                )
+            self.diagnostics.append(
+                Diagnostic("DUPLICATE_TEMPLATE_CREATE", sev, disp, line_no, msg, abs_str, rfa_str, rfa_mem)
+            )
+            break
+        sites.append((layer, bucket, disp, line_no, t_type))
 
     def _get_or_create_template(
         self,
@@ -2431,10 +2714,12 @@ def run_audit_levels(
                 rfa_layers=mod_stack["rfa_layers"],
                 rfa_bridge=bridge,
                 cache_mgr=cache_mgr,
+                game_dir=game_dir,
+                mod_name=active_mod,
             )
         elif game_dir:
             rfa_layers = discover_game_archive_layers(game_dir, active_mod)
-            base_vfs = VFSIndex(rfa_layers=rfa_layers, rfa_bridge=bridge, cache_mgr=cache_mgr)
+            base_vfs = VFSIndex(rfa_layers=rfa_layers, rfa_bridge=bridge, cache_mgr=cache_mgr, game_dir=game_dir, mod_name=active_mod)
         if base_vfs is not None:
             ref_data = ReferenceData()
             base_analyzer = BF42Analyzer(base_vfs, ref=ref_data, strict_mdt=strict_mdt)
@@ -2725,6 +3010,8 @@ def run_audit_mod(
         rfa_layers=rfa_layers,
         rfa_bridge=bridge,
         cache_mgr=cache_mgr,
+        game_dir=game_dir,
+        mod_name=active_mod,
     )
 
     ref_data = ReferenceData()
@@ -3654,6 +3941,8 @@ def main() -> int:
             level_rfas=level_rfas,
             rfa_bridge=bridge,
             cache_mgr=cache_mgr,
+            game_dir=game_dir,
+            mod_name=detected_mod_name,
         )
     except RfaBridgeError as exc:
         if getattr(args, "as_json", False):
