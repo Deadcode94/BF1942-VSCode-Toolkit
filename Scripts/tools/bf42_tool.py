@@ -161,6 +161,8 @@ LEVEL_ENTRY_FILES = (
     "singleplayer.con",
     "singleplayerallied.con",
     "singleplayeraxis.con",
+    "singleplayer/bots.con",
+    "singleplayer/skirmish.con",
     "staticobjects.con",
     "precache.con",
     "cullradius.con",
@@ -168,6 +170,7 @@ LEVEL_ENTRY_FILES = (
     "aipathfinding.con",
     "menu/init.con",
     "terrainlightmap.con",
+    "objectslightmap.con",
 )
 
 # Standard top-level asset folders under a BF1942 base/mod root

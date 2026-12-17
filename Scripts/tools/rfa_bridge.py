@@ -456,14 +456,10 @@ def discover_game_archive_layers(
         archives_dir = _find_subdir_ci(mdir, "Archives")
         if archives_dir is None:
             continue
-        rfas = [
-            p.resolve()
-            for p in archives_dir.iterdir()
-            if p.is_file() and p.suffix.lower() == ".rfa"
-        ]
+        rfas = _collect_dir_rfas(archives_dir)
         if rfas:
             label = "BF1942" if mdir.name.lower() == "bf1942" else f"MOD:{mdir.name}"
-            layers.append((label, sort_rfa_paths(rfas)))
+            layers.append((label, rfas))
 
     return layers
 
@@ -507,14 +503,19 @@ def resolve_unpacked_mod_root(candidate: Path) -> Optional[Path]:
 
 
 def _collect_dir_rfas(archives_dir: Optional[Path]) -> List[Path]:
+    """Collect global mod .rfa archives from Archives/*.rfa AND Archives/bf1942/*.rfa (e.g. Game.rfa), excluding levels/."""
     if archives_dir is None or not archives_dir.is_dir():
         return []
+    rfas: List[Path] = []
     try:
-        rfas = [
-            p.resolve()
-            for p in archives_dir.iterdir()
-            if p.is_file() and p.suffix.lower() == ".rfa"
-        ]
+        for p in archives_dir.iterdir():
+            if p.is_file() and p.suffix.lower() == ".rfa":
+                rfas.append(p.resolve())
+        bf_sub = _find_subdir_ci(archives_dir, "bf1942")
+        if bf_sub is not None and bf_sub.is_dir():
+            for p in bf_sub.iterdir():
+                if p.is_file() and p.suffix.lower() == ".rfa":
+                    rfas.append(p.resolve())
     except OSError:
         return []
     return sort_rfa_paths(rfas)
