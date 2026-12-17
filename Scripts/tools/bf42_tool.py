@@ -35,6 +35,7 @@ from rfa_bridge import (  # noqa: E402
     discover_mod_root_layers,
     list_installed_mods,
     load_local_paths_config,
+    merge_rfa_stack_entries,
     normalize_rfa_member,
     pack_mod_release,
     parse_rfa_patch_key,
@@ -3135,6 +3136,9 @@ def main() -> int:
     p_rfa_list.add_argument("archive", type=Path, help="Path to .rfa file.")
     p_rfa_list.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
+    p_rfa_stack = subparsers.add_parser("rfa-stack", help="List merged VFS entries across an ordered .rfa + _00x.rfa archive stack (header-only).")
+    p_rfa_stack.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
     p_rfa_read = subparsers.add_parser("rfa-read", help="Extract a single text file from a .rfa archive directly to stdout.")
     p_rfa_read.add_argument("archive", type=Path, help="Path to .rfa file.")
     p_rfa_read.add_argument("internal_path", help="Internal relative path inside the .rfa archive.")
@@ -3209,6 +3213,47 @@ def main() -> int:
         else:
             for e in entries:
                 print(f"{e['size']:>10}  {e['path']}")
+        return 0
+
+    if args.command == "rfa-stack":
+        stack_rfas: List[Path] = []
+        if args.rfa:
+            stack_rfas = sort_rfa_paths([p.resolve() for p in args.rfa])
+        elif args.level_rfa:
+            stack_rfas = sort_rfa_paths([p.resolve() for p in args.level_rfa])
+        else:
+            gdir = args.game_dir or (load_local_game_install_path() if args.use_local_paths else None)
+            if not gdir or not args.level_name:
+                msg = "Pass --rfa <file...> or (--game-dir <dir> --level-name <map> [--mod <mod>])."
+                if args.as_json:
+                    print(json.dumps({"ok": False, "code": "STACK_ARGS_REQUIRED", "error": msg}))
+                else:
+                    print(f"[STACK_ARGS_REQUIRED] {msg}", file=sys.stderr)
+                return 2
+            stack_rfas = discover_level_rfas(gdir, args.level_name, args.mod)
+        if not stack_rfas:
+            msg = f"No .rfa archives found for level '{args.level_name or ''}'."
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": "LEVEL_RFA_NOT_FOUND", "error": msg}))
+            else:
+                print(f"[LEVEL_RFA_NOT_FOUND] {msg}", file=sys.stderr)
+            return 2
+        try:
+            merged = merge_rfa_stack_entries(bridge, stack_rfas)
+        except RfaBridgeError as exc:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}))
+            else:
+                print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+            return 2
+        merged["ok"] = True
+        merged["level_name"] = args.level_name or (parse_rfa_patch_key(stack_rfas[0])[0] if stack_rfas else "")
+        merged["mod"] = args.mod or "bf1942"
+        if args.as_json:
+            print(json.dumps(merged, separators=(",", ":")))
+        else:
+            names = " -> ".join(a["name"] for a in merged["archives"])
+            print(f"Merged stack ({len(merged['archives'])} archive(s): {names}): {merged['total_files']} files ({merged['patched_files']} patched, {merged['overridden_files']} overrides)")
         return 0
 
     if args.command == "rfa-read":

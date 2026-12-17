@@ -141,6 +141,21 @@ class TestRealRfaPackAndDeltaRoundTrip(unittest.TestCase):
             self.assertEqual(len(diff2["modified"]), 0)
             self.assertEqual(diff2["unchanged_count"], 4)
 
+            # 6. Merge stack [TestMap.rfa, TestMap_001.rfa] and verify winner & shadowed base tracking
+            merged = rfa_bridge.merge_rfa_stack_entries(bridge, [base_rfa, patch_rfa])
+            self.assertEqual(merged["total_files"], 4)
+            self.assertEqual(merged["patched_files"], 2)
+            self.assertEqual(merged["overridden_files"], 1)
+            by_norm = {e["norm"]: e for e in merged["entries"]}
+            init_entry = by_norm["bf1942/levels/testmap/init.con"]
+            self.assertEqual(init_entry["winner_rfa"], "TestMap_001.rfa")
+            self.assertTrue(init_entry["overrides"])
+            self.assertEqual(init_entry["base_rfa"], "TestMap.rfa")
+            spawns_entry = by_norm["bf1942/levels/testmap/conquest/objectspawns.con"]
+            self.assertEqual(spawns_entry["winner_rfa"], "TestMap_001.rfa")
+            self.assertTrue(spawns_entry["is_patched"])
+            self.assertFalse(spawns_entry["overrides"])
+
 
 class TestModPackAndXmlCompile(unittest.TestCase):
     SAMPLE_LEXICON_XML = (

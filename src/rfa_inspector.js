@@ -3,6 +3,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { buildRfaUriComponents } = require("./vfs_integration");
 
 const RFA_INSPECTOR_VIEW_TYPE = "bf1942.rfaInspector";
 
@@ -109,8 +110,11 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage) {
         ? `<div class="err-box"><strong>Could not read archive:</strong> ${escapeHtml(errorMessage)}<div class="hint">Run <code>BF1942: Configure Paths &amp; RFA Engine...</code> to point to your Python environment with <code>python-lzo</code> and <code>BF1942-Extraction-Readout-Scripts</code>.</div></div>`
         : "";
 
-    const levelBtn = levelName
-        ? `<div class="level-actions"><button id="btn-check-level" class="btn-primary" title="Validate and index all templates in ${escapeHtml(levelName)}">Check &amp; Index Level (${escapeHtml(levelName)})</button><span id="check-status" class="check-status"></span></div>`
+    const stackBtn = (payload && Number(payload.siblingStackCount) > 1)
+        ? `<button id="btn-merged-stack" class="btn-secondary" title="View all ${Number(payload.siblingStackCount)} base + _00x.rfa patch layers merged in Refractor 1 VFS order">View Merged Stack (${Number(payload.siblingStackCount)} archives)</button>`
+        : "";
+    const levelBtn = (levelName || stackBtn)
+        ? `<div class="level-actions"><div class="btn-row">${stackBtn}${levelName ? `<button id="btn-check-level" class="btn-primary" title="Validate and index all templates in ${escapeHtml(levelName)}">Check &amp; Index Level (${escapeHtml(levelName)})</button>` : ""}</div><span id="check-status" class="check-status"></span></div>`
         : "";
 
     return `<!DOCTYPE html>
@@ -184,6 +188,17 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage) {
     }
     .btn-primary:hover { background: var(--vscode-button-hoverBackground); }
     .btn-primary:disabled { opacity: 0.6; cursor: wait; }
+    .btn-secondary {
+        padding: 5px 11px;
+        border: none;
+        border-radius: 3px;
+        cursor: pointer;
+        background: var(--vscode-button-secondaryBackground);
+        color: var(--vscode-button-secondaryForeground);
+        font-weight: 500;
+    }
+    .btn-secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
     .level-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
     .check-status { font-size: 11px; color: var(--vscode-descriptionForeground); min-height: 14px; }
     .check-status.ok { color: var(--vscode-testing-iconPassed, #73c991); }
@@ -312,6 +327,12 @@ ${errorBlock}
     });
     filterEl.addEventListener("input", render);
 
+    const stackBtn = document.getElementById("btn-merged-stack");
+    if (stackBtn) {
+        stackBtn.addEventListener("click", () => {
+            vscode.postMessage({ type: "openMergedStack" });
+        });
+    }
     const checkBtn = document.getElementById("btn-check-level");
     const checkStatus = document.getElementById("check-status");
     const defaultCheckLabel = checkBtn ? checkBtn.textContent : "";
@@ -335,6 +356,445 @@ ${errorBlock}
         if (!msg.ok) {
             checkStatus.className = "check-status err";
             checkStatus.textContent = msg.error || "Check failed (see Output channel).";
+            return;
+        }
+        const errs = Number(msg.errors) || 0;
+        const warns = Number(msg.warnings) || 0;
+        checkStatus.className = errs > 0 ? "check-status err" : (warns > 0 ? "check-status warn" : "check-status ok");
+        checkStatus.textContent = "Done: " + errs + " error(s), " + warns + " warning(s) — open any .con below to view squigglies.";
+    });
+    render();
+</script>
+</body>
+</html>`;
+}
+
+function findSiblingRfaStack(dirPath, baseStem) {
+    if (!dirPath || !baseStem || !fs.existsSync(dirPath)) return [];
+    const want = baseStem.toLowerCase();
+    const rePatch = /^(.*?)(?:_(\d{1,4}))?$/;
+    const found = [];
+    try {
+        for (const e of fs.readdirSync(dirPath, { withFileTypes: true })) {
+            if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
+            const stem = e.name.slice(0, -4);
+            const m = rePatch.exec(stem);
+            const base = (m && m[2] !== undefined && m[1]) ? m[1] : stem;
+            const num = (m && m[2] !== undefined && m[1]) ? Number(m[2]) : -1;
+            if (base.toLowerCase() === want) {
+                found.push({ fsPath: path.join(dirPath, e.name), num, name: e.name.toLowerCase() });
+            }
+        }
+    } catch (_err) {
+        return [];
+    }
+    found.sort((a, b) => (a.num - b.num) || a.name.localeCompare(b.name));
+    return found.map((x) => x.fsPath);
+}
+
+function listMergedLevelsForMod(gameInstallPath, modFolder, cascade) {
+    if (!gameInstallPath || !modFolder) return [];
+    const modsDir = path.join(gameInstallPath, "Mods");
+    const orderedMods = Array.isArray(cascade) && cascade.length > 0 ? cascade : [modFolder];
+    const rePatch = /^(.*?)(?:_(\d{1,4}))?$/;
+    const targetLower = modFolder.toLowerCase();
+
+    // First collect all level stems present in the target mod (or all cascade mods if target is bf1942)
+    const byLevel = new Map();
+    const inTargetMod = new Set();
+
+    for (const mname of orderedMods) {
+        const lvlsDir = path.join(modsDir, mname, "Archives", "bf1942", "levels");
+        if (!fs.existsSync(lvlsDir)) continue;
+        let files = [];
+        try {
+            files = fs.readdirSync(lvlsDir, { withFileTypes: true })
+                .filter((e) => e.isFile() && e.name.toLowerCase().endsWith(".rfa"))
+                .map((e) => e.name);
+        } catch (_err) {
+            continue;
+        }
+        // Sort base before _000, _001, ...
+        files.sort((a, b) => {
+            const sa = a.slice(0, -4);
+            const sb = b.slice(0, -4);
+            const ma = rePatch.exec(sa);
+            const mb = rePatch.exec(sb);
+            const na = (ma && ma[2] !== undefined && ma[1]) ? Number(ma[2]) : -1;
+            const nb = (mb && mb[2] !== undefined && mb[1]) ? Number(mb[2]) : -1;
+            return (na - nb) || a.toLowerCase().localeCompare(b.toLowerCase());
+        });
+
+        for (const fname of files) {
+            const stem = fname.slice(0, -4);
+            const m = rePatch.exec(stem);
+            const base = (m && m[2] !== undefined && m[1]) ? m[1] : stem;
+            const key = base.toLowerCase();
+            if (mname.toLowerCase() === targetLower) inTargetMod.add(key);
+            if (!byLevel.has(key)) {
+                byLevel.set(key, { name: base, archiveLabels: [] });
+            }
+            const rec = byLevel.get(key);
+            if (mname.toLowerCase() === targetLower) rec.name = base;
+            const label = orderedMods.length > 1 ? `${mname}/${fname}` : fname;
+            rec.archiveLabels.push(label);
+        }
+    }
+
+    const results = [];
+    for (const [key, rec] of byLevel.entries()) {
+        if (inTargetMod.size > 0 && !inTargetMod.has(key)) continue;
+        results.push({
+            name: rec.name,
+            archiveCount: rec.archiveLabels.length,
+            archiveLabels: rec.archiveLabels
+        });
+    }
+    results.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    return results;
+}
+
+function buildMergedStackHtml(levelName, modName, payload, errorMessage) {
+    const nonce = crypto.randomBytes(16).toString("hex");
+    const archives = (payload && Array.isArray(payload.archives)) ? payload.archives : [];
+    const entries = (payload && Array.isArray(payload.entries)) ? payload.entries : [];
+    const totalBytes = entries.reduce((sum, e) => sum + (Number(e.size) || 0), 0);
+    const patchedCount = Number((payload && payload.patched_files) || 0);
+    const overriddenCount = Number((payload && payload.overridden_files) || 0);
+    const multipleMods = new Set(archives.map((a) => (a.mod || "").toLowerCase()).filter(Boolean)).size > 1;
+
+    const stackChain = archives.map((a, idx) => {
+        const prefix = multipleMods && a.mod ? `${a.mod}/` : "";
+        const cls = idx === 0 ? "layer-pill base" : "layer-pill patch";
+        return `<span class="${cls}" title="${escapeHtml(a.path)} (${a.file_count} files)">${escapeHtml(prefix + a.name)}</span>`;
+    }).join('<span class="arrow">&rarr;</span>');
+
+    const safeData = JSON.stringify(
+        entries.map((e) => {
+            const shortPath = String(e.path || "").replace(/^bf1942\/levels\/[^/]+\//i, "");
+            return {
+                p: e.path,
+                sp: shortPath,
+                s: Number(e.size) || 0,
+                t: isTextMemberPath(e.path),
+                c: classifyMemberCategory(e.path),
+                wr: e.winner_rfa || "",
+                wrp: e.winner_rfa_path || "",
+                wm: e.winner_mod || "",
+                pat: Boolean(e.is_patched),
+                ov: Boolean(e.overrides),
+                br: e.base_rfa || "",
+                brp: e.base_rfa_path || "",
+                bm: e.base_member || ""
+            };
+        })
+    ).replace(/</g, "\\u003c");
+
+    const errorBlock = errorMessage
+        ? `<div class="err-box"><strong>Could not merge archive stack:</strong> ${escapeHtml(errorMessage)}</div>`
+        : "";
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Merged Level VFS: ${escapeHtml(levelName)}</title>
+<style nonce="${nonce}">
+    body {
+        font-family: var(--vscode-font-family);
+        font-size: var(--vscode-font-size);
+        color: var(--vscode-foreground);
+        background: var(--vscode-editor-background);
+        margin: 0;
+        padding: 14px 18px;
+    }
+    .hdr {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        border-bottom: 1px solid var(--vscode-panel-border);
+        padding-bottom: 12px;
+        margin-bottom: 12px;
+    }
+    .title { font-size: 1.2em; font-weight: 600; }
+    .meta { opacity: 0.8; font-size: 0.9em; margin-top: 3px; }
+    .chain { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+    .layer-pill {
+        padding: 2px 8px;
+        border-radius: 4px;
+        font-family: var(--vscode-editor-font-family);
+        font-size: 0.85em;
+        border: 1px solid var(--vscode-panel-border);
+    }
+    .layer-pill.base { background: var(--vscode-editorWidget-background); opacity: 0.9; }
+    .layer-pill.patch {
+        background: rgba(210, 153, 34, 0.16);
+        border-color: rgba(210, 153, 34, 0.45);
+        color: var(--vscode-editorWarning-foreground, #d29922);
+        font-weight: 600;
+    }
+    .arrow { opacity: 0.55; font-weight: 600; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+    input[type="text"] {
+        flex: 1 1 260px;
+        padding: 5px 8px;
+        background: var(--vscode-input-background);
+        color: var(--vscode-input-foreground);
+        border: 1px solid var(--vscode-input-border, transparent);
+        border-radius: 3px;
+        outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--vscode-focusBorder); }
+    .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .chip {
+        padding: 3px 9px;
+        border-radius: 12px;
+        font-size: 0.85em;
+        cursor: pointer;
+        border: 1px solid var(--vscode-panel-border);
+        background: var(--vscode-editorWidget-background);
+        color: var(--vscode-foreground);
+    }
+    .chip.active {
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+        border-color: var(--vscode-button-background);
+    }
+    .chip-patch { border-color: rgba(210, 153, 34, 0.45); color: var(--vscode-editorWarning-foreground, #d29922); }
+    .btn-primary {
+        padding: 5px 11px;
+        border: none;
+        border-radius: 3px;
+        cursor: pointer;
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+        font-weight: 500;
+    }
+    .btn-primary:hover { background: var(--vscode-button-hoverBackground); }
+    .btn-primary:disabled { opacity: 0.6; cursor: wait; }
+    .btn-diff {
+        padding: 2px 7px;
+        border: 1px solid rgba(210, 153, 34, 0.45);
+        border-radius: 3px;
+        cursor: pointer;
+        background: rgba(210, 153, 34, 0.14);
+        color: var(--vscode-editorWarning-foreground, #d29922);
+        font-size: 0.8em;
+        white-space: nowrap;
+    }
+    .btn-diff:hover { background: rgba(210, 153, 34, 0.28); }
+    .level-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+    .check-status { font-size: 11px; color: var(--vscode-descriptionForeground); min-height: 14px; }
+    .check-status.ok { color: var(--vscode-testing-iconPassed, #73c991); }
+    .check-status.warn { color: var(--vscode-editorWarning-foreground, #cca700); }
+    .check-status.err { color: var(--vscode-errorForeground, #f14c4c); }
+    .err-box {
+        padding: 10px 12px;
+        border-left: 3px solid var(--vscode-errorForeground);
+        background: var(--vscode-inputValidation-errorBackground, rgba(200,50,50,0.12));
+        margin-bottom: 12px;
+    }
+    .count-note { opacity: 0.75; font-size: 0.88em; margin-bottom: 6px; }
+    table { width: 100%; border-collapse: collapse; font-family: var(--vscode-editor-font-family); font-size: 0.91em; }
+    th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--vscode-panel-border); opacity: 0.8; font-weight: 600; }
+    td { padding: 4px 8px; border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.15)); vertical-align: middle; }
+    tr.clickable { cursor: pointer; }
+    tr.clickable:hover { background: var(--vscode-list-hoverBackground); }
+    .sz { text-align: right; white-space: nowrap; opacity: 0.78; width: 85px; }
+    .src-col { white-space: nowrap; width: 1%; }
+    .diff-col { white-space: nowrap; width: 1%; text-align: right; }
+    .win-badge {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 3px;
+        font-size: 0.8em;
+        background: var(--vscode-badge-background);
+        color: var(--vscode-badge-foreground);
+        opacity: 0.78;
+    }
+    .win-badge.patched {
+        background: rgba(210, 153, 34, 0.18);
+        color: var(--vscode-editorWarning-foreground, #d29922);
+        border: 1px solid rgba(210, 153, 34, 0.4);
+        opacity: 1;
+        font-weight: 600;
+    }
+    .win-badge.added-patch {
+        background: rgba(63, 185, 80, 0.16);
+        color: var(--vscode-testing-iconPassed, #3fb950);
+        border: 1px solid rgba(63, 185, 80, 0.4);
+        opacity: 1;
+        font-weight: 600;
+    }
+    .dim { opacity: 0.58; }
+</style>
+</head>
+<body>
+<div class="hdr">
+    <div>
+        <div class="title">Merged Level VFS: ${escapeHtml(levelName)} <span style="opacity:0.65;font-weight:400;">(${escapeHtml(modName)})</span></div>
+        <div class="meta">${entries.length.toLocaleString()} unique file(s) &middot; ${escapeHtml(formatByteSize(totalBytes))} uncompressed &middot; ${archives.length} archive layer(s)${patchedCount > 0 ? ` &middot; ${patchedCount} patched (${overriddenCount} override base)` : ""}</div>
+        <div class="chain">${stackChain}</div>
+    </div>
+    <div class="level-actions">
+        <button id="btn-check-level" class="btn-primary">Check &amp; Index Level (${escapeHtml(levelName)})</button>
+        <span id="check-status" class="check-status"></span>
+    </div>
+</div>
+${errorBlock}
+<div class="controls">
+    <input id="filter" type="text" placeholder="Filter level files (e.g. Init.con, ObjectSpawns, Conquest/, .rcm, .dds)..." autofocus />
+    <div class="chips" id="chips">
+        <button class="chip active" data-cat="all">All</button>
+        ${patchedCount > 0 ? `<button class="chip chip-patch" data-cat="patched">Patched Only (${patchedCount})</button>` : ""}
+        <button class="chip" data-cat="con">.con / .inc</button>
+        <button class="chip" data-cat="ssc">.ssc</button>
+        <button class="chip" data-cat="rs">.rs</button>
+        <button class="chip" data-cat="rcm">.rcm</button>
+        <button class="chip" data-cat="texture">Textures</button>
+        <button class="chip" data-cat="mesh">Meshes</button>
+        <button class="chip" data-cat="audio">Audio</button>
+    </div>
+</div>
+<div class="count-note" id="count-note"></div>
+<table>
+    <thead><tr><th>Level Path (click text files to open winning VFS version)</th><th>Winning Archive</th><th></th><th class="sz">Size</th></tr></thead>
+    <tbody id="rows"></tbody>
+</table>
+<script nonce="${nonce}">
+    const vscode = acquireVsCodeApi();
+    const ALL = ${safeData};
+    const MULTI_MODS = ${multipleMods ? "true" : "false"};
+    let activeCat = "all";
+    const filterEl = document.getElementById("filter");
+    const rowsEl = document.getElementById("rows");
+    const countEl = document.getElementById("count-note");
+
+    function fmtSize(n) {
+        if (n < 1024) return n + " B";
+        if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+        return (n / 1048576).toFixed(2) + " MB";
+    }
+
+    function render() {
+        const q = (filterEl.value || "").trim().toLowerCase();
+        const filtered = [];
+        for (let i = 0; i < ALL.length; i++) {
+            const e = ALL[i];
+            if (activeCat === "patched") {
+                if (!e.pat) continue;
+            } else if (activeCat !== "all" && e.c !== activeCat) {
+                continue;
+            }
+            if (q && e.sp.toLowerCase().indexOf(q) === -1 && e.p.toLowerCase().indexOf(q) === -1 && e.wr.toLowerCase().indexOf(q) === -1) {
+                continue;
+            }
+            filtered.push(e);
+        }
+        const limit = 800;
+        const shown = filtered.slice(0, limit);
+        countEl.textContent = filtered.length > limit
+            ? ("Showing first " + limit + " of " + filtered.length.toLocaleString() + " matching files — refine search to narrow.")
+            : ("Showing " + filtered.length.toLocaleString() + " of " + ALL.length.toLocaleString() + " merged VFS files.");
+
+        const frag = document.createDocumentFragment();
+        for (const e of shown) {
+            const tr = document.createElement("tr");
+            if (e.t) {
+                tr.className = "clickable";
+                tr.title = "Open winning VFS version from " + e.wr + " (" + e.p + ")";
+                tr.addEventListener("click", () => {
+                    vscode.postMessage({ type: "openMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p });
+                });
+            } else {
+                tr.className = "dim";
+                tr.title = "Binary asset in " + e.wr + " (" + e.p + ")";
+            }
+
+            const tdPath = document.createElement("td");
+            tdPath.textContent = e.sp;
+            tr.appendChild(tdPath);
+
+            const tdSrc = document.createElement("td");
+            tdSrc.className = "src-col";
+            const badge = document.createElement("span");
+            badge.className = "win-badge" + (e.ov ? " patched" : (e.pat ? " added-patch" : ""));
+            const modPrefix = (MULTI_MODS && e.wm) ? (e.wm + "/") : "";
+            badge.textContent = modPrefix + e.wr + (e.ov ? " (override)" : (e.pat ? " (new)" : ""));
+            tdSrc.appendChild(badge);
+            tr.appendChild(tdSrc);
+
+            const tdDiff = document.createElement("td");
+            tdDiff.className = "diff-col";
+            if (e.ov && e.t && e.brp) {
+                const btn = document.createElement("button");
+                btn.className = "btn-diff";
+                btn.textContent = "Compare vs " + e.br;
+                btn.title = "Side-by-side diff: " + e.br + " <-> " + e.wr;
+                btn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    vscode.postMessage({
+                        type: "compareBase",
+                        rfaPath: e.wrp,
+                        rfaName: e.wr,
+                        member: e.p,
+                        baseRfaPath: e.brp,
+                        baseRfaName: e.br,
+                        baseMember: e.bm
+                    });
+                });
+                tdDiff.appendChild(btn);
+            }
+            tr.appendChild(tdDiff);
+
+            const tdSz = document.createElement("td");
+            tdSz.className = "sz";
+            tdSz.textContent = fmtSize(e.s);
+            tr.appendChild(tdSz);
+
+            frag.appendChild(tr);
+        }
+        rowsEl.innerHTML = "";
+        rowsEl.appendChild(frag);
+    }
+
+    document.getElementById("chips").addEventListener("click", (ev) => {
+        const btn = ev.target.closest(".chip");
+        if (!btn) return;
+        for (const el of document.querySelectorAll(".chip")) el.classList.remove("active");
+        btn.classList.add("active");
+        activeCat = btn.getAttribute("data-cat") || "all";
+        render();
+    });
+    filterEl.addEventListener("input", render);
+
+    const checkBtn = document.getElementById("btn-check-level");
+    const checkStatus = document.getElementById("check-status");
+    const defaultCheckLabel = checkBtn ? checkBtn.textContent : "";
+    if (checkBtn) {
+        checkBtn.addEventListener("click", () => {
+            checkBtn.disabled = true;
+            checkBtn.textContent = "Checking & Indexing...";
+            if (checkStatus) {
+                checkStatus.className = "check-status";
+                checkStatus.textContent = "Running validator against merged level stack...";
+            }
+            vscode.postMessage({ type: "checkLevel" });
+        });
+    }
+    window.addEventListener("message", (ev) => {
+        const msg = ev.data;
+        if (!msg || msg.type !== "checkDone" || !checkBtn) return;
+        checkBtn.disabled = false;
+        checkBtn.textContent = defaultCheckLabel;
+        if (!checkStatus) return;
+        if (!msg.ok) {
+            checkStatus.className = "check-status err";
+            checkStatus.textContent = msg.error || "Check failed.";
             return;
         }
         const errs = Number(msg.errors) || 0;
@@ -380,6 +840,12 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
             webviewPanel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Loading ${escapeHtml(path.basename(rfaPath))}...</body></html>`;
 
             const result = await listRfaEntries(rfaPath);
+            // Check if sibling _00x.rfa patch files exist in the same folder
+            const stem = path.basename(rfaPath, ".rfa").replace(/_\d{1,4}$/, "");
+            const siblingStack = findSiblingRfaStack(path.dirname(rfaPath), stem);
+            if (result.ok && result.payload) {
+                result.payload.siblingStackCount = siblingStack.length;
+            }
             webviewPanel.webview.html = buildInspectorHtml(
                 webviewPanel.webview,
                 rfaPath,
@@ -392,6 +858,12 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                 if (!msg || typeof msg !== "object") return;
                 if (msg.type === "openMember" && msg.member) {
                     await vfsCtrl.openRfaMember(rfaPath, msg.member, layerTag);
+                } else if (msg.type === "openMergedStack") {
+                    await openMergedStackPanel({
+                        levelName: stem,
+                        modName: vfsCtrl.getActiveMod() || "bf1942",
+                        explicitRfas: siblingStack.length > 0 ? siblingStack : [rfaPath]
+                    });
                 } else if (msg.type === "checkLevel") {
                     const lvlLabel = path.basename(rfaPath, path.extname(rfaPath));
                     try {
@@ -517,12 +989,180 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         await vfsCtrl.openRfaMember(targetRfa, pickedMember.member, layerTag);
     }
 
+    async function listMergedStackEntries({ levelName, modName, explicitRfas }) {
+        const cfg = vfsCtrl.getEffectiveConfig();
+        const args = [];
+        if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
+        if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
+        if (Array.isArray(explicitRfas) && explicitRfas.length > 0) {
+            for (const p of explicitRfas) args.push("--rfa", p);
+        } else {
+            if (cfg.gameInstallPath) args.push("--game-dir", cfg.gameInstallPath);
+            if (modName) args.push("--mod", modName);
+            if (levelName) args.push("--level-name", levelName);
+        }
+        args.push("rfa-stack", "--json");
+
+        const res = await vfsCtrl.execTool(args);
+        let payload = null;
+        try {
+            payload = JSON.parse(res.stdout);
+        } catch (_err) {
+            return { ok: false, error: (res.stderr || res.stdout || "Failed to merge .rfa stack").trim() };
+        }
+        if (!payload || payload.ok === false) {
+            return { ok: false, error: (payload && (payload.error || payload.code)) || "RFA stack error" };
+        }
+        return { ok: true, payload };
+    }
+
+    async function openMergedStackPanel({ levelName, modName, explicitRfas }) {
+        const displayName = levelName || (explicitRfas && explicitRfas[0] ? path.basename(explicitRfas[0], ".rfa") : "Level");
+        const panel = vscode.window.createWebviewPanel(
+            "bf1942.levelVfsInspector",
+            `BF1942 Level VFS: ${displayName}`,
+            vscode.ViewColumn.Active,
+            { enableScripts: true, retainContextWhenHidden: true }
+        );
+        panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Merging VFS archive stack for ${escapeHtml(displayName)}...</body></html>`;
+
+        const result = await listMergedStackEntries({ levelName, modName, explicitRfas });
+        panel.webview.html = buildMergedStackHtml(
+            displayName,
+            modName || "bf1942",
+            result.ok ? result.payload : null,
+            result.ok ? "" : result.error
+        );
+
+        const topRfaPath = result.ok && result.payload && Array.isArray(result.payload.archives) && result.payload.archives.length > 0
+            ? result.payload.archives[result.payload.archives.length - 1].path
+            : (explicitRfas && explicitRfas[0]) || "";
+
+        panel.webview.onDidReceiveMessage(async (msg) => {
+            if (!msg || typeof msg !== "object") return;
+            if (msg.type === "openMember" && msg.rfaPath && msg.member) {
+                const layerTag = msg.rfaName ? path.basename(msg.rfaName, ".rfa") : "LEVEL";
+                await vfsCtrl.openRfaMember(msg.rfaPath, msg.member, layerTag);
+            } else if (msg.type === "compareBase" && msg.baseRfaPath && msg.baseMember && msg.rfaPath && msg.member) {
+                const leftUri = vscode.Uri.from(buildRfaUriComponents(msg.baseRfaPath, msg.baseMember, "LEVEL"));
+                const rightUri = vscode.Uri.from(buildRfaUriComponents(msg.rfaPath, msg.member, "LEVEL"));
+                const title = `${path.basename(msg.member)} (${msg.baseRfaName} <-> ${msg.rfaName})`;
+                await vscode.commands.executeCommand("vscode.diff", leftUri, rightUri, title);
+            } else if (msg.type === "checkLevel" && topRfaPath) {
+                try {
+                    const payload = await vscode.window.withProgress(
+                        {
+                            location: vscode.ProgressLocation.Notification,
+                            title: `BF1942: Checking & indexing merged level '${displayName}'...`,
+                            cancellable: false
+                        },
+                        () => vfsCtrl.checkLevelRfa(topRfaPath)
+                    );
+                    if (payload && payload.summary) {
+                        panel.webview.postMessage({
+                            type: "checkDone",
+                            ok: true,
+                            errors: payload.summary.errors || 0,
+                            warnings: payload.summary.warnings || 0
+                        });
+                    } else {
+                        panel.webview.postMessage({
+                            type: "checkDone",
+                            ok: false,
+                            error: "Checker returned no summary."
+                        });
+                    }
+                } catch (err) {
+                    panel.webview.postMessage({
+                        type: "checkDone",
+                        ok: false,
+                        error: err && err.message ? err.message : "Check failed"
+                    });
+                }
+            }
+        });
+    }
+
+    // 3. Command: BF1942: Inspect Merged Level VFS (.rfa Stack)...
+    async function inspectLevelVfsCommand() {
+        const cfg = vfsCtrl.getEffectiveConfig();
+        const mods = vfsCtrl.listInstalledMods();
+        const activeMod = vfsCtrl.getActiveMod() || "bf1942";
+
+        const modPicks = mods.map((m) => ({
+            label: `${m.folder.toLowerCase() === activeMod.toLowerCase() ? "$(check) " : "$(layers) "}${m.folder}`,
+            description: `${m.levelRfaCount} level archive(s)`,
+            detail: m.cascade && m.cascade.length > 1 ? `Cascade: ${m.cascade.join(" -> ")}` : "Base mod",
+            action: "mod",
+            modFolder: m.folder,
+            cascade: m.cascade || [m.folder]
+        }));
+        modPicks.push({
+            label: "$(folder-opened) Browse for any Level .rfa on Disk...",
+            description: "Automatically includes sibling _00x.rfa patch files in the same folder",
+            action: "browse"
+        });
+
+        const chosenMod = await vscode.window.showQuickPick(modPicks, {
+            title: "BF1942: Inspect Merged Level VFS — Step 1/2: Choose Mod",
+            placeHolder: "Select an installed mod (resolves full mod cascade + _00x.rfa patches) or browse"
+        });
+        if (!chosenMod) return;
+
+        if (chosenMod.action === "browse") {
+            const dlg = await vscode.window.showOpenDialog({
+                canSelectFiles: true,
+                canSelectFolders: false,
+                canSelectMany: false,
+                filters: { "BF1942 Archives": ["rfa"] },
+                openLabel: "Inspect Level Archive Stack"
+            });
+            if (!dlg || dlg.length === 0) return;
+            const chosenRfa = dlg[0].fsPath;
+            const stem = path.basename(chosenRfa, ".rfa").replace(/_\d{1,4}$/, "");
+            const stack = findSiblingRfaStack(path.dirname(chosenRfa), stem);
+            await openMergedStackPanel({
+                levelName: stem,
+                modName: activeMod,
+                explicitRfas: stack.length > 0 ? stack : [chosenRfa]
+            });
+            return;
+        }
+
+        const levels = listMergedLevelsForMod(cfg.gameInstallPath, chosenMod.modFolder, chosenMod.cascade);
+        if (levels.length === 0) {
+            vscode.window.showWarningMessage(`No packed level .rfa archives found for mod '${chosenMod.modFolder}'.`);
+            return;
+        }
+
+        const lvlPick = await vscode.window.showQuickPick(
+            levels.map((l) => ({
+                label: `$(map) ${l.name}`,
+                description: l.archiveCount > 1 ? `${l.archiveCount} archives (base + ${l.archiveCount - 1} patch/override)` : "1 archive",
+                detail: l.archiveLabels.join(" -> "),
+                levelName: l.name
+            })),
+            {
+                title: `BF1942: Inspect Merged Level VFS (${chosenMod.modFolder}) — Step 2/2: Choose Level`,
+                placeHolder: "Pick a level to inspect its merged VFS file tree across base + _00x.rfa patches"
+            }
+        );
+        if (!lvlPick) return;
+
+        await openMergedStackPanel({
+            levelName: lvlPick.levelName,
+            modName: chosenMod.modFolder,
+            explicitRfas: null
+        });
+    }
+
     const subEditor = vscode.window.registerCustomEditorProvider(RFA_INSPECTOR_VIEW_TYPE, provider, {
         webviewOptions: { retainContextWhenHidden: true },
         supportsMultipleEditorsPerDocument: false
     });
     const subCmd = vscode.commands.registerCommand("bf1942.openFromRfa", openFromRfaCommand);
-    context.subscriptions.push(subEditor, subCmd);
+    const subStackCmd = vscode.commands.registerCommand("bf1942.inspectLevelVfs", inspectLevelVfsCommand);
+    context.subscriptions.push(subEditor, subCmd, subStackCmd);
 }
 
 module.exports = {
@@ -531,5 +1171,8 @@ module.exports = {
     classifyMemberCategory,
     detectLevelNameFromEntries,
     formatByteSize,
+    findSiblingRfaStack,
+    listMergedLevelsForMod,
+    buildMergedStackHtml,
     registerRfaInspector
 };

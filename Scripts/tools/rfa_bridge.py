@@ -1504,3 +1504,98 @@ def pack_mod_release(
         "total_files_packed": total_files_packed,
         "total_bytes": total_bytes,
     }
+
+
+def _extract_mod_name_from_rfa_path(rfa_path: Path) -> str:
+    parts = rfa_path.parts
+    for i, part in enumerate(parts):
+        if part.lower() == "mods" and i + 1 < len(parts):
+            return parts[i + 1]
+    return ""
+
+
+def merge_rfa_stack_entries(
+    bridge: RfaBridge,
+    rfa_paths: List[Path],
+) -> Dict[str, Any]:
+    """
+    Merge an ordered stack of .rfa archives (lowest priority first -> highest priority last,
+    e.g. Map.rfa -> Map_000.rfa -> Map_001.rfa -> Mod/Map.rfa) in ONE header-only subprocess call.
+    Tracks the winning archive and any shadowed lower archive for every unique VFS member.
+    """
+    resolved = [p.resolve() for p in rfa_paths if p.is_file()]
+    if not resolved:
+        return {
+            "archives": [],
+            "total_files": 0,
+            "patched_files": 0,
+            "overridden_files": 0,
+            "entries": [],
+        }
+
+    listings = bridge.list_entries_multi(resolved)
+    archives_meta: List[Dict[str, Any]] = []
+    merged: Dict[str, Dict[str, Any]] = {}
+
+    for idx, rfa_p in enumerate(resolved):
+        rfa_str = str(rfa_p)
+        mod_label = _extract_mod_name_from_rfa_path(rfa_p)
+        items = listings.get(rfa_str, [])
+        archives_meta.append({
+            "index": idx,
+            "name": rfa_p.name,
+            "path": rfa_str,
+            "mod": mod_label,
+            "file_count": len(items),
+        })
+        for item in items:
+            norm = item["norm"]
+            orig_path = item["path"]
+            size = int(item.get("size") or 0)
+            prev = merged.get(norm)
+            if prev is None:
+                merged[norm] = {
+                    "path": orig_path,
+                    "norm": norm,
+                    "size": size,
+                    "winner_rfa": rfa_p.name,
+                    "winner_rfa_path": rfa_str,
+                    "winner_mod": mod_label,
+                    "winner_layer_idx": idx,
+                    "is_patched": idx > 0,
+                    "overrides": False,
+                    "layer_count": 1,
+                    "base_rfa": "",
+                    "base_rfa_path": "",
+                    "base_member": "",
+                    "base_size": 0,
+                }
+            else:
+                merged[norm] = {
+                    "path": orig_path,
+                    "norm": norm,
+                    "size": size,
+                    "winner_rfa": rfa_p.name,
+                    "winner_rfa_path": rfa_str,
+                    "winner_mod": mod_label,
+                    "winner_layer_idx": idx,
+                    "is_patched": True,
+                    "overrides": True,
+                    "layer_count": prev["layer_count"] + 1,
+                    "base_rfa": prev["winner_rfa"],
+                    "base_rfa_path": prev["winner_rfa_path"],
+                    "base_member": prev["path"],
+                    "base_size": prev["size"],
+                }
+
+    entries = sorted(merged.values(), key=lambda e: e["norm"])
+    patched_files = sum(1 for e in entries if e["is_patched"])
+    overridden_files = sum(1 for e in entries if e["overrides"])
+
+    return {
+        "archives": archives_meta,
+        "total_files": len(entries),
+        "patched_files": patched_files,
+        "overridden_files": overridden_files,
+        "entries": entries,
+    }

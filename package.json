@@ -46,6 +46,11 @@
                 "category": "BF1942"
             },
             {
+                "command": "bf1942.inspectLevelVfs",
+                "title": "Inspect Merged Level VFS (.rfa Stack)...",
+                "category": "BF1942"
+            },
+            {
                 "command": "bf1942.checkLevel",
                 "title": "Check Level / Active Script",
                 "category": "BF1942"
