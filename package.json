@@ -66,6 +66,11 @@
                 "category": "BF1942"
             },
             {
+                "command": "bf1942.diffLevel",
+                "title": "Diff Level Against Installed .rfa...",
+                "category": "BF1942"
+            },
+            {
                 "command": "bf1942.packPatch",
                 "title": "Pack Delta Patch (_00x.rfa)...",
                 "category": "BF1942"

@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const backupMgr = require("./backup_manager");
 const opLog = require("./operation_log");
+const levelDiffPanel = require("./level_diff_panel");
 
 /**
  * Derive a sensible project root folder for local build/, backup/, and log/ folders.
@@ -717,23 +718,7 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         }
 
         // Compute SHA-256 delta diff
-        const diffPayload = await vscode.window.withProgress(
-            { location: vscode.ProgressLocation.Notification, title: `BF1942: Computing SHA-256 delta diff against ${baseRfas.length} archive(s)...` },
-            async () => {
-                const args = [];
-                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-                args.push("rfa-diff", sourceDir, "--prefix", vfsPrefix, "--json");
-                for (const b of baseRfas) args.push("--base-rfa", b);
-                const res = await vfsCtrl.execTool(args);
-                try {
-                    return JSON.parse(res.stdout);
-                } catch (_err) {
-                    return { ok: false, error: (res.stderr || res.stdout || "Diff failed").trim() };
-                }
-            }
-        );
-
+        const diffPayload = await runRfaDiff(cfg, sourceDir, vfsPrefix, baseRfas);
         if (!diffPayload || diffPayload.ok === false) {
             vscode.window.showErrorMessage(`BF1942 Delta Diff failed: ${(diffPayload && diffPayload.error) || "Unknown error"}`);
             return;
@@ -776,6 +761,38 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         });
         if (!confirmPick || !confirmPick.confirm) return;
 
+        await executeDeltaPatchPack({
+            cfg,
+            sourceDir,
+            modName,
+            vfsPrefix,
+            baseRfas,
+            gameSubdirParts,
+            suggestedName,
+            curModRoot
+        });
+    }
+
+    async function runRfaDiff(cfg, sourceDir, vfsPrefix, baseRfas) {
+        return vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: `BF1942: Computing SHA-256 diff against ${baseRfas.length} archive(s)...` },
+            async () => {
+                const args = [];
+                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
+                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
+                args.push("rfa-diff", sourceDir, "--prefix", vfsPrefix, "--json");
+                for (const b of baseRfas) args.push("--base-rfa", b);
+                const res = await vfsCtrl.execTool(args);
+                try {
+                    return JSON.parse(res.stdout);
+                } catch (_err) {
+                    return { ok: false, error: (res.stderr || res.stdout || "Diff failed").trim() };
+                }
+            }
+        );
+    }
+
+    async function executeDeltaPatchPack({ cfg, sourceDir, modName, vfsPrefix, baseRfas, gameSubdirParts, suggestedName, curModRoot }) {
         const projectRoot = resolveProjectRoot(vscode, sourceDir, curModRoot);
         const destChoice = await pickPackDestination({
             suggestedFilename: suggestedName,
@@ -784,10 +801,10 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
             projectRoot,
             isDelta: true
         });
-        if (!destChoice) return;
+        if (!destChoice) return false;
 
         const backupRes = await maybeBackupExistingTarget(destChoice.destPath, modName, sourceDir, destChoice.isGameDir);
-        if (backupRes === null) return;
+        if (backupRes === null) return false;
 
         const logFilePath = await ensureLogPathForOp(sourceDir);
 
@@ -820,7 +837,7 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
                 note: errMsg
             });
             vscode.window.showErrorMessage(`BF1942 Delta Patch failed: ${errMsg}`);
-            return;
+            return false;
         }
 
         if (destChoice.isGameDir) {
@@ -851,6 +868,158 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         } else if (clicked === "Inspect .rfa") {
             await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(packPayload.dest_path), "bf1942.rfaInspector");
         }
+        return true;
+    }
+
+    // --- Command 2b: BF1942: Diff Level Against Installed .rfa... ---
+    async function diffLevelCommand() {
+        const cfg = vfsCtrl.getEffectiveConfig();
+        const curLevelDir = vfsCtrl.getCurrentLevelDir();
+        const curModRoot = vfsCtrl.getCurrentModRoot();
+
+        let sourceDir = curLevelDir;
+        if (!sourceDir) {
+            const dlg = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Unpacked Level Folder to Diff"
+            });
+            if (!dlg || dlg.length === 0) return;
+            sourceDir = dlg[0].fsPath;
+        }
+
+        const activeMod = vfsCtrl.getActiveMod() || "bf1942";
+        const defaultLevelName = path.basename(sourceDir);
+        let modName = activeMod;
+        let baseLevelName = defaultLevelName;
+        let baseRfas = [];
+        let baseDirPath = "";
+
+        // 1. Try instant automatic match in <GameDir>/Mods/<activeMod>/Archives/bf1942/levels/ (then vanilla bf1942 fallback)
+        if (cfg.gameInstallPath) {
+            const candidateMods = [activeMod];
+            if (activeMod.toLowerCase() !== "bf1942") candidateMods.push("bf1942");
+            for (const m of candidateMods) {
+                const lvlsDir = path.join(cfg.gameInstallPath, "Mods", m, "Archives", "bf1942", "levels");
+                const stack = findMatchingArchiveStack(lvlsDir, defaultLevelName);
+                if (stack.length > 0) {
+                    baseRfas = stack;
+                    modName = m;
+                    baseDirPath = lvlsDir;
+                    break;
+                }
+            }
+        }
+
+        // 2. If not auto-matched in game folder, let user pick an installed map or browse for a base .rfa
+        if (baseRfas.length === 0) {
+            const pickItems = [];
+            if (cfg.gameInstallPath) {
+                const lvlsDir = path.join(cfg.gameInstallPath, "Mods", activeMod, "Archives", "bf1942", "levels");
+                if (fs.existsSync(lvlsDir)) {
+                    const seen = new Set();
+                    for (const e of fs.readdirSync(lvlsDir, { withFileTypes: true })) {
+                        if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
+                        const stem = e.name.slice(0, -4).replace(/_\d{1,4}$/, "");
+                        const key = stem.toLowerCase();
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        pickItems.push({
+                            label: `$(map) ${stem}`,
+                            description: `Mods/${activeMod}/Archives/bf1942/levels/`,
+                            levelName: stem,
+                            lvlsDir
+                        });
+                    }
+                    pickItems.sort((a, b) => a.levelName.toLowerCase().localeCompare(b.levelName.toLowerCase()));
+                }
+            }
+            pickItems.push({
+                label: "$(folder-opened) Browse for Installed Base Level .rfa...",
+                browse: true
+            });
+
+            const picked = await vscode.window.showQuickPick(pickItems, {
+                title: `BF1942: No '${defaultLevelName}.rfa' auto-matched — Select Base Level .rfa`,
+                placeHolder: "Pick the installed level .rfa in your game folder to compare against"
+            });
+            if (!picked) return;
+
+            if (picked.browse) {
+                const dlg = await vscode.window.showOpenDialog({
+                    canSelectFiles: true,
+                    canSelectFolders: false,
+                    canSelectMany: false,
+                    filters: { "BF1942 Archive": ["rfa"] },
+                    openLabel: "Select Base Level .rfa"
+                });
+                if (!dlg || dlg.length === 0) return;
+                const chosenRfa = dlg[0].fsPath;
+                baseLevelName = path.basename(chosenRfa, ".rfa").replace(/_\d{1,4}$/, "");
+                baseDirPath = path.dirname(chosenRfa);
+                baseRfas = findMatchingArchiveStack(baseDirPath, baseLevelName);
+                if (baseRfas.length === 0) baseRfas = [chosenRfa];
+            } else {
+                baseLevelName = picked.levelName;
+                baseDirPath = picked.lvlsDir;
+                baseRfas = findMatchingArchiveStack(baseDirPath, baseLevelName);
+            }
+        }
+
+        if (baseRfas.length === 0) {
+            vscode.window.showWarningMessage("Could not locate any installed .rfa archive to compare against.");
+            return;
+        }
+
+        const vfsPrefix = `bf1942/levels/${baseLevelName}`;
+        const diffPayload = await runRfaDiff(cfg, sourceDir, vfsPrefix, baseRfas);
+        if (!diffPayload || diffPayload.ok === false) {
+            vscode.window.showErrorMessage(`BF1942 Level Diff failed: ${(diffPayload && diffPayload.error) || "Unknown error"}`);
+            return;
+        }
+
+        const initialMeta = {
+            levelName: baseLevelName,
+            modName,
+            sourceDir,
+            vfsPrefix,
+            baseRfas,
+            baseDirPath
+        };
+
+        levelDiffPanel.showLevelDiffPanel(vscode, initialMeta, diffPayload, {
+            async onRefresh() {
+                const freshCfg = vfsCtrl.getEffectiveConfig();
+                const freshStack = baseDirPath
+                    ? findMatchingArchiveStack(baseDirPath, baseLevelName)
+                    : baseRfas;
+                const effectiveStack = freshStack.length > 0 ? freshStack : baseRfas;
+                const refreshedDiff = await runRfaDiff(freshCfg, sourceDir, vfsPrefix, effectiveStack);
+                if (!refreshedDiff || refreshedDiff.ok === false) {
+                    vscode.window.showErrorMessage(`BF1942 Level Diff refresh failed: ${(refreshedDiff && refreshedDiff.error) || "Unknown error"}`);
+                    return null;
+                }
+                return {
+                    meta: Object.assign({}, initialMeta, { baseRfas: effectiveStack }),
+                    diffPayload: refreshedDiff
+                };
+            },
+            async onPackDelta(curMeta, curDiff) {
+                const freshCfg = vfsCtrl.getEffectiveConfig();
+                const suggestedName = (curDiff && curDiff.suggested_patch_name) || `${curMeta.levelName}_001.rfa`;
+                return executeDeltaPatchPack({
+                    cfg: freshCfg,
+                    sourceDir: curMeta.sourceDir,
+                    modName: curMeta.modName,
+                    vfsPrefix: curMeta.vfsPrefix,
+                    baseRfas: curMeta.baseRfas,
+                    gameSubdirParts: ["bf1942", "levels"],
+                    suggestedName,
+                    curModRoot
+                });
+            }
+        });
     }
 
     // --- Command 3: BF1942: Manage / Clean Backups... ---
@@ -1493,19 +1662,21 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
     }
 
     const subPackLevel = vscode.commands.registerCommand("bf1942.packLevel", packLevelCommand);
+    const subDiffLevel = vscode.commands.registerCommand("bf1942.diffLevel", diffLevelCommand);
     const subPackPatch = vscode.commands.registerCommand("bf1942.packPatch", packPatchCommand);
     const subPackMod = vscode.commands.registerCommand("bf1942.packMod", packModCommand);
     const subCompileXml = vscode.commands.registerCommand("bf1942.compileModXml", compileModXmlCommand);
     const subManageBackups = vscode.commands.registerCommand("bf1942.manageBackups", manageBackupsCommand);
     const subShowOpLog = vscode.commands.registerCommand("bf1942.showOperationLog", showOperationLogCommand);
 
-    context.subscriptions.push(subPackLevel, subPackPatch, subPackMod, subCompileXml, subManageBackups, subShowOpLog);
+    context.subscriptions.push(subPackLevel, subDiffLevel, subPackPatch, subPackMod, subCompileXml, subManageBackups, subShowOpLog);
 
     return {
         configureBackupsMenu,
         configureOperationLogMenu,
         manageBackupsCommand,
         showOperationLogCommand,
+        diffLevelCommand,
         packModCommand,
         compileModXmlCommand,
         getStorageStatusSummary

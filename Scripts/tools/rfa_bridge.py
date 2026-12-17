@@ -1005,7 +1005,7 @@ def diff_dir_against_rfas(
 
     modified: List[Dict[str, Any]] = []
     unchanged_count = 0
-    for internal_p, norm, disk_p, b_rfa, _ in candidates:
+    for internal_p, norm, disk_p, b_rfa, b_orig in candidates:
         base_sha = base_hashes.get(str(b_rfa), {}).get(norm)
         disk_sha = _sha256_disk_file(disk_p)
         if base_sha is None or disk_sha != base_sha:
@@ -1014,14 +1014,30 @@ def diff_dir_against_rfas(
                 "disk_path": str(disk_p),
                 "size": disk_p.stat().st_size,
                 "base_rfa": b_rfa.name,
+                "base_rfa_path": str(b_rfa),
+                "base_member": b_orig,
+                "base_size": base_winner[norm][2],
             })
         else:
             unchanged_count += 1
 
     # 4. Detect base files missing on disk (note: _00x.rfa patches cannot delete base files)
-    missing_from_disk = sorted(
-        orig for norm, (_, orig, _) in base_winner.items() if norm not in disk_norms
+    missing_entries = sorted(
+        (orig, b_rfa, b_size)
+        for norm, (b_rfa, orig, b_size) in base_winner.items()
+        if norm not in disk_norms
     )
+    missing_from_disk = [orig for orig, _, _ in missing_entries]
+    missing_from_disk_items = [
+        {
+            "internal_path": orig,
+            "base_rfa": b_rfa.name,
+            "base_rfa_path": str(b_rfa),
+            "base_member": orig,
+            "base_size": b_size,
+        }
+        for orig, b_rfa, b_size in missing_entries[:200]
+    ]
 
     return {
         "source_dir": str(source_dir.resolve()),
@@ -1033,6 +1049,7 @@ def diff_dir_against_rfas(
         "skipped_junk": skipped_junk,
         "missing_from_disk_count": len(missing_from_disk),
         "missing_from_disk_sample": missing_from_disk[:25],
+        "missing_from_disk_items": missing_from_disk_items,
         "total_disk_files": len(disk_pairs),
         "total_base_files": len(base_winner),
     }
