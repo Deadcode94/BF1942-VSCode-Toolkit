@@ -1923,18 +1923,33 @@ class BF42Analyzer:
                         )
                     )
                 elif self._resolve_vfs_asset(face_path) is None:
-                    self.diagnostics.append(
-                        Diagnostic(
-                            "MISSING_RCM_FACE",
-                            "WARN",
-                            rcm_disp,
-                            r_ln,
-                            f"CubeMap face texture '{face_path}' referenced in '{os.path.basename(rcm_entry.rel_path)}' not found in VFS.",
-                            rcm_abs,
-                            rcm_rfa,
-                            rcm_mem,
+                    m_x = RE_CROSS_LEVEL_REF.search(face_norm)
+                    if m_x and self.vfs.level_name and m_x.group(2).lower() != self.vfs.level_name.lower():
+                        self.diagnostics.append(
+                            Diagnostic(
+                                "CROSS_LEVEL_DEPENDENCY",
+                                "WARN",
+                                rcm_disp,
+                                r_ln,
+                                f"CubeMap face depends on another level '{m_x.group(2)}': '{face_path}' (loads at runtime if '{m_x.group(2)}' is installed in the mod, breaks standalone).",
+                                rcm_abs,
+                                rcm_rfa,
+                                rcm_mem,
+                            )
                         )
-                    )
+                    else:
+                        self.diagnostics.append(
+                            Diagnostic(
+                                "MISSING_RCM_FACE",
+                                "WARN",
+                                rcm_disp,
+                                r_ln,
+                                f"CubeMap face texture '{face_path}' referenced in '{os.path.basename(rcm_entry.rel_path)}' not found in VFS.",
+                                rcm_abs,
+                                rcm_rfa,
+                                rcm_mem,
+                            )
+                        )
 
     def export_symbols_data(self) -> Dict[str, Any]:
         """Export compact symbol & VFS script lookup tables for VS Code navigation & completion."""
