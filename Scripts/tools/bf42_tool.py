@@ -1115,15 +1115,18 @@ class VFSIndex:
                 except OSError:
                     pass
 
-        # 2. Try relative to level root
+        # 2. Try relative to level root (ONLY strip bf1942/levels/<Name>/ if <Name> matches current level!)
         if in_level and self.level_files:
             for cand in candidates_suffix:
                 norm = os.path.normpath(cand).replace("\\", "/").lstrip("./").lower()
                 if norm in self.level_files:
                     return self.level_files[norm]
-                stripped = RE_LEVEL_RFA_PREFIX.sub("", norm)
-                if stripped in self.level_files:
-                    return self.level_files[stripped]
+                m_lvl = RE_EXPLICIT_LEVEL_PATH.match(norm)
+                if m_lvl:
+                    if not self.level_name or m_lvl.group(1).lower() == self.level_name.lower():
+                        sub_rel = m_lvl.group(2).lstrip("/")
+                        if sub_rel in self.level_files:
+                            return self.level_files[sub_rel]
 
         # 3. Try relative to base / mod VFS layers
         for cand in candidates_suffix:
@@ -2206,22 +2209,26 @@ class BF42Analyzer:
         while norm.startswith("../"):
             norm = norm[3:]
         low = norm.lower()
-        stripped = RE_LEVEL_RFA_PREFIX.sub("", low)
-        if stripped in self.vfs.level_files:
-            return self.vfs.level_files[stripped]
+        m_lvl = RE_EXPLICIT_LEVEL_PATH.match(low)
+        if m_lvl:
+            target_lvl, sub_rel = m_lvl.group(1), m_lvl.group(2).lstrip("/")
+            if self.vfs.level_name and target_lvl.lower() != self.vfs.level_name.lower():
+                # Foreign level path — NEVER fall back to current level's files!
+                foreign_map = self.vfs._load_foreign_level_index(target_lvl)
+                return foreign_map.get(sub_rel)
+            if sub_rel in self.vfs.level_files:
+                return self.vfs.level_files[sub_rel]
+            return self.vfs.base_files.get(low)
         if low in self.vfs.level_files:
             return self.vfs.level_files[low]
         if low in self.vfs.base_files:
             return self.vfs.base_files[low]
-        if stripped in self.vfs.base_files:
-            return self.vfs.base_files[stripped]
         return None
 
     def _validate_envmaps_and_rcms(self) -> None:
-        """Validate ShaderManager.setTextureParam envmap paths and referenced .rcm [CubeMap] face files."""
-        if not self.envmap_refs:
-            return
+        """Validate ShaderManager.setTextureParam envmap paths, .rcm [CubeMap] faces, and unreferenced level .rcm files."""
         checked_rcms: Set[str] = set()
+        referenced_level_rcms: Set[str] = set()
         has_vfs_assets = bool(self.vfs.level_files or self.vfs.base_files)
 
         for raw_env, disp, line_no, abs_str, rfa_str, rfa_mem, _src_entry in self.envmap_refs:
@@ -2246,6 +2253,10 @@ class BF42Analyzer:
 
             rcm_entry = self._resolve_vfs_asset(raw_env)
             if rcm_entry is None:
+                m_x = RE_CROSS_LEVEL_REF.search(norm)
+                if m_x and self.vfs.level_name and m_x.group(2).lower() != self.vfs.level_name.lower():
+                    # Foreign level .rcm already flagged as CROSS_LEVEL_DEPENDENCY
+                    continue
                 self.diagnostics.append(
                     Diagnostic(
                         "MISSING_ENVMAP_RCM",
@@ -2261,6 +2272,11 @@ class BF42Analyzer:
                 continue
 
             uid = rcm_entry.unique_id()
+            if rcm_entry.layer == "LEVEL":
+                referenced_level_rcms.add(uid)
+            # Do not report diagnostics on a foreign level's own .rcm faces
+            if rcm_entry.layer.startswith("FOREIGN_LEVEL:"):
+                continue
             if uid in checked_rcms or rcm_entry.suffix != ".rcm":
                 continue
             checked_rcms.add(uid)
@@ -2296,7 +2312,7 @@ class BF42Analyzer:
                             rcm_mem,
                         )
                     )
-                elif self._resolve_vfs_asset(face_path) is None:
+                else:
                     m_x = RE_CROSS_LEVEL_REF.search(face_norm)
                     if m_x and self.vfs.level_name and m_x.group(2).lower() != self.vfs.level_name.lower():
                         self.diagnostics.append(
@@ -2311,7 +2327,7 @@ class BF42Analyzer:
                                 rcm_mem,
                             )
                         )
-                    else:
+                    elif self._resolve_vfs_asset(face_path) is None:
                         self.diagnostics.append(
                             Diagnostic(
                                 "MISSING_RCM_FACE",
@@ -2324,6 +2340,22 @@ class BF42Analyzer:
                                 rcm_mem,
                             )
                         )
+
+        # Flag unreferenced .rcm files inside the level (e.g. Init.con points envmap to another map)
+        for rel, entry in sorted(self.vfs.level_files.items()):
+            if entry.suffix == ".rcm" and entry.unique_id() not in referenced_level_rcms:
+                self.diagnostics.append(
+                    Diagnostic(
+                        "ORPHAN_FILE",
+                        "WARN",
+                        entry.display_path(),
+                        1,
+                        "Unreferenced cubemap file (.rcm): never loaded by any 'ShaderManager.setTextureParam envmap' in this level.",
+                        entry.abs_path_str(),
+                        str(entry.rfa_path.resolve()) if entry.rfa_path else "",
+                        entry.rfa_member or "",
+                    )
+                )
 
     def export_symbols_data(self) -> Dict[str, Any]:
         """Export compact symbol & VFS script lookup tables for VS Code navigation & completion."""

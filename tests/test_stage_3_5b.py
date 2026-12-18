@@ -508,6 +508,77 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertNotIn("UNRESOLVED_RUN", codes)
             self.assertNotIn("MISSING_TEMPLATE", codes)
 
+    def test_cross_level_envmap_and_orphan_rcm(self) -> None:
+        """Foreign envmap .rcm must not fall back to own .rcm, and unreferenced own .rcm must emit ORPHAN_FILE."""
+        from Scripts.tools import bf42_tool
+
+        bridge = rfa_bridge.RfaBridge()
+        try:
+            bridge.probe()
+        except rfa_bridge.RfaBridgeError as exc:
+            self.skipTest(f"External RFA backend unavailable in this Python env: {exc.message}")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            gdir = root / "Game"
+            lvls_rfa_dir = gdir / "Mods" / "bf1942" / "Archives" / "bf1942" / "levels"
+            lvls_rfa_dir.mkdir(parents=True)
+
+            # Pack DonorMap.rfa with its own valid ENVMAP_G_.rcm
+            donor_dir = root / "src_donor"
+            (donor_dir / "Textures").mkdir(parents=True)
+            (donor_dir / "Init.con").write_text(
+                "ShaderManager.setTextureParam envmap bf1942\\levels\\DonorMap\\Textures\\ENVMAP_G_.rcm\n",
+                encoding="utf-8",
+            )
+            (donor_dir / "Textures" / "ENVMAP_G_.rcm").write_text(
+                "[CubeMap]\nPositiveX = bf1942\\levels\\DonorMap\\Textures\\face.dds\n",
+                encoding="utf-8",
+            )
+            (donor_dir / "Textures" / "face.dds").write_bytes(b"DDS ")
+            pairs_d, _ = rfa_bridge.collect_packable_files(donor_dir, "bf1942/levels/DonorMap")
+            donor_rfa = lvls_rfa_dir / "DonorMap.rfa"
+            bridge.pack_files(donor_rfa, pairs_d, compressed=True)
+
+            # Pack TargetMap.rfa: loads DonorMap's .rcm, leaving its own ENVMAP_G_.rcm unused
+            target_dir = root / "src_target"
+            (target_dir / "Textures").mkdir(parents=True)
+            (target_dir / "Init.con").write_text(
+                "ShaderManager.setTextureParam envmap bf1942\\levels\\DonorMap\\Textures\\ENVMAP_G_.rcm\n",
+                encoding="utf-8",
+            )
+            (target_dir / "Textures" / "ENVMAP_G_.rcm").write_text(
+                "[CubeMap]\nPositiveX = bf1942\\levels\\MissingMap\\Textures\\missing.dds\n",
+                encoding="utf-8",
+            )
+            pairs_t, _ = rfa_bridge.collect_packable_files(target_dir, "bf1942/levels/TargetMap")
+            target_rfa = lvls_rfa_dir / "TargetMap.rfa"
+            bridge.pack_files(target_rfa, pairs_t, compressed=True)
+
+            # 1) DonorMap loads its own .rcm -> NO ORPHAN_FILE and NO CROSS_LEVEL_DEPENDENCY
+            vfs_d = bf42_tool.VFSIndex(level_rfas=[donor_rfa], rfa_bridge=bridge, game_dir=gdir, mod_name="bf1942")
+            an_d = bf42_tool.BF42Analyzer(vfs_d)
+            an_d.load_level()
+            an_d.validate_references()
+            rcm_orphans_d = [d for d in an_d.diagnostics if d.code == "ORPHAN_FILE" and ".rcm" in d.file_path.lower()]
+            self.assertEqual(rcm_orphans_d, [])
+
+            # 2) TargetMap loads DonorMap's .rcm -> CROSS_LEVEL_DEPENDENCY on DonorMap,
+            #    ORPHAN_FILE on TargetMap's own unused ENVMAP_G_.rcm, and NO MISSING_ENVMAP_RCM
+            vfs_t = bf42_tool.VFSIndex(level_rfas=[target_rfa], rfa_bridge=bridge, game_dir=gdir, mod_name="bf1942")
+            an_t = bf42_tool.BF42Analyzer(vfs_t)
+            an_t.load_level()
+            an_t.validate_references()
+            codes_t = [d.code for d in an_t.diagnostics]
+            self.assertIn("CROSS_LEVEL_DEPENDENCY", codes_t)
+            self.assertNotIn("MISSING_ENVMAP_RCM", codes_t)
+            rcm_orphans_t = [d for d in an_t.diagnostics if d.code == "ORPHAN_FILE" and "envmap_g_.rcm" in d.file_path.lower()]
+            self.assertEqual(len(rcm_orphans_t), 1)
+            # And _resolve_vfs_asset must return DonorMap's .rcm, NOT TargetMap's!
+            resolved = an_t._resolve_vfs_asset("bf1942\\levels\\DonorMap\\Textures\\ENVMAP_G_.rcm")
+            self.assertIsNotNone(resolved)
+            self.assertTrue(resolved.layer.startswith("FOREIGN_LEVEL:"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

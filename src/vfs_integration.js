@@ -746,10 +746,18 @@ function resolveVfsScriptEntry(symbols, currentRelOrFsPath, rawTarget, levelDir,
         return { layer, absPath: absPath || "", rfaPath, rfaMember: rfaMember || "", relKey: key };
     }
 
-    // Compute parent relative directory if we know where the current document sits inside VFS/level
+    // Compute parent relative directory & active level name if known
     let parentRel = "";
+    let currentLevelName = "";
+    if (levelDir) {
+        currentLevelName = path.basename(levelDir).toLowerCase();
+    }
     if (currentRelOrFsPath) {
         const normCur = String(currentRelOrFsPath).replace(/\\/g, "/");
+        if (!currentLevelName) {
+            const mCurLvl = /(?:^|\/)bf1942\/levels\/([^/]+)\//i.exec(normCur);
+            if (mCurLvl) currentLevelName = mCurLvl[1].toLowerCase();
+        }
         if (levelDir) {
             const normLvl = String(levelDir).replace(/\\/g, "/").replace(/\/+$/, "");
             if (normCur.toLowerCase().startsWith(normLvl.toLowerCase() + "/")) {
@@ -768,6 +776,7 @@ function resolveVfsScriptEntry(symbols, currentRelOrFsPath, rawTarget, levelDir,
         if (strippedParent !== parentRel) parentCandidates.push(strippedParent);
         for (const pDir of parentCandidates) {
             for (const cand of candidates) {
+                if (/^(?:\.\.\/)*bf1942\/levels\//i.test(cand)) continue;
                 const joined = path.posix.normalize(pDir ? `${pDir}/${cand}` : cand).replace(/^\.\//, "").toLowerCase();
                 const hit = unpackFile(joined);
                 if (hit) return hit;
@@ -778,14 +787,20 @@ function resolveVfsScriptEntry(symbols, currentRelOrFsPath, rawTarget, levelDir,
     // 2. Direct VFS root lookup & common BF1942 anchors
     for (const cand of candidates) {
         const norm = path.posix.normalize(cand).replace(/^\/+/, "").replace(/^\.\//, "").toLowerCase();
+        const mTargetLvl = /^(?:\.\.\/)*bf1942\/levels\/([^/]+)\/(.+)$/i.exec(norm);
+        if (mTargetLvl) {
+            const targetLvl = mTargetLvl[1].toLowerCase();
+            const subRel = mTargetLvl[2].replace(/^\/+/, "");
+            // NEVER strip a foreign level prefix to match the current level!
+            if (currentLevelName && targetLvl !== currentLevelName) {
+                return null;
+            }
+            const hit = unpackFile(subRel) || unpackFile(norm);
+            if (hit) return hit;
+            continue;
+        }
         let hit = unpackFile(norm);
         if (hit) return hit;
-
-        const stripped = norm.replace(/^bf1942\/levels\/[^/]+\//i, "");
-        if (stripped !== norm) {
-            hit = unpackFile(stripped);
-            if (hit) return hit;
-        }
 
         for (const anchor of ["objects/", "sound/", "sounds/"]) {
             const idx = norm.indexOf(anchor);
@@ -3274,6 +3289,70 @@ function createVfsController(vscode, context) {
                             : `Open [${entry.layer}] ${entry.absPath}`;
                         return { uri, tooltip: tip };
                     }
+                }
+            }
+
+            // Explicit cross-level link (e.g. bf1942\levels\El_Alamein\Textures\ENVMAP_G_.rcm from EMP_DesertValley):
+            // NEVER fall back to current level's .rfa; resolve directly to the target level's installed .rfa!
+            const cleanedTarget = String(rawTarget || "").trim().replace(/^["']+|["']+$/g, "").replace(/\\/g, "/");
+            const mForeign = /^(?:\.\.\/)*bf1942\/levels\/([^/]+)\/(.+)$/i.exec(cleanedTarget.replace(/^\/+/, ""));
+            if (mForeign) {
+                let curLvlName = lvlDir ? path.basename(lvlDir).toLowerCase() : "";
+                if (!curLvlName && curPath) {
+                    const mc = /(?:^|\/)bf1942\/levels\/([^/]+)\//i.exec(String(curPath).replace(/\\/g, "/"));
+                    if (mc) curLvlName = mc[1].toLowerCase();
+                }
+                const targetLvl = mForeign[1];
+                let targetSub = mForeign[2].replace(/^\/+/, "");
+                if (allowConSuffix && !/\.[a-z0-9]{1,5}$/i.test(targetSub)) {
+                    targetSub = `${targetSub}.con`;
+                }
+                if (!curLvlName || targetLvl.toLowerCase() !== curLvlName) {
+                    // Check unpacked mod workspace first if active
+                    if (state.activeModRoot) {
+                        const unpackedCandidate = path.join(state.activeModRoot, "bf1942", "levels", targetLvl, ...targetSub.split("/"));
+                        if (fs.existsSync(unpackedCandidate)) {
+                            return {
+                                uri: vscode.Uri.file(unpackedCandidate),
+                                tooltip: `Open cross-level file from unpacked mod: ${unpackedCandidate}`
+                            };
+                        }
+                    }
+                    const cfg = getEffectiveConfig();
+                    if (cfg.gameInstallPath) {
+                        const modsToSearch = [];
+                        const activeMod = state.activeMod || "bf1942";
+                        if (activeMod.toLowerCase() !== "bf1942") modsToSearch.push(activeMod);
+                        modsToSearch.push("bf1942");
+                        for (const mFolder of modsToSearch) {
+                            const lvlsDir = path.join(cfg.gameInstallPath, "Mods", mFolder, "Archives", "bf1942", "levels");
+                            if (!fs.existsSync(lvlsDir)) continue;
+                            const want = targetLvl.toLowerCase();
+                            let matchedRfa = "";
+                            try {
+                                for (const e of fs.readdirSync(lvlsDir, { withFileTypes: true })) {
+                                    if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
+                                    const stem = e.name.slice(0, -4).toLowerCase();
+                                    if (stem === want) {
+                                        matchedRfa = path.join(lvlsDir, e.name);
+                                        break;
+                                    }
+                                }
+                            } catch (_err) {
+                                // ignore unreadable dir
+                            }
+                            if (matchedRfa) {
+                                const member = `bf1942/levels/${targetLvl}/${targetSub}`;
+                                const layerTag = `FOREIGN_LEVEL:${targetLvl}`;
+                                const uri = vscode.Uri.from(buildRfaUriComponents(matchedRfa, member, layerTag));
+                                return {
+                                    uri,
+                                    tooltip: `Open cross-level asset from [${mFolder}] ${path.basename(matchedRfa)} :: ${member} (read-only)`
+                                };
+                            }
+                        }
+                    }
+                    return null;
                 }
             }
 
