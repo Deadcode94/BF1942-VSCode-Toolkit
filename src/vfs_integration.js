@@ -644,10 +644,17 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
     const rules = [
         { re: /^(\s*GeometryTemplate\.file\s+)("[^"]+"|\S+)/i, kind: "mesh" },
         { re: /^(\s*ObjectTemplate\.createSkeleton\s+)("[^"]+"|\S+)/i, kind: "skeleton" },
-        { re: /^(\s*ObjectTemplate\.(?:set)?(?:VehicleIcon|KitIcon|MiniMapIcon|DamageIcon|Texture)\s+)("[^"]+"|\S+)/i, kind: "texture" },
+        { re: /^(\s*ObjectTemplate\.setKitIcon\s+\S+\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
+        { re: /^(\s*ObjectTemplate\.addWeaponIcon\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
+        {
+            re: /^(\s*ObjectTemplate\.(?:set)?(?:VehicleIcon|MiniMapIcon|AmmoBar|AmmoBarFill|AmmoIcon|PrimaryAmmoIcon|SecondaryAmmoIcon|HealthBarIcon|HealthBarFullIcon|ControlPointIcon|TicketIcon|TeamFlagIcon|ScopeIcon|SightIcon|CrossHairIcon|SoldierStandingIcon|SoldierCrouchIcon|SoldierProneIcon)\s+)("[^"]+"|\S+)/i,
+            kind: "menuTexture"
+        },
+        { re: /^(\s*SpawnPointManager\.groupIcon\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
+        { re: /^(\s*game\.(?:(?:set)?(?:LoadPicture|ServerInfoIcon)|addModServerInfoIcon)\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
+        { re: /^(\s*ObjectTemplate\.(?:set)?Texture\s+)("[^"]+"|\S+)/i, kind: "texture" },
         { re: /^(\s*ShaderManager\.setTextureParam\s+\S+\s+)("[^"]+"|\S+)/i, kind: "texture" },
-        { re: /^(\s*GeometryTemplate\.texture\s+)("[^"]+"|\S+)/i, kind: "texture" },
-        { re: /^(\s*game\.(?:set)?(?:LoadPicture|ServerInfoIcon)\s+)("[^"]+"|\S+)/i, kind: "menuTexture" }
+        { re: /^(\s*GeometryTemplate\.texture\s+)("[^"]+"|\S+)/i, kind: "texture" }
     ];
 
     for (const rule of rules) {
@@ -675,14 +682,19 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
             const noExt = cleaned.replace(/\.ske$/i, "");
             candidates.push(`${noExt}.ske`, `animations/${noExt}.ske`);
         } else if (rule.kind === "menuTexture") {
-            // BF1942 resolves game.setLoadPicture / game.setServerInfoIcon relative to Menu/Texture/
+            // BF1942 resolves menu/HUD icons and load pictures relative to Menu/Texture/,
+            // and maps .tga references onto baked .dds textures in Menu.rfa (and vice versa).
             const normMenu = path.posix.normalize(`menu/texture/${cleaned}`).replace(/^\/+/, "").toLowerCase();
             const strippedMenu = normMenu.replace(/^bf1942\/levels\/[^/]+\//i, "");
-            const menuBase = [normMenu, strippedMenu];
+            const menuBase = strippedMenu !== normMenu ? [normMenu, strippedMenu] : [normMenu];
             candidates.length = 0;
             for (const c of menuBase) {
                 candidates.push(c);
-                if (!/\.(?:dds|tga|bmp|rtx)$/i.test(c)) {
+                if (c.endsWith(".tga")) {
+                    candidates.push(c.slice(0, -4) + ".dds");
+                } else if (c.endsWith(".dds")) {
+                    candidates.push(c.slice(0, -4) + ".tga");
+                } else if (!/\.(?:bmp|rtx)$/i.test(c)) {
                     candidates.push(`${c}.dds`, `${c}.tga`);
                 }
             }

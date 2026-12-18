@@ -404,6 +404,7 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
                     "game.setServerInfoIcon ../../bf1942/levels/MenuMap/Menu/mapicon",
                     "game.setLoadPicture bf1942/levels/MenuMap/Menu/loadscreen.tga",
                     "game.setServerInfoIcon ../../bf1942/levels/MenuMap/Menu/does_not_exist.dds",
+                    "game.setServerInfoIcon ../../bf1942/levels/MenuMap/Menu/mapicon.tga",
                 ]) + "\n",
                 encoding="utf-8",
             )

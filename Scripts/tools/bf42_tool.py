@@ -2163,9 +2163,13 @@ class BF42Analyzer:
             if m_x and self.vfs.level_name and m_x.group(1).lower() != self.vfs.level_name.lower():
                 continue
 
-            # Build lookup candidates (exact + .dds/.tga fallback when extension omitted)
+            # Build lookup candidates (exact + .tga <-> .dds equivalence + extensionless fallback)
             base_cands = [resolved_norm]
-            if not resolved_norm.endswith((".dds", ".tga", ".bmp", ".rtx")):
+            if resolved_norm.endswith(".tga"):
+                base_cands.append(resolved_norm[:-4] + ".dds")
+            elif resolved_norm.endswith(".dds"):
+                base_cands.append(resolved_norm[:-4] + ".tga")
+            elif not resolved_norm.endswith((".bmp", ".rtx")):
                 base_cands.extend([resolved_norm + ".dds", resolved_norm + ".tga"])
 
             found = False
