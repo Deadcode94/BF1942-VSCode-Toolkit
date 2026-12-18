@@ -2487,7 +2487,7 @@ function activate(context) {
             const lines = [];
             for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
             const resolver = (rawTok, allowCon) => vfsCtrl.resolveVfsLinkUri(document, rawTok, allowCon);
-            return extractConFileLinks(lines, isFile ? document.uri.fsPath : null, wsRoot, resolver).map((lk) => {
+            const links = extractConFileLinks(lines, isFile ? document.uri.fsPath : null, wsRoot, resolver).map((lk) => {
                 const link = new vscode.DocumentLink(
                     new vscode.Range(lk.line, lk.start, lk.line, lk.end),
                     lk.targetUri || vscode.Uri.file(lk.targetPath)
@@ -2495,6 +2495,21 @@ function activate(context) {
                 link.tooltip = lk.tooltip;
                 return link;
             });
+            if (typeof vfsCtrl.resolveAlternativePathLink === "function") {
+                for (let i = 0; i < lines.length; i++) {
+                    if (!/alternativePath/i.test(lines[i])) continue;
+                    const fl = vfsCtrl.resolveAlternativePathLink(document, lines[i]);
+                    if (fl) {
+                        const link = new vscode.DocumentLink(
+                            new vscode.Range(i, fl.start, i, fl.end),
+                            fl.targetUri
+                        );
+                        link.tooltip = fl.tooltip;
+                        links.push(link);
+                    }
+                }
+            }
+            return links;
         }
     });
 

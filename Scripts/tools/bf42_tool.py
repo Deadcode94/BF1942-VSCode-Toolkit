@@ -1239,6 +1239,7 @@ class BF42Analyzer:
         self.placed_objects: List[Tuple[str, str, int, str, str, str]] = []  # (tpl_lower, disp, line, abs, rfa, member)
         self.envmap_refs: List[Tuple[str, str, int, str, str, str, VFSEntry]] = []  # (raw_path, disp, line, abs, rfa, member, entry)
         self.menu_tex_refs: List[Tuple[str, str, str, int, str, str, str]] = []  # (method, raw_path, disp, line, abs, rfa, member)
+        self.alt_texture_paths: List[Tuple[str, str, int, str, str, str]] = []  # (raw_path, disp, line, abs, rfa, member)
         self.env_sound_refs: List[Tuple[str, str, int, VFSEntry]] = []  # (raw_ssc, disp, line, entry)
         self.diagnostics: List[Diagnostic] = []
         self.executed_level_files: Set[str] = set()
@@ -1925,6 +1926,12 @@ class BF42Analyzer:
                     if raw_ssc:
                         self.env_sound_refs.append((raw_ssc, disp, line_no, entry))
 
+            elif cls_name == "texturemanager" and method_name in ("alternativepath", "setalternativepath", "addalternativepath") and len(args) >= 1:
+                if record_syntax_warnings:
+                    raw_alt = args_str.strip().strip('"').strip("'")
+                    if raw_alt:
+                        self.alt_texture_paths.append((raw_alt, disp, line_no, abs_str, rfa_str, rfa_mem))
+
             elif cls_name == "shadermanager" and method_name == "settextureparam" and len(args) >= 2:
                 if record_syntax_warnings and args[0].lower() == "envmap":
                     raw_env = args_str[len(args[0]):].strip().strip('"').strip("'")
@@ -2145,6 +2152,63 @@ class BF42Analyzer:
 
         self._validate_envmaps_and_rcms()
         self._validate_menu_textures()
+        self._validate_alternative_paths()
+
+    def _validate_alternative_paths(self) -> None:
+        """Warn when a level-specific textureManager.alternativePath folder contains 0 textures in VFS."""
+        if not self.alt_texture_paths:
+            return
+        if not (self.vfs.level_files or self.vfs.base_files):
+            return
+
+        _KNOWN_THEATERS = {
+            "texture/europe", "texture/africa", "texture/pacific", "texture/russia",
+            "texture/italy", "texture/french", "texture/canadian", "texture/british",
+            "texture/winter", "texture/italybritish", "texture/italybritts",
+        }
+        _TEX_EXTS = (".dds", ".tga", ".rcm")
+
+        for raw_alt, disp, line_no, abs_str, rfa_str, rfa_mem in self.alt_texture_paths:
+            norm = raw_alt.replace("\\", "/").strip("/")
+            low = norm.lower()
+            if not low or low in _KNOWN_THEATERS or low in (".", "..", "bf1942", "bf1942/levels"):
+                continue
+
+            m_lvl = RE_EXPLICIT_LEVEL_PATH.match(low)
+            if not m_lvl:
+                # Only warn on level-specific custom folders (not generic mod/theater paths)
+                continue
+            target_lvl, sub_rel = m_lvl.group(1), m_lvl.group(2).strip("/")
+            if self.vfs.level_name and target_lvl.lower() != self.vfs.level_name.lower():
+                # Foreign level path already flagged as CROSS_LEVEL_DEPENDENCY
+                continue
+
+            sub_prefix = f"{sub_rel}/" if sub_rel else ""
+            full_prefix = f"{low}/"
+            tex_count = 0
+            for rel, ent in self.vfs.level_files.items():
+                if ent.suffix in _TEX_EXTS and (not sub_prefix or rel.startswith(sub_prefix)):
+                    tex_count += 1
+                    break
+            if tex_count == 0:
+                for rel, ent in self.vfs.base_files.items():
+                    if ent.suffix in _TEX_EXTS and rel.startswith(full_prefix):
+                        tex_count += 1
+                        break
+
+            if tex_count == 0:
+                self.diagnostics.append(
+                    Diagnostic(
+                        "EMPTY_ALTERNATIVE_PATH",
+                        "WARN",
+                        disp,
+                        line_no,
+                        f"Alternative texture path '{raw_alt}' contains 0 textures in the active VFS (check folder spelling or packed files).",
+                        abs_str,
+                        rfa_str,
+                        rfa_mem,
+                    )
+                )
 
     def _validate_menu_textures(self) -> None:
         """Validate game.setLoadPicture and game.setServerInfoIcon paths (resolved relative to Menu/Texture/)."""

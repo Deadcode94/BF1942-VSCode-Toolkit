@@ -580,6 +580,33 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertIsNotNone(resolved)
             self.assertTrue(resolved.layer.startswith("FOREIGN_LEVEL:"))
 
+    def test_alternative_path_empty_folder_warning(self) -> None:
+        """Warn on empty level-specific alternativePath, never on Texture/Europe or populated folders."""
+        from Scripts.tools import bf42_tool
+
+        with tempfile.TemporaryDirectory() as td:
+            lvl = Path(td) / "AltMap"
+            (lvl / "Texture").mkdir(parents=True)
+            (lvl / "Texture" / "custom_tank.dds").write_bytes(b"DDS ")
+            (lvl / "Init.con").write_text(
+                "\n".join([
+                    "textureManager.alternativePath Texture/Europe",
+                    "textureManager.alternativePath bf1942/levels/AltMap/Texture",
+                    "textureManager.alternativePath bf1942/levels/AltMap/MissingTex",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            vfs = bf42_tool.VFSIndex(level_dir=lvl)
+            analyzer = bf42_tool.BF42Analyzer(vfs)
+            analyzer.load_level()
+            analyzer.validate_references()
+
+            empty_diags = [d for d in analyzer.diagnostics if d.code == "EMPTY_ALTERNATIVE_PATH"]
+            self.assertEqual(len(empty_diags), 1)
+            self.assertEqual(empty_diags[0].line_no, 3)
+            self.assertIn("MissingTex", empty_diags[0].message)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

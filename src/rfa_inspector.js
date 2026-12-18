@@ -90,7 +90,7 @@ function escapeHtml(text) {
         .replace(/"/g, "&quot;");
 }
 
-function buildInspectorHtml(webview, rfaPath, payload, errorMessage) {
+function buildInspectorHtml(webview, rfaPath, payload, errorMessage, initialFilter = "") {
     const nonce = crypto.randomBytes(16).toString("hex");
     const archiveName = path.basename(rfaPath);
     const entries = (payload && Array.isArray(payload.entries)) ? payload.entries : [];
@@ -240,7 +240,7 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage) {
 </div>
 ${errorBlock}
 <div class="controls">
-    <input id="filter" type="text" placeholder="Filter internal paths (e.g. Objects.con, Colt, Init, .ssc, .rs, .rcm)..." autofocus />
+    <input id="filter" type="text" value="${escapeHtml(initialFilter || "")}" placeholder="Filter internal paths (e.g. Objects.con, Colt, Init, .ssc, .rs, .rcm)..." autofocus />
     <div class="chips" id="chips">
         <button class="chip active" data-cat="all">All</button>
         <button class="chip" data-cat="con">.con / .inc</button>
@@ -326,6 +326,13 @@ ${errorBlock}
         render();
     });
     filterEl.addEventListener("input", render);
+    window.addEventListener("message", (ev) => {
+        const m = ev.data;
+        if (m && m.type === "setFilter" && typeof m.value === "string") {
+            filterEl.value = m.value;
+            render();
+        }
+    });
 
     const stackBtn = document.getElementById("btn-merged-stack");
     if (stackBtn) {
@@ -454,7 +461,7 @@ function listMergedLevelsForMod(gameInstallPath, modFolder, cascade) {
     return results;
 }
 
-function buildMergedStackHtml(levelName, modName, payload, errorMessage) {
+function buildMergedStackHtml(levelName, modName, payload, errorMessage, initialFilter = "") {
     const nonce = crypto.randomBytes(16).toString("hex");
     const archives = (payload && Array.isArray(payload.archives)) ? payload.archives : [];
     const entries = (payload && Array.isArray(payload.entries)) ? payload.entries : [];
@@ -647,7 +654,7 @@ function buildMergedStackHtml(levelName, modName, payload, errorMessage) {
 </div>
 ${errorBlock}
 <div class="controls">
-    <input id="filter" type="text" placeholder="Filter level files (e.g. Init.con, ObjectSpawns, Conquest/, .rcm, .dds)..." autofocus />
+    <input id="filter" type="text" value="${escapeHtml(initialFilter || "")}" placeholder="Filter level files (e.g. Init.con, ObjectSpawns, Conquest/, .rcm, .dds)..." autofocus />
     <div class="chips" id="chips">
         <button class="chip active" data-cat="all">All</button>
         ${patchedCount > 0 ? `<button class="chip chip-patch" data-cat="patched">Patched Only (${patchedCount})</button>` : ""}
@@ -673,6 +680,12 @@ ${errorBlock}
         const m = ev.data;
         if (m && m.type === "persistState" && m.state) {
             try { vscode.setState(m.state); } catch (_e) {}
+        } else if (m && m.type === "setFilter" && typeof m.value === "string") {
+            const inp = document.getElementById("filter");
+            if (inp) {
+                inp.value = m.value;
+                render();
+            }
         }
     });
     vscode.postMessage({ type: "ready" });
@@ -778,6 +791,13 @@ ${errorBlock}
         render();
     });
     filterEl.addEventListener("input", render);
+    window.addEventListener("message", (ev) => {
+        const m = ev.data;
+        if (m && m.type === "setFilter" && typeof m.value === "string") {
+            filterEl.value = m.value;
+            render();
+        }
+    });
 
     const checkBtn = document.getElementById("btn-check-level");
     const checkStatus = document.getElementById("check-status");
@@ -816,6 +836,10 @@ ${errorBlock}
 }
 
 function registerRfaInspector(vscode, context, vfsCtrl) {
+    const pendingRfaFilter = new Map();
+    const activeCustomPanels = new Map();
+    const activeMergedPanels = new Map();
+
     async function listRfaEntries(rfaPath) {
         const cfg = vfsCtrl.getEffectiveConfig();
         const args = [];
@@ -843,6 +867,15 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         },
         async resolveCustomEditor(document, webviewPanel) {
             const rfaPath = document.uri.fsPath;
+            const normKey = path.resolve(rfaPath).toLowerCase();
+            const initialFilter = pendingRfaFilter.get(normKey) || "";
+            pendingRfaFilter.delete(normKey);
+            activeCustomPanels.set(normKey, webviewPanel);
+            webviewPanel.onDidDispose(() => {
+                if (activeCustomPanels.get(normKey) === webviewPanel) {
+                    activeCustomPanels.delete(normKey);
+                }
+            });
             webviewPanel.webview.options = { enableScripts: true };
             webviewPanel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Loading ${escapeHtml(path.basename(rfaPath))}...</body></html>`;
 
@@ -860,7 +893,8 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                 webviewPanel.webview,
                 rfaPath,
                 result.ok ? result.payload : null,
-                result.ok ? "" : result.error
+                result.ok ? "" : result.error,
+                initialFilter
             );
 
             const layerTag = path.basename(rfaPath, path.extname(rfaPath));
@@ -1026,9 +1060,21 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         return { ok: true, payload };
     }
 
-    async function populateMergedStackPanel(panel, { levelName, modName, explicitRfas }) {
+    async function populateMergedStackPanel(panel, { levelName, modName, explicitRfas, initialFilter }) {
         const displayName = levelName || (explicitRfas && explicitRfas[0] ? path.basename(explicitRfas[0], ".rfa") : "Level");
-        const persistPayload = { levelName: levelName || "", modName: modName || "bf1942", explicitRfas: Array.isArray(explicitRfas) ? explicitRfas : null };
+        const persistPayload = {
+            levelName: levelName || "",
+            modName: modName || "bf1942",
+            explicitRfas: Array.isArray(explicitRfas) ? explicitRfas : null,
+            initialFilter: initialFilter || ""
+        };
+        const stackKey = `${(modName || "bf1942").toLowerCase()}::${displayName.toLowerCase()}`;
+        activeMergedPanels.set(stackKey, panel);
+        panel.onDidDispose(() => {
+            if (activeMergedPanels.get(stackKey) === panel) {
+                activeMergedPanels.delete(stackKey);
+            }
+        });
         panel.title = `BF1942 Level VFS: ${displayName}`;
         panel.webview.options = { enableScripts: true };
         panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Merging VFS archive stack for ${escapeHtml(displayName)}...</body></html>`;
@@ -1095,19 +1141,70 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
             displayName,
             modName || "bf1942",
             result.ok ? result.payload : null,
-            result.ok ? "" : result.error
+            result.ok ? "" : result.error,
+            initialFilter || ""
         );
     }
 
-    async function openMergedStackPanel({ levelName, modName, explicitRfas }) {
+    async function openMergedStackPanel({ levelName, modName, explicitRfas, initialFilter }) {
         const displayName = levelName || (explicitRfas && explicitRfas[0] ? path.basename(explicitRfas[0], ".rfa") : "Level");
+        const stackKey = `${(modName || "bf1942").toLowerCase()}::${displayName.toLowerCase()}`;
+        const existing = activeMergedPanels.get(stackKey);
+        if (existing) {
+            existing.reveal(vscode.ViewColumn.Active);
+            if (typeof initialFilter === "string") {
+                existing.webview.postMessage({ type: "setFilter", value: initialFilter });
+            }
+            return;
+        }
         const panel = vscode.window.createWebviewPanel(
             "bf1942.levelVfsInspector",
             `BF1942 Level VFS: ${displayName}`,
             vscode.ViewColumn.Active,
             { enableScripts: true, retainContextWhenHidden: true }
         );
-        await populateMergedStackPanel(panel, { levelName, modName, explicitRfas });
+        await populateMergedStackPanel(panel, { levelName, modName, explicitRfas, initialFilter });
+    }
+
+    async function openRfaWithFilter(rfaPath, initialFilter) {
+        const resolved = path.resolve(rfaPath);
+        const key = resolved.toLowerCase();
+        const existing = activeCustomPanels.get(key);
+        if (existing) {
+            existing.reveal(vscode.ViewColumn.Active);
+            if (typeof initialFilter === "string") {
+                existing.webview.postMessage({ type: "setFilter", value: initialFilter });
+            }
+            return;
+        }
+        if (initialFilter) {
+            pendingRfaFilter.set(key, initialFilter);
+        }
+        await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(resolved), RFA_INSPECTOR_VIEW_TYPE);
+    }
+
+    async function openVfsFolderCommand(arg) {
+        if (!arg || typeof arg !== "object") return;
+        if (arg.absDir && fs.existsSync(arg.absDir)) {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(arg.absDir));
+            return;
+        }
+        if (arg.isLevelFolder && arg.levelName) {
+            await openMergedStackPanel({
+                levelName: arg.levelName,
+                modName: arg.modName || vfsCtrl.getActiveMod() || "bf1942",
+                explicitRfas: null,
+                initialFilter: arg.filterPrefix || ""
+            });
+            return;
+        }
+        if (arg.rfaPath && fs.existsSync(arg.rfaPath)) {
+            await openRfaWithFilter(arg.rfaPath, arg.filterPrefix || "");
+            return;
+        }
+        vscode.window.showInformationMessage(
+            `BF1942 VFS folder '${arg.rawPath || arg.filterPrefix || ""}' has 0 files in the active VFS.`
+        );
     }
 
     // 3. Command: BF1942: Inspect Merged Level VFS (.rfa Stack)...
@@ -1193,7 +1290,8 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                 await populateMergedStackPanel(webviewPanel, {
                     levelName: savedState.levelName || "",
                     modName: savedState.modName || "bf1942",
-                    explicitRfas: Array.isArray(savedState.explicitRfas) ? savedState.explicitRfas : null
+                    explicitRfas: Array.isArray(savedState.explicitRfas) ? savedState.explicitRfas : null,
+                    initialFilter: savedState.initialFilter || ""
                 });
             } else {
                 webviewPanel.dispose();
@@ -1202,7 +1300,8 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
     });
     const subCmd = vscode.commands.registerCommand("bf1942.openFromRfa", openFromRfaCommand);
     const subStackCmd = vscode.commands.registerCommand("bf1942.inspectLevelVfs", inspectLevelVfsCommand);
-    context.subscriptions.push(subEditor, subStackSerializer, subCmd, subStackCmd);
+    const subFolderCmd = vscode.commands.registerCommand("bf1942.openVfsFolder", openVfsFolderCommand);
+    context.subscriptions.push(subEditor, subStackSerializer, subCmd, subStackCmd, subFolderCmd);
 }
 
 module.exports = {
