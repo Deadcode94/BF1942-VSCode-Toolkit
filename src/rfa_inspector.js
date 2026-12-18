@@ -396,8 +396,8 @@ ${errorBlock}
         const frag = document.createDocumentFragment();
         for (const it of shown) {
             const tr = document.createElement("tr");
-            const isImg = /\.(?:dds|tga|bmp|png)$/i.test(it.p);
-            const isWav = /\.wav$/i.test(it.p);
+            const isImg = /\\.(?:dds|tga|bmp|png)$/i.test(it.p);
+            const isWav = /\\.wav$/i.test(it.p);
             const isMedia = !it.t && (isImg || isWav);
             tr.className = (it.t || isMedia) ? "clickable" : "dim";
             if (isImg) tr.title = "Click to preview image (" + it.p + ")";
@@ -974,8 +974,8 @@ ${errorBlock}
         const frag = document.createDocumentFragment();
         for (const e of shown) {
             const tr = document.createElement("tr");
-            const isImg = /\.(?:dds|tga|bmp|png)$/i.test(e.p);
-            const isWav = /\.wav$/i.test(e.p);
+            const isImg = /\\.(?:dds|tga|bmp|png)$/i.test(e.p);
+            const isWav = /\\.wav$/i.test(e.p);
             const isMedia = !e.t && (isImg || isWav);
             if (e.t) {
                 tr.className = "clickable";
@@ -1174,6 +1174,10 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
             );
 
             const layerTag = path.basename(rfaPath, path.extname(rfaPath));
+            const detectedLevelName = (result.ok && result.payload && Array.isArray(result.payload.entries))
+                ? detectLevelNameFromEntries(result.payload.entries)
+                : "";
+            const isLevelArchive = Boolean(detectedLevelName);
             webviewPanel.webview.onDidReceiveMessage(async (msg) => {
                 if (!msg || typeof msg !== "object") return;
                 if (msg.type === "openMember" && msg.member) {
@@ -1187,7 +1191,7 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                         relPath: msg.member,
                         layer: layerTag,
                         isLevelFolder: isLevelArchive,
-                        levelName: isLevelArchive ? stem : "",
+                        levelName: isLevelArchive ? (detectedLevelName || stem) : "",
                         modName: vfsCtrl.getActiveMod() || "bf1942"
                     });
                 } else if (msg.type === "openMergedStack") {
