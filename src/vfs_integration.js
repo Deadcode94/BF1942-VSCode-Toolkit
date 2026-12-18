@@ -3,7 +3,7 @@
 const cp = require("child_process");
 const fs = require("fs");
 const path = require("path");
-const { showAuditReportPanel } = require("./audit_report");
+const { showAuditReportPanel, attachAuditReportPanel } = require("./audit_report");
 const { createConfigPanelController } = require("./config_panel");
 const backupMgr = require("./backup_manager");
 
@@ -2720,28 +2720,7 @@ function createVfsController(vscode, context) {
                     applyAuditDiagnosticList(payload.results[0].diagnostics || []);
                 }
 
-                showAuditReportPanel(vscode, payload, {
-                    openLocation: async (loc) => {
-                        if (!state.hasAuditProblems && Array.isArray(loc.levelDiagnostics) && loc.levelDiagnostics.length > 0) {
-                            applyDiagnosticList(loc.levelDiagnostics);
-                        }
-                        await openAuditLocation(loc, vscode.ViewColumn.Active);
-                    },
-                    sendToProblems: async (diags) => {
-                        const fileCount = applyAuditDiagnosticList(diags);
-                        vscode.window.showInformationMessage(
-                            `BF1942: Pinned ${Array.isArray(diags) ? diags.length : 0} Audit finding(s) across ${fileCount} file(s) to the Problems panel. They will stay while you click through files and update live as you save.`
-                        );
-                    },
-                    clearAuditProblems: async () => {
-                        clearAuditProblemsCommand();
-                    },
-                    exportMarkdown: async () => {
-                        const md = formatAuditMarkdownReport(payload);
-                        const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
-                        await vscode.window.showTextDocument(doc, { preview: false });
-                    }
-                });
+                showAuditReportPanel(vscode, payload, makeAuditReportCallbacks(payload));
             }
         );
     }
@@ -2895,18 +2874,46 @@ function createVfsController(vscode, context) {
         }
     }
 
-    // Read-only bf1942-rfa:// content provider
-    const rfaContentProvider = {
-        async provideTextDocumentContent(uri) {
-            const parsed = parseRfaUriQuery(uri.query);
-            if (!parsed) {
-                return `rem Invalid BF1942 RFA URI: ${uri.toString()}\n`;
+    function makeAuditReportCallbacks(payload) {
+        return {
+            openLocation: async (loc) => {
+                if (!state.hasAuditProblems && Array.isArray(loc.levelDiagnostics) && loc.levelDiagnostics.length > 0) {
+                    applyDiagnosticList(loc.levelDiagnostics);
+                }
+                await openAuditLocation(loc, vscode.ViewColumn.Active);
+            },
+            sendToProblems: async (diags) => {
+                const fileCount = applyAuditDiagnosticList(diags);
+                vscode.window.showInformationMessage(
+                    `BF1942: Pinned ${Array.isArray(diags) ? diags.length : 0} Audit finding(s) across ${fileCount} file(s) to the Problems panel. They will stay while you click through files and update live as you save.`
+                );
+            },
+            clearAuditProblems: async () => {
+                clearAuditProblemsCommand();
+            },
+            exportMarkdown: async () => {
+                const md = formatAuditMarkdownReport(payload);
+                const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
+                await vscode.window.showTextDocument(doc, { preview: false });
             }
-            const cacheKey = `${parsed.rfaPath}::${parsed.rfaMember.toLowerCase()}`;
-            if (state.rfaContentCache.has(cacheKey)) {
-                return state.rfaContentCache.get(cacheKey);
-            }
+        };
+    }
 
+    // Read-only bf1942-rfa:// FileSystemProvider (survives Reload Window via onFileSystem:bf1942-rfa
+    // and keeps the door open for future opt-in writeFile / delta-patch support)
+    const rfaChangeEmitter = new vscode.EventEmitter();
+    const rfaInFlightReads = new Map();
+
+    async function readRfaMemberBytes(parsed) {
+        const cacheKey = `${parsed.rfaPath}::${parsed.rfaMember.toLowerCase()}`;
+        if (state.rfaContentCache.has(cacheKey)) {
+            return state.rfaContentCache.get(cacheKey);
+        }
+        if (rfaInFlightReads.has(cacheKey)) {
+            return await rfaInFlightReads.get(cacheKey);
+        }
+
+        const p = (async () => {
             const cfg = getEffectiveConfig();
             const args = [];
             if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
@@ -2914,11 +2921,76 @@ function createVfsController(vscode, context) {
             args.push("rfa-read", parsed.rfaPath, parsed.rfaMember);
 
             const res = await execTool(args);
-            if (res.exitCode !== 0 && !res.stdout) {
-                return `rem Could not read '${parsed.rfaMember}' from '${parsed.rfaPath}'\nrem ${(res.stderr || "RFA engine unavailable").trim()}\n`;
+            const text = (res.exitCode !== 0 && !res.stdout)
+                ? `rem Could not read '${parsed.rfaMember}' from '${parsed.rfaPath}'\nrem ${(res.stderr || "RFA engine unavailable").trim()}\n`
+                : res.stdout;
+            const bytes = Buffer.from(text, "utf8");
+            if (res.exitCode === 0 || res.stdout) {
+                state.rfaContentCache.set(cacheKey, bytes);
             }
-            state.rfaContentCache.set(cacheKey, res.stdout);
-            return res.stdout;
+            return bytes;
+        })();
+
+        rfaInFlightReads.set(cacheKey, p);
+        try {
+            return await p;
+        } finally {
+            rfaInFlightReads.delete(cacheKey);
+        }
+    }
+
+    const rfaFileSystemProvider = {
+        onDidChangeFile: rfaChangeEmitter.event,
+        watch() {
+            return new vscode.Disposable(() => {});
+        },
+        async stat(uri) {
+            const parsed = parseRfaUriQuery(uri.query);
+            if (!parsed) {
+                throw vscode.FileSystemError.FileNotFound(uri);
+            }
+            let ctime = 0;
+            let mtime = 0;
+            try {
+                const st = fs.statSync(parsed.rfaPath);
+                ctime = st.ctimeMs || 0;
+                mtime = st.mtimeMs || 0;
+            } catch (_err) {
+                throw vscode.FileSystemError.FileNotFound(uri);
+            }
+            const bytes = await readRfaMemberBytes(parsed);
+            return {
+                type: vscode.FileType.File,
+                ctime,
+                mtime,
+                size: bytes.byteLength,
+                permissions: vscode.FilePermission ? vscode.FilePermission.Readonly : 1
+            };
+        },
+        readDirectory() {
+            return [];
+        },
+        createDirectory() {
+            throw vscode.FileSystemError.NoPermissions("BF1942 RFA archives are read-only.");
+        },
+        async readFile(uri) {
+            const parsed = parseRfaUriQuery(uri.query);
+            if (!parsed) {
+                throw vscode.FileSystemError.FileNotFound(uri);
+            }
+            if (!fs.existsSync(parsed.rfaPath)) {
+                throw vscode.FileSystemError.FileNotFound(uri);
+            }
+            return await readRfaMemberBytes(parsed);
+        },
+        writeFile() {
+            throw vscode.FileSystemError.NoPermissions("BF1942 RFA archives are read-only.");
+        },
+        delete() {
+            throw vscode.FileSystemError.NoPermissions("BF1942 RFA archives are read-only.");
+        },
+        rename() {
+            throw vscode.FileSystemError.NoPermissions("BF1942 RFA archives are read-only.");
         }
     };
 
@@ -2971,7 +3043,24 @@ function createVfsController(vscode, context) {
     }
 
     // --- Subscriptions ---
-    const subRfaProvider = vscode.workspace.registerTextDocumentContentProvider(RFA_URI_SCHEME, rfaContentProvider);
+    const subRfaProvider = vscode.workspace.registerFileSystemProvider(RFA_URI_SCHEME, rfaFileSystemProvider, {
+        isCaseSensitive: false,
+        isReadonly: true
+    });
+    const subConfigSerializer = vscode.window.registerWebviewPanelSerializer("bf1942.configPanel", {
+        async deserializeWebviewPanel(webviewPanel) {
+            ensureConfigPanel().revive(webviewPanel);
+        }
+    });
+    const subAuditSerializer = vscode.window.registerWebviewPanelSerializer("bf1942.auditReport", {
+        async deserializeWebviewPanel(webviewPanel, savedState) {
+            if (savedState && savedState.report) {
+                attachAuditReportPanel(vscode, webviewPanel, savedState.report, makeAuditReportCallbacks(savedState.report));
+            } else {
+                webviewPanel.dispose();
+            }
+        }
+    });
     const subCmdConfig = vscode.commands.registerCommand("bf1942.configurePaths", () => configurePathsWizard(false));
     const subCmdMod = vscode.commands.registerCommand("bf1942.selectMod", selectModCommand);
     const subCmdCheck = vscode.commands.registerCommand("bf1942.checkLevel", () => runCheck(null, { silent: false }));
@@ -3054,8 +3143,9 @@ function createVfsController(vscode, context) {
     });
 
     context.subscriptions.push(
-        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem,
-        subRfaProvider, subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdClearAudit, subCmdBrowse,
+        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter,
+        subRfaProvider, subConfigSerializer, subAuditSerializer,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdClearAudit, subCmdBrowse,
         subCmdOpenRfaLink, subCmdRevealAsset, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );

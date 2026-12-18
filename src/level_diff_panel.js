@@ -472,6 +472,9 @@ function buildLevelDiffHtml(nonce) {
     window.addEventListener("message", (event) => {
         const msg = event.data;
         if (msg && msg.type === "diffData" && msg.data) {
+            if (msg.meta) {
+                try { vscode.setState({ meta: msg.meta }); } catch (_e) {}
+            }
             render(msg.data);
         }
     });
@@ -483,22 +486,19 @@ function buildLevelDiffHtml(nonce) {
 </html>`;
 }
 
-function showLevelDiffPanel(vscode, meta, diffPayload, callbacks) {
+function attachLevelDiffPanel(vscode, panel, meta, diffPayload, callbacks) {
     const nonce = crypto.randomBytes(16).toString("hex");
     let currentMeta = meta;
     let currentDiff = diffPayload;
 
-    const panel = vscode.window.createWebviewPanel(
-        "bf1942.levelDiffPanel",
-        `BF1942 Diff: ${meta.levelName}`,
-        vscode.ViewColumn.Active,
-        { enableScripts: true, retainContextWhenHidden: true }
-    );
+    panel.title = `BF1942 Diff: ${meta.levelName}`;
+    panel.webview.options = { enableScripts: true };
     panel.webview.html = buildLevelDiffHtml(nonce);
 
     function pushData() {
         panel.webview.postMessage({
             type: "diffData",
+            meta: currentMeta,
             data: prepareDiffViewData(currentMeta, currentDiff)
         });
     }
@@ -549,10 +549,21 @@ function showLevelDiffPanel(vscode, meta, diffPayload, callbacks) {
     return panel;
 }
 
+function showLevelDiffPanel(vscode, meta, diffPayload, callbacks) {
+    const panel = vscode.window.createWebviewPanel(
+        "bf1942.levelDiffPanel",
+        `BF1942 Diff: ${meta.levelName}`,
+        vscode.ViewColumn.Active,
+        { enableScripts: true, retainContextWhenHidden: true }
+    );
+    return attachLevelDiffPanel(vscode, panel, meta, diffPayload, callbacks);
+}
+
 module.exports = {
     isTextAssetPath,
     stripVfsPrefix,
     prepareDiffViewData,
     buildLevelDiffHtml,
+    attachLevelDiffPanel,
     showLevelDiffPanel
 };

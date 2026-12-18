@@ -439,6 +439,7 @@ function buildConfigPanelHtml(nonce) {
 <script nonce="${nonce}">
 (function () {
     const vscode = acquireVsCodeApi();
+    try { vscode.setState({ view: "bf1942.configPanel" }); } catch (_e) {}
 
     function setBadge(el, tone, text) {
         el.className = "badge badge-" + tone;
@@ -608,24 +609,17 @@ function createConfigPanelController(vscode, context, handlers) {
     });
     context.subscriptions.push(cfgWatcher);
 
-    function open() {
-        if (panel) {
-            panel.reveal(vscode.ViewColumn.Active);
-            pushState();
-            return;
-        }
-
+    function attachPanel(targetPanel) {
+        panel = targetPanel;
+        panel.title = "BF1942: Configuration & Storage";
+        panel.webview.options = { enableScripts: true };
         const nonce = crypto.randomBytes(16).toString("hex");
-        panel = vscode.window.createWebviewPanel(
-            "bf1942.configPanel",
-            "BF1942: Configuration & Storage",
-            vscode.ViewColumn.Active,
-            { enableScripts: true, retainContextWhenHidden: true }
-        );
         panel.webview.html = buildConfigPanelHtml(nonce);
 
         panel.onDidDispose(() => {
-            panel = null;
+            if (panel === targetPanel) {
+                panel = null;
+            }
         });
 
         panel.webview.onDidReceiveMessage(async (msg) => {
@@ -683,7 +677,30 @@ function createConfigPanelController(vscode, context, handlers) {
         });
     }
 
-    return { open, pushState };
+    function open() {
+        if (panel) {
+            panel.reveal(vscode.ViewColumn.Active);
+            pushState();
+            return;
+        }
+
+        const newPanel = vscode.window.createWebviewPanel(
+            "bf1942.configPanel",
+            "BF1942: Configuration & Storage",
+            vscode.ViewColumn.Active,
+            { enableScripts: true, retainContextWhenHidden: true }
+        );
+        attachPanel(newPanel);
+    }
+
+    function revive(existingPanel) {
+        if (panel && panel !== existingPanel) {
+            try { panel.dispose(); } catch (_e) {}
+        }
+        attachPanel(existingPanel);
+    }
+
+    return { open, revive, pushState };
 }
 
 module.exports = {

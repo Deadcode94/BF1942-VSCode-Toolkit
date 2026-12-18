@@ -985,17 +985,22 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
             sourceDir,
             vfsPrefix,
             baseRfas,
-            baseDirPath
+            baseDirPath,
+            curModRoot: curModRoot || ""
         };
 
-        levelDiffPanel.showLevelDiffPanel(vscode, initialMeta, diffPayload, {
+        levelDiffPanel.showLevelDiffPanel(vscode, initialMeta, diffPayload, makeLevelDiffCallbacks(initialMeta));
+    }
+
+    function makeLevelDiffCallbacks(initialMeta) {
+        return {
             async onRefresh() {
                 const freshCfg = vfsCtrl.getEffectiveConfig();
-                const freshStack = baseDirPath
-                    ? findMatchingArchiveStack(baseDirPath, baseLevelName)
-                    : baseRfas;
-                const effectiveStack = freshStack.length > 0 ? freshStack : baseRfas;
-                const refreshedDiff = await runRfaDiff(freshCfg, sourceDir, vfsPrefix, effectiveStack);
+                const freshStack = initialMeta.baseDirPath
+                    ? findMatchingArchiveStack(initialMeta.baseDirPath, initialMeta.levelName)
+                    : initialMeta.baseRfas;
+                const effectiveStack = freshStack.length > 0 ? freshStack : initialMeta.baseRfas;
+                const refreshedDiff = await runRfaDiff(freshCfg, initialMeta.sourceDir, initialMeta.vfsPrefix, effectiveStack);
                 if (!refreshedDiff || refreshedDiff.ok === false) {
                     vscode.window.showErrorMessage(`BF1942 Level Diff refresh failed: ${(refreshedDiff && refreshedDiff.error) || "Unknown error"}`);
                     return null;
@@ -1016,10 +1021,10 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
                     baseRfas: curMeta.baseRfas,
                     gameSubdirParts: ["bf1942", "levels"],
                     suggestedName,
-                    curModRoot
+                    curModRoot: curMeta.curModRoot || vfsCtrl.getCurrentModRoot()
                 });
             }
-        });
+        };
     }
 
     // --- Command 3: BF1942: Manage / Clean Backups... ---
@@ -1661,6 +1666,28 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         };
     }
 
+    const subDiffSerializer = vscode.window.registerWebviewPanelSerializer("bf1942.levelDiffPanel", {
+        async deserializeWebviewPanel(webviewPanel, savedState) {
+            const meta = savedState && savedState.meta;
+            if (!meta || !meta.sourceDir || !meta.vfsPrefix || !Array.isArray(meta.baseRfas) || meta.baseRfas.length === 0) {
+                webviewPanel.dispose();
+                return;
+            }
+            const freshCfg = vfsCtrl.getEffectiveConfig();
+            const freshStack = meta.baseDirPath
+                ? findMatchingArchiveStack(meta.baseDirPath, meta.levelName)
+                : meta.baseRfas;
+            const effectiveStack = freshStack.length > 0 ? freshStack : meta.baseRfas;
+            const refreshedDiff = await runRfaDiff(freshCfg, meta.sourceDir, meta.vfsPrefix, effectiveStack);
+            if (!refreshedDiff || refreshedDiff.ok === false) {
+                webviewPanel.dispose();
+                return;
+            }
+            const nextMeta = Object.assign({}, meta, { baseRfas: effectiveStack });
+            levelDiffPanel.attachLevelDiffPanel(vscode, webviewPanel, nextMeta, refreshedDiff, makeLevelDiffCallbacks(nextMeta));
+        }
+    });
+
     const subPackLevel = vscode.commands.registerCommand("bf1942.packLevel", packLevelCommand);
     const subDiffLevel = vscode.commands.registerCommand("bf1942.diffLevel", diffLevelCommand);
     const subPackPatch = vscode.commands.registerCommand("bf1942.packPatch", packPatchCommand);
@@ -1669,7 +1696,7 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
     const subManageBackups = vscode.commands.registerCommand("bf1942.manageBackups", manageBackupsCommand);
     const subShowOpLog = vscode.commands.registerCommand("bf1942.showOperationLog", showOperationLogCommand);
 
-    context.subscriptions.push(subPackLevel, subDiffLevel, subPackPatch, subPackMod, subCompileXml, subManageBackups, subShowOpLog);
+    context.subscriptions.push(subDiffSerializer, subPackLevel, subDiffLevel, subPackPatch, subPackMod, subCompileXml, subManageBackups, subShowOpLog);
 
     return {
         configureBackupsMenu,

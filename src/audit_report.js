@@ -362,6 +362,13 @@ function buildAuditReportHtml(report) {
 (function () {
     const vscode = acquireVsCodeApi();
     const DATA = ${safeJson};
+    window.addEventListener("message", (ev) => {
+        const m = ev.data;
+        if (m && m.type === "persistState" && m.state) {
+            try { vscode.setState(m.state); } catch (_e) {}
+        }
+    });
+    vscode.postMessage({ type: "ready" });
     let activeFilter = "all";
     let searchTerm = "";
     const expandedLimits = Object.create(null);
@@ -538,6 +545,35 @@ function buildAuditReportHtml(report) {
 }
 
 /**
+ * Attach HTML and message handlers to a new or revived audit WebviewPanel.
+ */
+function attachAuditReportPanel(vscode, panel, report, callbacks) {
+    const modName = (report && report.mod) || "bf1942";
+    const kind = report && report.audit_kind;
+    const panelTitle = kind === "full-mod"
+        ? `BF1942 Full Mod Audit: ${modName}`
+        : (kind === "mod" ? `BF1942 Mod Audit: ${modName}` : `BF1942 Level Audit: ${modName}`);
+    panel.title = panelTitle;
+    panel.webview.options = { enableScripts: true };
+    panel.webview.html = buildAuditReportHtml(report);
+    panel.webview.onDidReceiveMessage(async (msg) => {
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ready") {
+            panel.webview.postMessage({ type: "persistState", state: { report } });
+        } else if (msg.type === "openLocation" && callbacks && typeof callbacks.openLocation === "function") {
+            await callbacks.openLocation(msg);
+        } else if (msg.type === "sendToProblems" && callbacks && typeof callbacks.sendToProblems === "function") {
+            await callbacks.sendToProblems(msg.diagnostics || []);
+        } else if (msg.type === "clearAuditProblems" && callbacks && typeof callbacks.clearAuditProblems === "function") {
+            await callbacks.clearAuditProblems();
+        } else if (msg.type === "exportMarkdown" && callbacks && typeof callbacks.exportMarkdown === "function") {
+            await callbacks.exportMarkdown();
+        }
+    });
+    return panel;
+}
+
+/**
  * Open an interactive Webview panel for a bf42_tool.py audit-levels report.
  */
 function showAuditReportPanel(vscode, report, callbacks) {
@@ -555,25 +591,13 @@ function showAuditReportPanel(vscode, report, callbacks) {
             retainContextWhenHidden: true
         }
     );
-    panel.webview.html = buildAuditReportHtml(report);
-    panel.webview.onDidReceiveMessage(async (msg) => {
-        if (!msg || typeof msg !== "object") return;
-        if (msg.type === "openLocation" && callbacks && typeof callbacks.openLocation === "function") {
-            await callbacks.openLocation(msg);
-        } else if (msg.type === "sendToProblems" && callbacks && typeof callbacks.sendToProblems === "function") {
-            await callbacks.sendToProblems(msg.diagnostics || []);
-        } else if (msg.type === "clearAuditProblems" && callbacks && typeof callbacks.clearAuditProblems === "function") {
-            await callbacks.clearAuditProblems();
-        } else if (msg.type === "exportMarkdown" && callbacks && typeof callbacks.exportMarkdown === "function") {
-            await callbacks.exportMarkdown();
-        }
-    });
-    return panel;
+    return attachAuditReportPanel(vscode, panel, report, callbacks);
 }
 
 module.exports = {
     shortenDiagnosticFile,
     prepareAuditViewData,
     buildAuditReportHtml,
+    attachAuditReportPanel,
     showAuditReportPanel
 };

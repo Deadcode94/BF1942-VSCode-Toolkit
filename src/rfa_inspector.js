@@ -669,6 +669,13 @@ ${errorBlock}
     const vscode = acquireVsCodeApi();
     const ALL = ${safeData};
     const MULTI_MODS = ${multipleMods ? "true" : "false"};
+    window.addEventListener("message", (ev) => {
+        const m = ev.data;
+        if (m && m.type === "persistState" && m.state) {
+            try { vscode.setState(m.state); } catch (_e) {}
+        }
+    });
+    vscode.postMessage({ type: "ready" });
     let activeCat = "all";
     const filterEl = document.getElementById("filter");
     const rowsEl = document.getElementById("rows");
@@ -1019,14 +1026,11 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         return { ok: true, payload };
     }
 
-    async function openMergedStackPanel({ levelName, modName, explicitRfas }) {
+    async function populateMergedStackPanel(panel, { levelName, modName, explicitRfas }) {
         const displayName = levelName || (explicitRfas && explicitRfas[0] ? path.basename(explicitRfas[0], ".rfa") : "Level");
-        const panel = vscode.window.createWebviewPanel(
-            "bf1942.levelVfsInspector",
-            `BF1942 Level VFS: ${displayName}`,
-            vscode.ViewColumn.Active,
-            { enableScripts: true, retainContextWhenHidden: true }
-        );
+        const persistPayload = { levelName: levelName || "", modName: modName || "bf1942", explicitRfas: Array.isArray(explicitRfas) ? explicitRfas : null };
+        panel.title = `BF1942 Level VFS: ${displayName}`;
+        panel.webview.options = { enableScripts: true };
         panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Merging VFS archive stack for ${escapeHtml(displayName)}...</body></html>`;
 
         const result = await listMergedStackEntries({ levelName, modName, explicitRfas });
@@ -1035,19 +1039,16 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                 vfsCtrl.rememberRfaEntries(a.path, result.payload.entries, path.basename(a.name, ".rfa"));
             }
         }
-        panel.webview.html = buildMergedStackHtml(
-            displayName,
-            modName || "bf1942",
-            result.ok ? result.payload : null,
-            result.ok ? "" : result.error
-        );
-
         const topRfaPath = result.ok && result.payload && Array.isArray(result.payload.archives) && result.payload.archives.length > 0
             ? result.payload.archives[result.payload.archives.length - 1].path
             : (explicitRfas && explicitRfas[0]) || "";
 
         panel.webview.onDidReceiveMessage(async (msg) => {
             if (!msg || typeof msg !== "object") return;
+            if (msg.type === "ready") {
+                panel.webview.postMessage({ type: "persistState", state: persistPayload });
+                return;
+            }
             if (msg.type === "openMember" && msg.rfaPath && msg.member) {
                 const layerTag = msg.rfaName ? path.basename(msg.rfaName, ".rfa") : "LEVEL";
                 await vfsCtrl.openRfaMember(msg.rfaPath, msg.member, layerTag);
@@ -1089,6 +1090,24 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                 }
             }
         });
+
+        panel.webview.html = buildMergedStackHtml(
+            displayName,
+            modName || "bf1942",
+            result.ok ? result.payload : null,
+            result.ok ? "" : result.error
+        );
+    }
+
+    async function openMergedStackPanel({ levelName, modName, explicitRfas }) {
+        const displayName = levelName || (explicitRfas && explicitRfas[0] ? path.basename(explicitRfas[0], ".rfa") : "Level");
+        const panel = vscode.window.createWebviewPanel(
+            "bf1942.levelVfsInspector",
+            `BF1942 Level VFS: ${displayName}`,
+            vscode.ViewColumn.Active,
+            { enableScripts: true, retainContextWhenHidden: true }
+        );
+        await populateMergedStackPanel(panel, { levelName, modName, explicitRfas });
     }
 
     // 3. Command: BF1942: Inspect Merged Level VFS (.rfa Stack)...
@@ -1168,9 +1187,22 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         webviewOptions: { retainContextWhenHidden: true },
         supportsMultipleEditorsPerDocument: false
     });
+    const subStackSerializer = vscode.window.registerWebviewPanelSerializer("bf1942.levelVfsInspector", {
+        async deserializeWebviewPanel(webviewPanel, savedState) {
+            if (savedState && (savedState.levelName || (Array.isArray(savedState.explicitRfas) && savedState.explicitRfas.length > 0))) {
+                await populateMergedStackPanel(webviewPanel, {
+                    levelName: savedState.levelName || "",
+                    modName: savedState.modName || "bf1942",
+                    explicitRfas: Array.isArray(savedState.explicitRfas) ? savedState.explicitRfas : null
+                });
+            } else {
+                webviewPanel.dispose();
+            }
+        }
+    });
     const subCmd = vscode.commands.registerCommand("bf1942.openFromRfa", openFromRfaCommand);
     const subStackCmd = vscode.commands.registerCommand("bf1942.inspectLevelVfs", inspectLevelVfsCommand);
-    context.subscriptions.push(subEditor, subCmd, subStackCmd);
+    context.subscriptions.push(subEditor, subStackSerializer, subCmd, subStackCmd);
 }
 
 module.exports = {

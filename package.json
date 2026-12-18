@@ -10,6 +10,11 @@
     },
     "main": "./src/extension.js",
     "activationEvents": [
+        "onFileSystem:bf1942-rfa",
+        "onWebviewPanel:bf1942.levelVfsInspector",
+        "onWebviewPanel:bf1942.configPanel",
+        "onWebviewPanel:bf1942.auditReport",
+        "onWebviewPanel:bf1942.levelDiffPanel",
         "onLanguage:rust",
         "onLanguage:markdown",
         "workspaceContains:objects",
