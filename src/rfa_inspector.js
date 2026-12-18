@@ -240,7 +240,7 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage, initialFilt
 </div>
 ${errorBlock}
 <div class="controls">
-    <input id="filter" type="text" value="${escapeHtml(initialFilter || "")}" placeholder="Filter internal paths (e.g. Objects.con, Colt, Init, .ssc, .rs, .rcm)..." autofocus />
+    <input id="filter" type="text" value="${escapeHtml(initialFilter || "")}" placeholder="Filter internal paths (e.g. Objects.con, Colt, Init, .ssc, .rs, .rcm)..." />
     <div class="chips" id="chips">
         <button class="chip active" data-cat="all">All</button>
         <button class="chip" data-cat="con">.con / .inc</button>
@@ -264,6 +264,58 @@ ${errorBlock}
     const filterEl = document.getElementById("filter");
     const rowsEl = document.getElementById("rows");
     const countEl = document.getElementById("count-note");
+    const HAS_INITIAL_FILTER = ${initialFilter ? "true" : "false"};
+    let savedScrollY = 0;
+    let scrollSaveTimer = null;
+
+    function saveUiState() {
+        try {
+            const prev = vscode.getState() || {};
+            vscode.setState(Object.assign({}, prev, {
+                scrollY: savedScrollY,
+                filter: filterEl.value || "",
+                activeCat
+            }));
+        } catch (_e) {}
+    }
+
+    function restoreScroll() {
+        if (savedScrollY > 0) {
+            requestAnimationFrame(() => {
+                window.scrollTo(0, savedScrollY);
+                setTimeout(() => window.scrollTo(0, savedScrollY), 40);
+            });
+        }
+    }
+
+    try {
+        const prev = vscode.getState();
+        if (prev && typeof prev === "object") {
+            if (!HAS_INITIAL_FILTER && typeof prev.filter === "string") {
+                filterEl.value = prev.filter;
+            }
+            if (!HAS_INITIAL_FILTER && typeof prev.activeCat === "string") {
+                activeCat = prev.activeCat;
+                for (const el of document.querySelectorAll(".chip")) {
+                    el.classList.toggle("active", (el.getAttribute("data-cat") || "all") === activeCat);
+                }
+            }
+            if (!HAS_INITIAL_FILTER && typeof prev.scrollY === "number" && prev.scrollY > 0) {
+                savedScrollY = prev.scrollY;
+            }
+        }
+    } catch (_e) {}
+
+    window.addEventListener("scroll", () => {
+        if (document.visibilityState === "hidden") return;
+        savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+        if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
+        scrollSaveTimer = setTimeout(saveUiState, 120);
+    }, { passive: true });
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") restoreScroll();
+    });
+    window.addEventListener("focus", restoreScroll);
 
     function fmtSize(n) {
         if (n < 1024) return n + " B";
@@ -309,6 +361,8 @@ ${errorBlock}
             tr.appendChild(td2);
             if (it.t) {
                 tr.addEventListener("click", () => {
+                    savedScrollY = window.scrollY || document.documentElement.scrollTop || savedScrollY;
+                    saveUiState();
                     vscode.postMessage({ type: "openMember", member: it.p });
                 });
             }
@@ -323,14 +377,26 @@ ${errorBlock}
         for (const el of document.querySelectorAll(".chip")) el.classList.remove("active");
         btn.classList.add("active");
         activeCat = btn.getAttribute("data-cat") || "all";
+        savedScrollY = 0;
         render();
+        window.scrollTo(0, 0);
+        saveUiState();
     });
-    filterEl.addEventListener("input", render);
+    filterEl.addEventListener("input", () => {
+        savedScrollY = 0;
+        render();
+        saveUiState();
+    });
     window.addEventListener("message", (ev) => {
         const m = ev.data;
         if (m && m.type === "setFilter" && typeof m.value === "string") {
             filterEl.value = m.value;
+            savedScrollY = 0;
             render();
+            window.scrollTo(0, 0);
+            saveUiState();
+        } else if (m && m.type === "restoreScroll") {
+            restoreScroll();
         }
     });
 
@@ -371,6 +437,7 @@ ${errorBlock}
         checkStatus.textContent = "Done: " + errs + " error(s), " + warns + " warning(s) — open any .con below to view squigglies.";
     });
     render();
+    restoreScroll();
 </script>
 </body>
 </html>`;
@@ -654,7 +721,7 @@ function buildMergedStackHtml(levelName, modName, payload, errorMessage, initial
 </div>
 ${errorBlock}
 <div class="controls">
-    <input id="filter" type="text" value="${escapeHtml(initialFilter || "")}" placeholder="Filter level files (e.g. Init.con, ObjectSpawns, Conquest/, .rcm, .dds)..." autofocus />
+    <input id="filter" type="text" value="${escapeHtml(initialFilter || "")}" placeholder="Filter level files (e.g. Init.con, ObjectSpawns, Conquest/, .rcm, .dds)..." />
     <div class="chips" id="chips">
         <button class="chip active" data-cat="all">All</button>
         ${patchedCount > 0 ? `<button class="chip chip-patch" data-cat="patched">Patched Only (${patchedCount})</button>` : ""}
@@ -676,23 +743,78 @@ ${errorBlock}
     const vscode = acquireVsCodeApi();
     const ALL = ${safeData};
     const MULTI_MODS = ${multipleMods ? "true" : "false"};
-    window.addEventListener("message", (ev) => {
-        const m = ev.data;
-        if (m && m.type === "persistState" && m.state) {
-            try { vscode.setState(m.state); } catch (_e) {}
-        } else if (m && m.type === "setFilter" && typeof m.value === "string") {
-            const inp = document.getElementById("filter");
-            if (inp) {
-                inp.value = m.value;
-                render();
-            }
-        }
-    });
-    vscode.postMessage({ type: "ready" });
+    const HAS_INITIAL_FILTER = ${initialFilter ? "true" : "false"};
     let activeCat = "all";
     const filterEl = document.getElementById("filter");
     const rowsEl = document.getElementById("rows");
     const countEl = document.getElementById("count-note");
+    let savedScrollY = 0;
+    let scrollSaveTimer = null;
+
+    function saveUiState(extra) {
+        try {
+            const prev = vscode.getState() || {};
+            vscode.setState(Object.assign({}, prev, {
+                scrollY: savedScrollY,
+                filter: filterEl.value || "",
+                activeCat
+            }, extra || {}));
+        } catch (_e) {}
+    }
+
+    function restoreScroll() {
+        if (savedScrollY > 0) {
+            requestAnimationFrame(() => {
+                window.scrollTo(0, savedScrollY);
+                setTimeout(() => window.scrollTo(0, savedScrollY), 40);
+            });
+        }
+    }
+
+    try {
+        const prev = vscode.getState();
+        if (prev && typeof prev === "object") {
+            if (!HAS_INITIAL_FILTER && typeof prev.filter === "string") {
+                filterEl.value = prev.filter;
+            }
+            if (!HAS_INITIAL_FILTER && typeof prev.activeCat === "string") {
+                activeCat = prev.activeCat;
+                for (const el of document.querySelectorAll(".chip")) {
+                    el.classList.toggle("active", (el.getAttribute("data-cat") || "all") === activeCat);
+                }
+            }
+            if (!HAS_INITIAL_FILTER && typeof prev.scrollY === "number" && prev.scrollY > 0) {
+                savedScrollY = prev.scrollY;
+            }
+        }
+    } catch (_e) {}
+
+    window.addEventListener("scroll", () => {
+        if (document.visibilityState === "hidden") return;
+        savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+        if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
+        scrollSaveTimer = setTimeout(() => saveUiState(), 120);
+    }, { passive: true });
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") restoreScroll();
+    });
+    window.addEventListener("focus", restoreScroll);
+
+    window.addEventListener("message", (ev) => {
+        const m = ev.data;
+        if (m && m.type === "persistState" && m.state) {
+            saveUiState(m.state);
+        } else if (m && m.type === "setFilter" && typeof m.value === "string") {
+            filterEl.value = m.value;
+            savedScrollY = 0;
+            render();
+            window.scrollTo(0, 0);
+            saveUiState({ initialFilter: m.value });
+        } else if (m && m.type === "restoreScroll") {
+            restoreScroll();
+        }
+    });
+    vscode.postMessage({ type: "ready" });
 
     function fmtSize(n) {
         if (n < 1024) return n + " B";
@@ -728,6 +850,8 @@ ${errorBlock}
                 tr.className = "clickable";
                 tr.title = "Open winning VFS version from " + e.wr + " (" + e.p + ")";
                 tr.addEventListener("click", () => {
+                    savedScrollY = window.scrollY || document.documentElement.scrollTop || savedScrollY;
+                    saveUiState();
                     vscode.postMessage({ type: "openMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p });
                 });
             } else {
@@ -788,15 +912,15 @@ ${errorBlock}
         for (const el of document.querySelectorAll(".chip")) el.classList.remove("active");
         btn.classList.add("active");
         activeCat = btn.getAttribute("data-cat") || "all";
+        savedScrollY = 0;
         render();
+        window.scrollTo(0, 0);
+        saveUiState();
     });
-    filterEl.addEventListener("input", render);
-    window.addEventListener("message", (ev) => {
-        const m = ev.data;
-        if (m && m.type === "setFilter" && typeof m.value === "string") {
-            filterEl.value = m.value;
-            render();
-        }
+    filterEl.addEventListener("input", () => {
+        savedScrollY = 0;
+        render();
+        saveUiState();
     });
 
     const checkBtn = document.getElementById("btn-check-level");
@@ -830,6 +954,7 @@ ${errorBlock}
         checkStatus.textContent = "Done: " + errs + " error(s), " + warns + " warning(s) — open any .con below to view squigglies.";
     });
     render();
+    restoreScroll();
 </script>
 </body>
 </html>`;
@@ -871,6 +996,11 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
             const initialFilter = pendingRfaFilter.get(normKey) || "";
             pendingRfaFilter.delete(normKey);
             activeCustomPanels.set(normKey, webviewPanel);
+            webviewPanel.onDidChangeViewState((ev) => {
+                if (ev.webviewPanel.visible) {
+                    webviewPanel.webview.postMessage({ type: "restoreScroll" });
+                }
+            });
             webviewPanel.onDidDispose(() => {
                 if (activeCustomPanels.get(normKey) === webviewPanel) {
                     activeCustomPanels.delete(normKey);
@@ -1070,6 +1200,11 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         };
         const stackKey = `${(modName || "bf1942").toLowerCase()}::${displayName.toLowerCase()}`;
         activeMergedPanels.set(stackKey, panel);
+        panel.onDidChangeViewState((ev) => {
+            if (ev.webviewPanel.visible) {
+                panel.webview.postMessage({ type: "restoreScroll" });
+            }
+        });
         panel.onDidDispose(() => {
             if (activeMergedPanels.get(stackKey) === panel) {
                 activeMergedPanels.delete(stackKey);

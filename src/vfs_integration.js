@@ -663,7 +663,8 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
         },
         { re: /^(\s*SpawnPointManager\.groupIcon\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
         { re: /^(\s*game\.(?:(?:set)?(?:LoadPicture|ServerInfoIcon)|addModServerInfoIcon)\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
-        { re: /^(\s*game\.setBackgroundMusic\s+)("[^"]+"|\S+)/i, kind: "music" },
+        { re: /^(\s*game\.(?:set)?(?:BackgroundMusic|MenuMusicFilename|LoadMusicFilename|WinMusicFilename|LoseMusicFilename|CampaignLoseMusicFilename|DebriefingMusicFilename)\s+)("[^"]+"|\S+)/i, kind: "music" },
+        { re: /^(\s*menu\.setIntroMoviePath\s+\S+\s+)("[^"]+"|\S+)/i, kind: "movie" },
         { re: /^(\s*ObjectTemplate\.(?:set)?Texture\s+)("[^"]+"|\S+)/i, kind: "texture" },
         { re: /^(\s*ObjectTemplate\.set(?:CoronaTexture|FlareTexture)\s+)("[^"]+"|\S+)/i, kind: "texture" },
         { re: /^(\s*ShaderManager\.setTextureParam\s+\S+\s+)("[^"]+"|\S+)/i, kind: "texture" },
@@ -714,6 +715,9 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
             const noExt = cleaned.replace(/\.(?:bik|wav)$/i, "");
             const musicSub = noExt.startsWith("music/") ? noExt : `music/${noExt}`;
             candidates.push(`${musicSub}.bik`, `${musicSub}.wav`, `${noExt}.bik`, `${noExt}.wav`);
+        } else if (rule.kind === "movie") {
+            const noExt = cleaned.replace(/\.bik$/i, "");
+            candidates.push(`${noExt}.bik`);
         } else if (rule.kind === "menuTexture") {
             // BF1942 resolves menu/HUD icons and load pictures relative to Menu/Texture/,
             // and maps .tga references onto baked .dds textures in Menu.rfa (and vice versa).
@@ -778,13 +782,23 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
 }
 
 /**
- * Resolve loose disk Music/*.bik files referenced by game.setBackgroundMusic
- * (BF1942 stores Music/*.bik loose under Mods/<Mod>/Music/ rather than inside .rfa archives).
+ * Resolve loose disk Music/*.bik and Movies/*.bik files referenced by:
+ * - game.setBackgroundMusic / setMenuMusicFilename / setLoadMusicFilename / setWinMusicFilename /
+ *   setLoseMusicFilename / setCampaignLoseMusicFilename / setDebriefingMusicFilename
+ * - menu.setIntroMoviePath <modName> <Mods/Mod/Movies/Intro.bik>
+ * (BF1942 stores Music/*.bik and Movies/*.bik loose under Mods/<Mod>/ rather than inside .rfa archives.)
  */
 function findLooseMusicAsset(lineText, charIndex, gameInstallPath, activeMod, currentModRoot) {
     if (!lineText || /^\s*rem\b/i.test(lineText)) return null;
-    const m = /^(\s*game\.setBackgroundMusic\s+)("[^"]+"|\S+)/i.exec(lineText);
+
+    let kind = "music";
+    let m = /^(\s*game\.(?:set)?(?:BackgroundMusic|MenuMusicFilename|LoadMusicFilename|WinMusicFilename|LoseMusicFilename|CampaignLoseMusicFilename|DebriefingMusicFilename)\s+)("[^"]+"|\S+)/i.exec(lineText);
+    if (!m) {
+        m = /^(\s*menu\.setIntroMoviePath\s+\S+\s+)("[^"]+"|\S+)/i.exec(lineText);
+        if (m) kind = "movie";
+    }
     if (!m) return null;
+
     const rawTok = m[2];
     const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
     const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
@@ -792,6 +806,44 @@ function findLooseMusicAsset(lineText, charIndex, gameInstallPath, activeMod, cu
 
     const cleaned = rawTok.replace(/^"|"$/g, "").replace(/\\/g, "/").replace(/^\/+/, "");
     if (!cleaned) return null;
+
+    const resolveSegments = (baseDir, relPath) => {
+        const parts = relPath.split("/").filter(Boolean);
+        let cur = baseDir;
+        for (let i = 0; i < parts.length; i++) {
+            const hit = findEntryCaseInsensitive(cur, parts[i], i < parts.length - 1);
+            if (!hit) return null;
+            cur = hit;
+        }
+        return cur;
+    };
+
+    if (kind === "movie") {
+        const relVariants = [cleaned];
+        if (!/\.bik$/i.test(cleaned)) relVariants.push(`${cleaned}.bik`);
+        const searchRoots = [];
+        if (gameInstallPath) searchRoots.push({ layer: "GAME", dir: gameInstallPath });
+        if (currentModRoot) searchRoots.push({ layer: `MOD_DEV:${activeMod || "mod"}`, dir: currentModRoot });
+        for (const r of searchRoots) {
+            for (const v of relVariants) {
+                const hit = resolveSegments(r.dir, v);
+                if (hit) {
+                    return {
+                        kind: "movie",
+                        relPath: v.toLowerCase(),
+                        layer: r.layer,
+                        absPath: hit,
+                        rfaPath: "",
+                        rfaMember: "",
+                        start,
+                        end
+                    };
+                }
+            }
+        }
+        return null;
+    }
+
     const stripped = cleaned.replace(/^music\//i, "");
     const relVariants = [stripped];
     if (!/\.(?:bik|wav)$/i.test(stripped)) {
@@ -812,20 +864,13 @@ function findLooseMusicAsset(lineText, charIndex, gameInstallPath, activeMod, cu
         const musicDir = findEntryCaseInsensitive(r.dir, "Music", true);
         if (!musicDir) continue;
         for (const v of relVariants) {
-            const parts = v.split("/").filter(Boolean);
-            let cur = musicDir;
-            let ok = true;
-            for (let i = 0; i < parts.length; i++) {
-                const hit = findEntryCaseInsensitive(cur, parts[i], i < parts.length - 1);
-                if (!hit) { ok = false; break; }
-                cur = hit;
-            }
-            if (ok && cur) {
+            const hit = resolveSegments(musicDir, v);
+            if (hit) {
                 return {
                     kind: "music",
                     relPath: `music/${v.toLowerCase()}`,
                     layer: r.layer,
-                    absPath: cur,
+                    absPath: hit,
                     rfaPath: "",
                     rfaMember: "",
                     start,
