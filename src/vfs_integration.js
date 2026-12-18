@@ -761,12 +761,17 @@ function resolveVfsScriptEntry(symbols, currentRelOrFsPath, rawTarget, levelDir,
         if (parentRel === ".") parentRel = "";
     }
 
-    // 1. Relative to current file's directory in VFS
+    // 1. Relative to current file's directory in VFS (try both raw parentRel and level-prefix-stripped parentRel)
     if (parentRel) {
-        for (const cand of candidates) {
-            const joined = path.posix.normalize(`${parentRel}/${cand}`).replace(/^\.\//, "").toLowerCase();
-            const hit = unpackFile(joined);
-            if (hit) return hit;
+        const parentCandidates = [parentRel];
+        const strippedParent = parentRel.replace(/^bf1942\/levels\/[^/]+(?:\/|$)/i, "");
+        if (strippedParent !== parentRel) parentCandidates.push(strippedParent);
+        for (const pDir of parentCandidates) {
+            for (const cand of candidates) {
+                const joined = path.posix.normalize(pDir ? `${pDir}/${cand}` : cand).replace(/^\.\//, "").toLowerCase();
+                const hit = unpackFile(joined);
+                if (hit) return hit;
+            }
         }
     }
 
@@ -1214,6 +1219,7 @@ function createVfsController(vscode, context) {
         busyText: "",
         activeChild: null,
         rfaContentCache: new Map(),
+        inspectedRfaFiles: new Map(),
         saveTimer: null,
         runSeq: 0
     };
@@ -3178,6 +3184,23 @@ function createVfsController(vscode, context) {
             const doc = await vscode.workspace.openTextDocument(uri);
             await vscode.window.showTextDocument(doc, { preview: false });
         },
+        rememberRfaEntries(rfaPath, entries, layer = "RFA") {
+            if (!rfaPath || !Array.isArray(entries)) return;
+            const key = path.resolve(rfaPath).toLowerCase();
+            const map = new Map();
+            for (const e of entries) {
+                const rawMember = String((e && (e.path || e.member)) || "");
+                if (!rawMember) continue;
+                const norm = rawMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+                const stripped = norm.replace(/^bf1942\/levels\/[^/]+\//i, "");
+                const winPath = (e && e.winner_rfa_path) ? e.winner_rfa_path : rfaPath;
+                const winLayer = (e && e.winner_rfa) ? path.basename(e.winner_rfa, ".rfa") : layer;
+                const rec = { rfaPath: winPath, rfaMember: rawMember, layer: winLayer };
+                map.set(norm, rec);
+                if (stripped && stripped !== norm) map.set(stripped, rec);
+            }
+            state.inspectedRfaFiles.set(key, map);
+        },
         async checkLevelRfa(rfaPath) {
             const rfaInfo = detectModFromRfaPath(rfaPath);
             return runCheck(null, {
@@ -3228,26 +3251,67 @@ function createVfsController(vscode, context) {
             return null;
         },
         resolveVfsLinkUri(document, rawTarget, allowConSuffix) {
-            if (!state.symbols) return null;
             let curPath = "";
             let lvlDir = state.currentLevelDir;
+            let parsedRfa = null;
             if (document.uri.scheme === "file") {
                 curPath = document.uri.fsPath;
                 const det = detectLevelRoot(curPath);
                 if (det) lvlDir = det.levelDir;
             } else if (document.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(document.uri.query);
-                if (parsed) curPath = parsed.rfaMember;
+                parsedRfa = parseRfaUriQuery(document.uri.query);
+                if (parsedRfa) curPath = parsedRfa.rfaMember;
                 lvlDir = null;
             }
-            const entry = resolveVfsScriptEntry(state.symbols, curPath, rawTarget, lvlDir, allowConSuffix);
-            if (!entry) return null;
-            const uri = entryToVsCodeUri(entry);
-            if (!uri) return null;
-            const tip = entry.rfaMember
-                ? `Open from [${entry.layer}] ${path.basename(entry.rfaPath)} :: ${entry.rfaMember} (read-only)`
-                : `Open [${entry.layer}] ${entry.absPath}`;
-            return { uri, tooltip: tip };
+
+            if (state.symbols) {
+                const entry = resolveVfsScriptEntry(state.symbols, curPath, rawTarget, lvlDir, allowConSuffix);
+                if (entry) {
+                    const uri = entryToVsCodeUri(entry);
+                    if (uri) {
+                        const tip = entry.rfaMember
+                            ? `Open from [${entry.layer}] ${path.basename(entry.rfaPath)} :: ${entry.rfaMember} (read-only)`
+                            : `Open [${entry.layer}] ${entry.absPath}`;
+                        return { uri, tooltip: tip };
+                    }
+                }
+            }
+
+            // Fallback for files opened directly from RFA Inspector / Merged Level VFS before running Check & Index Level
+            if (parsedRfa && parsedRfa.rfaPath) {
+                const memMap = state.inspectedRfaFiles.get(path.resolve(parsedRfa.rfaPath).toLowerCase());
+                if (memMap) {
+                    const cleaned = String(rawTarget || "").trim().replace(/^["']+|["']+$/g, "").replace(/\\/g, "/");
+                    const lower = cleaned.toLowerCase();
+                    if (lower && !lower.startsWith("@")) {
+                        const cands = [lower];
+                        if (allowConSuffix && !/\.(?:con|inc|ssc|rs|rcm)$/i.test(lower)) {
+                            cands.push(`${lower}.con`);
+                        }
+                        const normCur = String(parsedRfa.rfaMember || "").replace(/\\/g, "/").replace(/^\/+/, "");
+                        const pRaw = path.posix.dirname(normCur).toLowerCase();
+                        const pStrip = pRaw.replace(/^bf1942\/levels\/[^/]+(?:\/|$)/i, "");
+                        const dirs = [];
+                        if (pRaw && pRaw !== ".") dirs.push(pRaw);
+                        if (pStrip && pStrip !== "." && pStrip !== pRaw) dirs.push(pStrip);
+                        dirs.push("");
+                        for (const d of dirs) {
+                            for (const c of cands) {
+                                const joined = path.posix.normalize(d ? `${d}/${c}` : c).replace(/^\/+/, "").replace(/^\.\//, "").toLowerCase();
+                                const hit = memMap.get(joined) || memMap.get(joined.replace(/^bf1942\/levels\/[^/]+\//i, ""));
+                                if (hit) {
+                                    const uri = vscode.Uri.from(buildRfaUriComponents(hit.rfaPath, hit.rfaMember, hit.layer));
+                                    return {
+                                        uri,
+                                        tooltip: `Open from [${hit.layer}] ${path.basename(hit.rfaPath)} :: ${hit.rfaMember} (read-only)`
+                                    };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return null;
         }
     };
 }

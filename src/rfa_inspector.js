@@ -845,6 +845,9 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
             const siblingStack = findSiblingRfaStack(path.dirname(rfaPath), stem);
             if (result.ok && result.payload) {
                 result.payload.siblingStackCount = siblingStack.length;
+                if (typeof vfsCtrl.rememberRfaEntries === "function") {
+                    vfsCtrl.rememberRfaEntries(rfaPath, result.payload.entries, path.basename(rfaPath, path.extname(rfaPath)));
+                }
             }
             webviewPanel.webview.html = buildInspectorHtml(
                 webviewPanel.webview,
@@ -1027,6 +1030,11 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Merging VFS archive stack for ${escapeHtml(displayName)}...</body></html>`;
 
         const result = await listMergedStackEntries({ levelName, modName, explicitRfas });
+        if (result.ok && result.payload && Array.isArray(result.payload.entries) && typeof vfsCtrl.rememberRfaEntries === "function") {
+            for (const a of (result.payload.archives || [])) {
+                vfsCtrl.rememberRfaEntries(a.path, result.payload.entries, path.basename(a.name, ".rfa"));
+            }
+        }
         panel.webview.html = buildMergedStackHtml(
             displayName,
             modName || "bf1942",
