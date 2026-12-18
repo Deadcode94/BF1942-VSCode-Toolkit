@@ -2474,10 +2474,14 @@ function activate(context) {
     });
 
     const conLinks = vscode.languages.registerDocumentLinkProvider("bf1942", {
-        provideDocumentLinks(document) {
+        async provideDocumentLinks(document, token) {
             const isFile = document.uri.scheme === "file";
             const isRfa = document.uri.scheme === vfsIntegration.RFA_URI_SCHEME;
             if (!isFile && !isRfa) return [];
+            if (typeof vfsCtrl.ensureSymbolsForDocument === "function") {
+                await vfsCtrl.ensureSymbolsForDocument(document, token);
+                if (token && token.isCancellationRequested) return [];
+            }
             const wsFolder = isFile ? vscode.workspace.getWorkspaceFolder(document.uri) : null;
             const wsRoot = wsFolder ? wsFolder.uri.fsPath : null;
             const lines = [];
@@ -2538,10 +2542,14 @@ function activate(context) {
     });
 
     const sscLinks = vscode.languages.registerDocumentLinkProvider("bf1942-ssc", {
-        provideDocumentLinks(document) {
+        async provideDocumentLinks(document, token) {
             const isFile = document.uri.scheme === "file";
             const isRfa = document.uri.scheme === vfsIntegration.RFA_URI_SCHEME;
             if (!isFile && !isRfa) return [];
+            if (typeof vfsCtrl.ensureSymbolsForDocument === "function") {
+                await vfsCtrl.ensureSymbolsForDocument(document, token);
+                if (token && token.isCancellationRequested) return [];
+            }
             const wsFolder = isFile ? vscode.workspace.getWorkspaceFolder(document.uri) : null;
             const wsRoot = wsFolder ? wsFolder.uri.fsPath : null;
             const lines = [];

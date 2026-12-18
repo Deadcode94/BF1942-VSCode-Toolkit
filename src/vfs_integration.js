@@ -1348,6 +1348,7 @@ function createVfsController(vscode, context) {
         rfaContentCache: new Map(),
         inspectedRfaFiles: new Map(),
         saveTimer: null,
+        pendingCheckPromise: null,
         runSeq: 0
     };
 
@@ -1808,6 +1809,7 @@ function createVfsController(vscode, context) {
             args.push("symbols", "--json");
         }
 
+        const runPromise = (async () => {
         try {
             fs.mkdirSync(cacheDir, { recursive: true });
             const res = await execTool(args, { trackChild: true });
@@ -1885,9 +1887,13 @@ function createVfsController(vscode, context) {
             if (seq === state.runSeq) {
                 state.isBusy = false;
                 state.busyText = "";
+                state.pendingCheckPromise = null;
                 updateStatusBar();
             }
         }
+        })();
+        state.pendingCheckPromise = runPromise;
+        return runPromise;
     }
 
     async function selectModCommand() {
@@ -3335,6 +3341,51 @@ function createVfsController(vscode, context) {
 
     return {
         getSymbols: () => state.symbols,
+        async ensureSymbolsForDocument(document, token) {
+            if (!document) return;
+            if (document.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(document.uri.query);
+                const rfaInfo = parsed && parsed.rfaPath ? detectModFromRfaPath(parsed.rfaPath) : null;
+                if (rfaInfo) {
+                    const baseLevelName = rfaInfo.isLevelRfa ? stripRfaPatchSuffix(parsed.rfaPath) : "";
+                    const wantedKey = rfaInfo.isLevelRfa
+                        ? `${rfaInfo.modName}::LEVEL_RFA::${baseLevelName.toLowerCase()}`
+                        : `${rfaInfo.modName}::`;
+                    const alreadyLoaded = Boolean(
+                        state.symbols &&
+                        (state.symbolsKey === wantedKey ||
+                            (!rfaInfo.isLevelRfa && !state.currentModRoot && String(state.activeMod || "").toLowerCase() === rfaInfo.modName.toLowerCase()))
+                    );
+                    if (!alreadyLoaded && !state.pendingCheckPromise) {
+                        await handleActiveDocument(document);
+                    }
+                }
+            }
+            const pending = state.pendingCheckPromise;
+            if (!pending) return;
+            await new Promise((resolve) => {
+                let done = false;
+                let cancelDisp = null;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(timer);
+                    if (cancelDisp) cancelDisp.dispose();
+                    resolve();
+                };
+                const timer = setTimeout(finish, 15000);
+                if (token) {
+                    if (token.isCancellationRequested) {
+                        finish();
+                        return;
+                    }
+                    if (typeof token.onCancellationRequested === "function") {
+                        cancelDisp = token.onCancellationRequested(finish);
+                    }
+                }
+                Promise.resolve(pending).then(finish, finish);
+            });
+        },
         getCurrentLevelDir: () => state.currentLevelDir,
         lookupExternalType: (kind, name) => lookupExternalTemplateType(state.symbols, kind, name),
         getExternalDefinitions(lineText, charIndex, currentDoc) {
