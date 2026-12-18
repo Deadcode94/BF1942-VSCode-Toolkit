@@ -389,6 +389,39 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertIn(("ERROR", True), sev_by_name)
             self.assertIn(("WARN", False), sev_by_name)
 
+    def test_menu_texture_resolution_and_missing_prefix_hint(self) -> None:
+        from Scripts.tools import bf42_tool
+
+        with tempfile.TemporaryDirectory() as td:
+            lvl = Path(td) / "MenuMap"
+            (lvl / "Menu").mkdir(parents=True)
+            (lvl / "Init.con").write_text("rem init\n", encoding="utf-8")
+            (lvl / "Menu" / "loadscreen.tga").write_bytes(b"TGA")
+            (lvl / "Menu" / "mapicon.dds").write_bytes(b"DDS")
+            (lvl / "Menu" / "init.con").write_text(
+                "\n".join([
+                    "game.setLoadPicture ../../bf1942/levels/MenuMap/Menu/loadscreen.tga",
+                    "game.setServerInfoIcon ../../bf1942/levels/MenuMap/Menu/mapicon",
+                    "game.setLoadPicture bf1942/levels/MenuMap/Menu/loadscreen.tga",
+                    "game.setServerInfoIcon ../../bf1942/levels/MenuMap/Menu/does_not_exist.dds",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            vfs = bf42_tool.VFSIndex(level_dir=lvl)
+            analyzer = bf42_tool.BF42Analyzer(vfs)
+            analyzer.load_level()
+            analyzer.validate_references()
+
+            menu_diags = [d for d in analyzer.diagnostics if d.code == "MISSING_MENU_TEXTURE"]
+            self.assertEqual(len(menu_diags), 2)
+            # Line 3 forgot leading '../../'
+            self.assertEqual(menu_diags[0].line_no, 3)
+            self.assertIn("../../", menu_diags[0].message)
+            # Line 4 truly missing
+            self.assertEqual(menu_diags[1].line_no, 4)
+            self.assertIn("does_not_exist.dds", menu_diags[1].message)
+
     def test_polluting_level_rfa_and_cross_level_run_resolution(self) -> None:
         from Scripts.tools import bf42_tool
 

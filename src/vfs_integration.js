@@ -646,7 +646,8 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
         { re: /^(\s*ObjectTemplate\.createSkeleton\s+)("[^"]+"|\S+)/i, kind: "skeleton" },
         { re: /^(\s*ObjectTemplate\.(?:set)?(?:VehicleIcon|KitIcon|MiniMapIcon|DamageIcon|Texture)\s+)("[^"]+"|\S+)/i, kind: "texture" },
         { re: /^(\s*ShaderManager\.setTextureParam\s+\S+\s+)("[^"]+"|\S+)/i, kind: "texture" },
-        { re: /^(\s*GeometryTemplate\.texture\s+)("[^"]+"|\S+)/i, kind: "texture" }
+        { re: /^(\s*GeometryTemplate\.texture\s+)("[^"]+"|\S+)/i, kind: "texture" },
+        { re: /^(\s*game\.(?:set)?(?:LoadPicture|ServerInfoIcon)\s+)("[^"]+"|\S+)/i, kind: "menuTexture" }
     ];
 
     for (const rule of rules) {
@@ -673,6 +674,18 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
         } else if (rule.kind === "skeleton") {
             const noExt = cleaned.replace(/\.ske$/i, "");
             candidates.push(`${noExt}.ske`, `animations/${noExt}.ske`);
+        } else if (rule.kind === "menuTexture") {
+            // BF1942 resolves game.setLoadPicture / game.setServerInfoIcon relative to Menu/Texture/
+            const normMenu = path.posix.normalize(`menu/texture/${cleaned}`).replace(/^\/+/, "").toLowerCase();
+            const strippedMenu = normMenu.replace(/^bf1942\/levels\/[^/]+\//i, "");
+            const menuBase = [normMenu, strippedMenu];
+            candidates.length = 0;
+            for (const c of menuBase) {
+                candidates.push(c);
+                if (!/\.(?:dds|tga|bmp|rtx)$/i.test(c)) {
+                    candidates.push(`${c}.dds`, `${c}.tga`);
+                }
+            }
         } else if (rule.kind === "texture") {
             const noExt = cleaned.replace(/\.(?:dds|tga|rcm)$/i, "");
             candidates.push(
@@ -693,7 +706,7 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
             const [layer, absPath, rfaIdx, rfaMember] = rec;
             const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
             return {
-                kind: rule.kind,
+                kind: rule.kind === "menuTexture" ? "texture" : rule.kind,
                 relPath: cand,
                 layer: layer || "",
                 absPath: absPath || "",

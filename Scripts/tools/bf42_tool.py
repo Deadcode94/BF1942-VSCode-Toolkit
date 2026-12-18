@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import sys
 from collections import defaultdict, deque
@@ -1234,6 +1235,7 @@ class BF42Analyzer:
 
         self.placed_objects: List[Tuple[str, str, int, str, str, str]] = []  # (tpl_lower, disp, line, abs, rfa, member)
         self.envmap_refs: List[Tuple[str, str, int, str, str, str, VFSEntry]] = []  # (raw_path, disp, line, abs, rfa, member, entry)
+        self.menu_tex_refs: List[Tuple[str, str, str, int, str, str, str]] = []  # (method, raw_path, disp, line, abs, rfa, member)
         self.diagnostics: List[Diagnostic] = []
         self.executed_level_files: Set[str] = set()
         self.checked_standalone_files: List[Path] = []
@@ -1907,6 +1909,12 @@ class BF42Analyzer:
                 if layer in ("LEVEL", "FILE"):
                     self.placed_objects.append((args[2].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
 
+            elif cls_name == "game" and method_name in ("setloadpicture", "loadpicture", "setserverinfoicon", "serverinfoicon") and len(args) >= 1:
+                if record_syntax_warnings:
+                    raw_tex = args_str.strip().strip('"').strip("'")
+                    if raw_tex:
+                        self.menu_tex_refs.append((method_orig, raw_tex, disp, line_no, abs_str, rfa_str, rfa_mem))
+
             elif cls_name == "shadermanager" and method_name == "settextureparam" and len(args) >= 2:
                 if record_syntax_warnings and args[0].lower() == "envmap":
                     raw_env = args_str[len(args[0]):].strip().strip('"').strip("'")
@@ -2109,6 +2117,65 @@ class BF42Analyzer:
                         )
 
         self._validate_envmaps_and_rcms()
+        self._validate_menu_textures()
+
+    def _validate_menu_textures(self) -> None:
+        """Validate game.setLoadPicture and game.setServerInfoIcon paths (resolved relative to Menu/Texture/)."""
+        if not self.menu_tex_refs:
+            return
+        if not (self.vfs.level_files or self.vfs.base_files):
+            return
+
+        for method_orig, raw_tex, disp, line_no, abs_str, rfa_str, rfa_mem in self.menu_tex_refs:
+            raw_clean = raw_tex.replace("\\", "/").lstrip("/")
+            if not raw_clean:
+                continue
+            resolved_norm = posixpath.normpath(f"menu/texture/{raw_clean}").lstrip("/").lower()
+            # Foreign level path (e.g. ../../bf1942/levels/<OtherMap>/...) is handled by CROSS_LEVEL_DEPENDENCY
+            m_x = RE_EXPLICIT_LEVEL_PATH.search(resolved_norm)
+            if m_x and self.vfs.level_name and m_x.group(1).lower() != self.vfs.level_name.lower():
+                continue
+
+            # Build lookup candidates (exact + .dds/.tga fallback when extension omitted)
+            base_cands = [resolved_norm]
+            if not resolved_norm.endswith((".dds", ".tga", ".bmp", ".rtx")):
+                base_cands.extend([resolved_norm + ".dds", resolved_norm + ".tga"])
+
+            found = False
+            for cand in base_cands:
+                if cand in self.vfs.base_files:
+                    found = True
+                    break
+                if cand.startswith("bf1942/levels/"):
+                    m_lvl = RE_EXPLICIT_LEVEL_PATH.match(cand)
+                    if m_lvl and (not self.vfs.level_name or m_lvl.group(1).lower() == self.vfs.level_name.lower()):
+                        sub_rel = m_lvl.group(2).lstrip("/")
+                        if sub_rel in self.vfs.level_files:
+                            found = True
+                            break
+                elif cand in self.vfs.level_files:
+                    found = True
+                    break
+
+            if not found:
+                forgot_prefix = raw_clean.lower().startswith("bf1942/levels/")
+                hint = (
+                    " (did you forget the leading '../../' prefix? Menu textures resolve relative to 'Menu/Texture/')"
+                    if forgot_prefix
+                    else ""
+                )
+                self.diagnostics.append(
+                    Diagnostic(
+                        "MISSING_MENU_TEXTURE",
+                        "WARN",
+                        disp,
+                        line_no,
+                        f"Menu texture '{raw_tex}' in 'game.{method_orig}' (resolved to '{resolved_norm}') not found in VFS{hint}.",
+                        abs_str,
+                        rfa_str,
+                        rfa_mem,
+                    )
+                )
 
     def _resolve_vfs_asset(self, raw_path: str) -> Optional[VFSEntry]:
         norm = raw_path.strip().strip('"').strip("'").replace("\\", "/").lstrip("/")
