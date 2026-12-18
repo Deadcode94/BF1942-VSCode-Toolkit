@@ -3986,14 +3986,26 @@ function createVfsController(vscode, context) {
         }
         if (payload.rfaPath && payload.rfaMember) {
             const key = `${payload.rfaPath.toLowerCase()}::${payload.rfaMember.toLowerCase()}`;
+            let stamp = "";
+            try {
+                const st = await fs.promises.stat(payload.rfaPath);
+                stamp = `${st.mtimeMs}:${st.size}`;
+            } catch (_e) {
+                rfaBinaryCache.delete(key);
+                return null;
+            }
             if (rfaBinaryCache.has(key)) {
                 const cached = rfaBinaryCache.get(key);
+                if (cached && cached.stamp === stamp) {
+                    rfaBinaryCache.delete(key);
+                    rfaBinaryCache.set(key, cached);
+                    return cached.buf;
+                }
                 rfaBinaryCache.delete(key);
-                rfaBinaryCache.set(key, cached);
-                return cached;
             }
-            if (rfaBinaryInFlight.has(key)) {
-                return await rfaBinaryInFlight.get(key);
+            const flightKey = `${key}::${stamp}`;
+            if (rfaBinaryInFlight.has(flightKey)) {
+                return await rfaBinaryInFlight.get(flightKey);
             }
             const p = (async () => {
                 const cfg = getEffectiveConfig();
@@ -4005,7 +4017,7 @@ function createVfsController(vscode, context) {
                 if (res.exitCode !== 0 || !res.stdout) return null;
                 const buf = Buffer.from(res.stdout.trim(), "base64");
                 if (buf.length > 0) {
-                    rfaBinaryCache.set(key, buf);
+                    rfaBinaryCache.set(key, { stamp, buf });
                     if (rfaBinaryCache.size > MAX_BINARY_CACHE) {
                         const oldest = rfaBinaryCache.keys().next().value;
                         rfaBinaryCache.delete(oldest);
@@ -4013,11 +4025,11 @@ function createVfsController(vscode, context) {
                 }
                 return buf;
             })();
-            rfaBinaryInFlight.set(key, p);
+            rfaBinaryInFlight.set(flightKey, p);
             try {
                 return await p;
             } finally {
-                rfaBinaryInFlight.delete(key);
+                rfaBinaryInFlight.delete(flightKey);
             }
         }
         return null;

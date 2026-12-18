@@ -1,5 +1,6 @@
 "use strict";
 
+const fs = require("fs");
 const path = require("path");
 const { decodeImageToPng, parseWavInfo } = require("./asset_decoder");
 
@@ -542,9 +543,20 @@ function createMediaPreviewController(vscode, readAssetBytesFn) {
         return "";
     }
 
-    function setThumbCache(key, val) {
+    async function getFileStamp(payload) {
+        const target = payload && (payload.absPath || payload.rfaPath);
+        if (!target) return null;
+        try {
+            const st = await fs.promises.stat(target);
+            return `${st.mtimeMs}:${st.size}`;
+        } catch (_e) {
+            return null;
+        }
+    }
+
+    function setThumbCache(key, stamp, val) {
         if (thumbCache.has(key)) thumbCache.delete(key);
-        thumbCache.set(key, val);
+        thumbCache.set(key, { stamp, val });
         if (thumbCache.size > MAX_THUMB_CACHE) {
             const oldest = thumbCache.keys().next().value;
             thumbCache.delete(oldest);
@@ -554,8 +566,19 @@ function createMediaPreviewController(vscode, readAssetBytesFn) {
     async function getImageHoverThumbnail(payload) {
         const key = getCacheKey(payload);
         if (!key) return null;
+        const stamp = await getFileStamp(payload);
+        if (!stamp) {
+            thumbCache.delete(key);
+            return null;
+        }
         if (thumbCache.has(key)) {
-            return thumbCache.get(key);
+            const cached = thumbCache.get(key);
+            if (cached && cached.stamp === stamp) {
+                thumbCache.delete(key);
+                thumbCache.set(key, cached);
+                return cached.val;
+            }
+            thumbCache.delete(key);
         }
         try {
             const raw = await readAssetBytesFn(payload);
@@ -565,10 +588,10 @@ function createMediaPreviewController(vscode, readAssetBytesFn) {
             const name = payload.rfaMember || payload.relPath || payload.absPath || "";
             const decoded = decodeImageToPng(raw, name, { maxDim: 180 });
             if (!decoded || !decoded.ok) {
-                setThumbCache(key, null);
+                setThumbCache(key, stamp, null);
                 return null;
             }
-            setThumbCache(key, decoded);
+            setThumbCache(key, stamp, decoded);
             return decoded;
         } catch (_err) {
             return null;
