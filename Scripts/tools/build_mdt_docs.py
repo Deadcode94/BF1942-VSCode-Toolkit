@@ -733,6 +733,31 @@ def main() -> None:
                     "description": f"BF1942 GeometryTemplate type ({len(tinfo['props'])} engine-verified properties).",
                 }
 
+    _ENGINE_VERIFIED_DESCRIPTIONS = {
+        "texturemanager.alternativepath": (
+            "Appends an alternative texture search directory (e.g. `Texture/Africa` or "
+            "`bf1942/levels/<Map>/Texture`) checked before the default `Texture/` folder. "
+            "Verified in `BF1942_r.exe`: functionally identical to `setAlternativePath` and "
+            "`addAlternativePath` (all three `push_back` onto the same list without overwriting). "
+            "Only active while the level's `Init.con` is executing; silently ignored once locked afterward."
+        ),
+        "texturemanager.setalternativepath": (
+            "Appends an alternative texture search directory checked before the default `Texture/` folder. "
+            "Verified in `BF1942_r.exe`: despite the `set` name, this does not clear previous paths — "
+            "it appends (`push_back`) identically to `alternativePath` and `addAlternativePath`. "
+            "Only active while the level's `Init.con` is executing; silently ignored once locked afterward."
+        ),
+        "texturemanager.addalternativepath": (
+            "Appends an alternative texture search directory checked before the default `Texture/` folder. "
+            "Verified in `BF1942_r.exe`: tail-calls the exact same `push_back` implementation as "
+            "`alternativePath` and `setAlternativePath`. "
+            "Only active while the level's `Init.con` is executing; silently ignored once locked afterward."
+        ),
+    }
+    for k, desc in _ENGINE_VERIFIED_DESCRIPTIONS.items():
+        if k in properties and not properties[k].get("description"):
+            properties[k]["description"] = desc
+
     payload = {
         "meta": {
             "source": "BF1942 MDT Documentation + BF1942_r.exe Command Matrix + reference/constants.txt",
