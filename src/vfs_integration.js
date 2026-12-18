@@ -408,6 +408,14 @@ function buildRfaUriComponents(rfaPath, rfaMember, layer) {
 }
 
 /**
+ * Strip trailing BF1942 patch suffix (_001, _002, ...) from an .rfa path or filename.
+ */
+function stripRfaPatchSuffix(rfaPathOrName) {
+    const stem = path.basename(String(rfaPathOrName || ""), path.extname(String(rfaPathOrName || "")));
+    return stem.replace(/_\d{1,4}$/, "");
+}
+
+/**
  * Parse a bf1942-rfa:// URI's query string back into { rfaPath, rfaMember, layer }.
  */
 function parseRfaUriQuery(queryString) {
@@ -1718,11 +1726,34 @@ function createVfsController(vscode, context) {
         const doc = docOrNull || (vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null);
         const cfg = getEffectiveConfig();
 
-        const explicitLevelRfa = options.levelRfaPath ? path.resolve(options.levelRfaPath) : null;
-        const explicitMod = options.forceSymbolsMod
+        let explicitLevelRfa = options.levelRfaPath ? path.resolve(options.levelRfaPath) : null;
+        let explicitLevelName = options.levelName ? String(options.levelName).trim() : null;
+        let explicitMod = options.forceSymbolsMod
             ? String(options.forceSymbolsMod)
             : (explicitLevelRfa ? ((detectModFromRfaPath(explicitLevelRfa) || {}).modName || null) : null);
-        const devCtx = explicitLevelRfa
+
+        // If user invokes "Check Level" while focused on a bf1942-rfa:// tab, derive its mod/level stack
+        if (!explicitLevelRfa && !explicitLevelName && doc && doc.uri.scheme === RFA_URI_SCHEME) {
+            const parsedDoc = parseRfaUriQuery(doc.uri.query);
+            if (parsedDoc && parsedDoc.rfaPath) {
+                const rfaInfo = detectModFromRfaPath(parsedDoc.rfaPath);
+                if (rfaInfo) {
+                    if (!explicitMod) explicitMod = rfaInfo.modName;
+                    if (rfaInfo.isLevelRfa) {
+                        explicitLevelRfa = path.resolve(parsedDoc.rfaPath);
+                        explicitLevelName = stripRfaPatchSuffix(explicitLevelRfa);
+                    }
+                }
+            }
+        }
+        if (explicitLevelRfa && !explicitLevelName) {
+            const rfaInfo = detectModFromRfaPath(explicitLevelRfa);
+            if (rfaInfo && rfaInfo.isLevelRfa) {
+                explicitLevelName = stripRfaPatchSuffix(explicitLevelRfa);
+            }
+        }
+
+        const devCtx = (explicitLevelRfa || explicitLevelName)
             ? { mode: "level-rfa", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null }
             : (explicitMod
                 ? { mode: "rfa-inspect", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null }
@@ -1732,7 +1763,7 @@ function createVfsController(vscode, context) {
         const levelInfo = devCtx.levelInfo;
         const standaloneFile = devCtx.standaloneFile;
 
-        if (!explicitLevelRfa && !explicitMod && !modRootInfo && !levelInfo && !standaloneFile && !cfg.gameInstallPath) {
+        if (!explicitLevelRfa && !explicitLevelName && !explicitMod && !modRootInfo && !levelInfo && !standaloneFile && !cfg.gameInstallPath) {
             if (!silent) {
                 vscode.window.showInformationMessage("Open a BF1942 .con file or configure your BF1942 game folder first.");
             }
@@ -1747,9 +1778,11 @@ function createVfsController(vscode, context) {
         state.activeMod = modName;
         state.currentModRoot = modRootInfo ? modRootInfo.modRoot : null;
         state.currentLevelDir = levelInfo ? levelInfo.levelDir : null;
-        state.currentLevelName = explicitLevelRfa
-            ? path.basename(explicitLevelRfa, path.extname(explicitLevelRfa))
-            : (levelInfo ? levelInfo.levelName : null);
+        state.currentLevelName = explicitLevelName
+            ? explicitLevelName
+            : (explicitLevelRfa
+                ? stripRfaPatchSuffix(explicitLevelRfa)
+                : (levelInfo ? levelInfo.levelName : null));
         state.currentLevelRfa = explicitLevelRfa;
         state.devEnvMode = devCtx.mode;
 
@@ -1759,7 +1792,10 @@ function createVfsController(vscode, context) {
         updateStatusBar();
 
         const args = buildCommonCliArgs(cfg, modName, modRootInfo ? modRootInfo.modRoot : null);
-        if (explicitLevelRfa) {
+        if (explicitLevelName && cfg.gameInstallPath) {
+            args.push("--level-name", explicitLevelName);
+            args.push("check", "--json", "--include-symbols");
+        } else if (explicitLevelRfa) {
             args.push("--level-rfa", explicitLevelRfa);
             args.push("check", "--json", "--include-symbols");
         } else if (levelInfo) {
@@ -1809,11 +1845,13 @@ function createVfsController(vscode, context) {
             if (payload.symbols) {
                 state.symbols = payload.symbols;
                 const rootTag = modRootInfo ? `MODROOT::${modRootInfo.modRoot}` : modName;
-                state.symbolsKey = explicitLevelRfa
-                    ? `${rootTag}::RFA::${explicitLevelRfa}`
-                    : (levelInfo
-                        ? `${rootTag}::${levelInfo.levelDir}`
-                        : (standaloneFile ? `${rootTag}::FILE::${standaloneFile}` : `${rootTag}::`));
+                state.symbolsKey = explicitLevelName
+                    ? `${rootTag}::LEVEL_RFA::${explicitLevelName.toLowerCase()}`
+                    : (explicitLevelRfa
+                        ? `${rootTag}::RFA::${explicitLevelRfa}`
+                        : (levelInfo
+                            ? `${rootTag}::${levelInfo.levelDir}`
+                            : (standaloneFile ? `${rootTag}::FILE::${standaloneFile}` : `${rootTag}::`)));
             }
 
             if (payload.summary) {
@@ -2846,17 +2884,23 @@ function createVfsController(vscode, context) {
 
             if (rfaInfo.isLevelRfa) {
                 const resolvedRfa = path.resolve(parsed.rfaPath);
-                const wantedKey = `${rfaInfo.modName}::RFA::${resolvedRfa}`;
+                const baseLevelName = stripRfaPatchSuffix(resolvedRfa);
+                const wantedKey = `${rfaInfo.modName}::LEVEL_RFA::${baseLevelName.toLowerCase()}`;
                 if (state.symbolsKey !== wantedKey) {
                     state.activeMod = rfaInfo.modName;
                     state.currentModRoot = null;
                     state.currentLevelDir = null;
-                    state.currentLevelName = path.basename(resolvedRfa, path.extname(resolvedRfa));
+                    state.currentLevelName = baseLevelName;
                     state.currentLevelRfa = resolvedRfa;
                     state.lastSummary = null;
                     diagnosticCollection.clear();
                     updateStatusBar();
-                    runCheck(null, { silent: true, levelRfaPath: resolvedRfa, forceSymbolsMod: rfaInfo.modName });
+                    runCheck(null, {
+                        silent: true,
+                        levelName: baseLevelName,
+                        levelRfaPath: resolvedRfa,
+                        forceSymbolsMod: rfaInfo.modName
+                    });
                 }
             } else {
                 const wantedKey = `${rfaInfo.modName}::`;
@@ -3414,6 +3458,7 @@ function createVfsController(vscode, context) {
             const rfaInfo = detectModFromRfaPath(rfaPath);
             return runCheck(null, {
                 silent: false,
+                levelName: rfaInfo && rfaInfo.isLevelRfa ? stripRfaPatchSuffix(rfaPath) : undefined,
                 levelRfaPath: rfaPath,
                 forceSymbolsMod: rfaInfo ? rfaInfo.modName : undefined
             });
@@ -3605,6 +3650,7 @@ module.exports = {
     getLayerSortRank,
     loadLocalPathsFallback,
     buildRfaUriComponents,
+    stripRfaPatchSuffix,
     parseRfaUriQuery,
     findRfaMarkdownLinks,
     unpackSymbolLocation,

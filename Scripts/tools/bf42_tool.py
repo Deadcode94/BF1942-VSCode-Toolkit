@@ -4053,6 +4053,27 @@ def main() -> int:
         for idx, bdir in enumerate(base_dirs):
             base_dir_layers.append(("BASE" if len(base_dirs) == 1 else f"BASE_{idx + 1}", bdir))
 
+    # If a single --level-rfa was given (e.g. Battle_of_the_Bulge_003.rfa), expand its sibling
+    # base + _00x.rfa patch stack so patch archives are never validated in isolation without base files!
+    if len(level_rfas) == 1 and not args.level_name:
+        single_rfa = level_rfas[0].resolve()
+        base_stem, _patch_num, _ = parse_rfa_patch_key(single_rfa)
+        expanded: List[Path] = []
+        if game_dir:
+            try:
+                single_rfa.relative_to(game_dir.resolve())
+                expanded = discover_level_rfas(game_dir, base_stem, detected_mod_name or args.mod)
+            except ValueError:
+                expanded = []
+        if not expanded and single_rfa.parent.is_dir():
+            for sib in single_rfa.parent.iterdir():
+                if sib.is_file() and sib.suffix.lower() == ".rfa":
+                    s_base, _, _ = parse_rfa_patch_key(sib)
+                    if s_base == base_stem:
+                        expanded.append(sib.resolve())
+        if expanded:
+            level_rfas = sort_rfa_paths(expanded)
+
     if args.rfa:
         rfa_layers.append(("RFA", sort_rfa_paths([p.resolve() for p in args.rfa])))
 
