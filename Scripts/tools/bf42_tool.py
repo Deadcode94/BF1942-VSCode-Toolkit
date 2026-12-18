@@ -1236,6 +1236,7 @@ class BF42Analyzer:
         self.placed_objects: List[Tuple[str, str, int, str, str, str]] = []  # (tpl_lower, disp, line, abs, rfa, member)
         self.envmap_refs: List[Tuple[str, str, int, str, str, str, VFSEntry]] = []  # (raw_path, disp, line, abs, rfa, member, entry)
         self.menu_tex_refs: List[Tuple[str, str, str, int, str, str, str]] = []  # (method, raw_path, disp, line, abs, rfa, member)
+        self.env_sound_refs: List[Tuple[str, str, int, VFSEntry]] = []  # (raw_ssc, disp, line, entry)
         self.diagnostics: List[Diagnostic] = []
         self.executed_level_files: Set[str] = set()
         self.checked_standalone_files: List[Path] = []
@@ -1915,6 +1916,12 @@ class BF42Analyzer:
                     if raw_tex:
                         self.menu_tex_refs.append((method_orig, raw_tex, disp, line_no, abs_str, rfa_str, rfa_mem))
 
+            elif cls_name == "environmentsound" and method_name == "load" and len(args) >= 1:
+                if record_syntax_warnings:
+                    raw_ssc = args_str.strip().strip('"').strip("'")
+                    if raw_ssc:
+                        self.env_sound_refs.append((raw_ssc, disp, line_no, entry))
+
             elif cls_name == "shadermanager" and method_name == "settextureparam" and len(args) >= 2:
                 if record_syntax_warnings and args[0].lower() == "envmap":
                     raw_env = args_str[len(args[0]):].strip().strip('"').strip("'")
@@ -2103,6 +2110,23 @@ class BF42Analyzer:
                             src_entry.rfa_member or "",
                         )
                     )
+
+        for raw_ssc, disp, line_no, src_entry in self.env_sound_refs:
+            in_level = src_entry.layer == "LEVEL"
+            resolved = self.vfs.resolve_relative_entry(src_entry, raw_ssc, in_level=in_level, allow_con_suffix=False)
+            if resolved is None:
+                self.diagnostics.append(
+                    Diagnostic(
+                        "MISSING_SOUND_SCRIPT",
+                        "WARN",
+                        disp,
+                        line_no,
+                        f"Environment sound script '{raw_ssc}' not found in VFS (EnvironmentSound.load).",
+                        src_entry.abs_path_str(),
+                        str(src_entry.rfa_path.resolve()) if src_entry.rfa_path else "",
+                        src_entry.rfa_member or "",
+                    )
+                )
 
         if self.vfs.mesh_stems:
             for rec in self.geometry_templates.values():

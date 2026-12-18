@@ -1536,6 +1536,8 @@ function extractConFileLinks(lines, currentFilePath, workspaceRoot, vfsLinkResol
             allowCon = true;
         } else if ((m = /^(\s*ObjectTemplate\.loadSoundScript\s+)("[^"]+"|\S+)/i.exec(line))) {
             allowCon = false;
+        } else if ((m = /^(\s*EnvironmentSound\.load\s+)("[^"]+"|\S+)/i.exec(line))) {
+            allowCon = false;
         } else if ((m = /^(\s*ShaderManager\.setTextureParam\s+envmap\s+)("[^"]+"|\S+)/i.exec(line))) {
             allowCon = false;
         } else {

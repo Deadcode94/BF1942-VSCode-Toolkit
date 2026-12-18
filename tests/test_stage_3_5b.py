@@ -422,6 +422,30 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertEqual(menu_diags[1].line_no, 4)
             self.assertIn("does_not_exist.dds", menu_diags[1].message)
 
+    def test_environment_sound_load_validation(self) -> None:
+        from Scripts.tools import bf42_tool
+
+        with tempfile.TemporaryDirectory() as td:
+            lvl = Path(td) / "SoundMap"
+            (lvl / "Sounds").mkdir(parents=True)
+            (lvl / "Init.con").write_text("run Sounds/Environment\n", encoding="utf-8")
+            (lvl / "Sounds" / "Environment.ssc").write_text("newPatch\n", encoding="utf-8")
+            (lvl / "Sounds" / "Environment.con").write_text(
+                "EnvironmentSound.load Environment.ssc\n"
+                "EnvironmentSound.load MissingAmbience.ssc\n",
+                encoding="utf-8",
+            )
+
+            vfs = bf42_tool.VFSIndex(level_dir=lvl)
+            analyzer = bf42_tool.BF42Analyzer(vfs)
+            analyzer.load_level()
+            analyzer.validate_references()
+
+            ssc_diags = [d for d in analyzer.diagnostics if d.code == "MISSING_SOUND_SCRIPT"]
+            self.assertEqual(len(ssc_diags), 1)
+            self.assertEqual(ssc_diags[0].line_no, 2)
+            self.assertIn("MissingAmbience.ssc", ssc_diags[0].message)
+
     def test_polluting_level_rfa_and_cross_level_run_resolution(self) -> None:
         from Scripts.tools import bf42_tool
 
