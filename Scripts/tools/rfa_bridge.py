@@ -10,6 +10,7 @@ patch layer discovery.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -26,7 +27,7 @@ RE_RFA_PATCH_STEM = re.compile(r"^(.*?)(?:_(\d{1,4}))?$")
 # Inline runner executed ONLY inside the external subprocess using the user's
 # configured Python interpreter + external BF1942-Extraction-Readout-Scripts dir.
 _SUBPROCESS_WORKER = r"""
-import hashlib, importlib, json, os, sys, types
+import base64, hashlib, importlib, json, os, sys, types
 
 _orig_stdout = sys.stdout
 sys.stdout = sys.stderr
@@ -113,6 +114,24 @@ try:
                 entries.append({"path": fe.path, "norm": norm, "size": size})
             out[p] = entries
         _emit({"ok": True, "data": out})
+    elif op == "read_one_b64":
+        rfa = RefractorFlatArchive(req["rfa_path"], read=True)
+        wanted_norm = req["internal_path"].replace("\\", "/").lstrip("/").lower()
+        hit = None
+        for fe in rfa.file_list:
+            if fe.path.replace("\\", "/").lstrip("/").lower() == wanted_norm:
+                hit = fe
+                break
+        if hit is None:
+            _emit({"ok": False, "code": "RFA_ENTRY_NOT_FOUND", "error": f"Entry not found: {req['internal_path']}"})
+        else:
+            raw = rfa.extract_block(hit.file_info, destination_path=None, as_bytes=True)
+            if raw is False or raw is None:
+                _emit({"ok": False, "code": "RFA_READ_ERROR", "error": f"Failed to extract bytes: {hit.path}"})
+            else:
+                if isinstance(raw, str):
+                    raw = raw.encode("latin-1")
+                _emit({"ok": True, "data": base64.b64encode(raw).decode("ascii")})
     elif op == "read_one":
         rfa = RefractorFlatArchive(req["rfa_path"], read=True)
         target = rfa.get_correct_file_path(req["internal_path"])
@@ -808,6 +827,18 @@ class RfaBridge:
                 "internal_path": internal_path,
             })
         )
+
+    def read_file_b64(self, rfa_path: Path, internal_path: str) -> str:
+        return str(
+            self._invoke({
+                "op": "read_one_b64",
+                "rfa_path": str(rfa_path.resolve()),
+                "internal_path": internal_path,
+            })
+        )
+
+    def read_file_bytes(self, rfa_path: Path, internal_path: str) -> bytes:
+        return base64.b64decode(self.read_file_b64(rfa_path, internal_path))
 
     def read_files_batch(self, rfa_path: Path, internal_paths: List[str]) -> Dict[str, str]:
         if not internal_paths:

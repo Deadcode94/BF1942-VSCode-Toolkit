@@ -2271,7 +2271,7 @@ function activate(context) {
 
     // --- .con / .inc providers ---
     const conHover = vscode.languages.registerHoverProvider("bf1942", {
-        provideHover(document, position) {
+        async provideHover(document, position) {
             const lines = [];
             for (let i = 0; i <= position.line; i++) {
                 lines.push(document.lineAt(i).text);
@@ -2284,10 +2284,11 @@ function activate(context) {
                     new vscode.Range(position.line, hit.start, position.line, hit.end)
                 );
             }
-            const extHit = vfsCtrl.getExternalHover(document.lineAt(position.line).text, position.character);
+            const extHit = await vfsCtrl.getExternalHover(document.lineAt(position.line).text, position.character);
             if (extHit) {
                 const md = new vscode.MarkdownString(extHit.markdown);
                 if (extHit.trusted) md.isTrusted = true;
+                if (extHit.supportHtml) md.supportHtml = true;
                 return new vscode.Hover(md);
             }
             return null;
@@ -2548,7 +2549,7 @@ function activate(context) {
 
     // --- .ssc providers ---
     const sscHover = vscode.languages.registerHoverProvider("bf1942-ssc", {
-        provideHover(document, position) {
+        async provideHover(document, position) {
             const lineText = document.lineAt(position.line).text;
             const hit = resolveSscHover(lineText, position.character);
             if (hit) {
@@ -2558,10 +2559,11 @@ function activate(context) {
                 );
             }
             if (typeof vfsCtrl.getSscExternalHover === "function") {
-                const extHit = vfsCtrl.getSscExternalHover(document, lineText, position.character);
+                const extHit = await vfsCtrl.getSscExternalHover(document, lineText, position.character);
                 if (extHit && extHit.markdown) {
                     const md = new vscode.MarkdownString(extHit.markdown);
                     if (extHit.trusted) md.isTrusted = true;
+                    if (extHit.supportHtml) md.supportHtml = true;
                     return new vscode.Hover(
                         md,
                         new vscode.Range(position.line, extHit.start, position.line, extHit.end)
@@ -2645,7 +2647,7 @@ function activate(context) {
 
     // --- .rs providers ---
     const rsHover = vscode.languages.registerHoverProvider("bf1942-rs", {
-        provideHover(document, position) {
+        async provideHover(document, position) {
             const lineText = document.lineAt(position.line).text;
             const hit = resolveRsHover(lineText, position.character);
             if (hit) {
@@ -2655,10 +2657,11 @@ function activate(context) {
                 );
             }
             if (typeof vfsCtrl.getRsExternalHover === "function") {
-                const extHit = vfsCtrl.getRsExternalHover(document, lineText, position.character);
+                const extHit = await vfsCtrl.getRsExternalHover(document, lineText, position.character);
                 if (extHit && extHit.markdown) {
                     const md = new vscode.MarkdownString(extHit.markdown);
                     if (extHit.trusted) md.isTrusted = true;
+                    if (extHit.supportHtml) md.supportHtml = true;
                     return new vscode.Hover(
                         md,
                         new vscode.Range(position.line, extHit.start, position.line, extHit.end)
@@ -2676,13 +2679,14 @@ function activate(context) {
             { scheme: vfsIntegration.RFA_URI_SCHEME, pattern: "**/*.rcm" }
         ],
         {
-            provideHover(document, position) {
+            async provideHover(document, position) {
                 if (typeof vfsCtrl.getRcmExternalHover !== "function") return null;
                 const lineText = document.lineAt(position.line).text;
-                const extHit = vfsCtrl.getRcmExternalHover(document, lineText, position.character);
+                const extHit = await vfsCtrl.getRcmExternalHover(document, lineText, position.character);
                 if (extHit && extHit.markdown) {
                     const md = new vscode.MarkdownString(extHit.markdown);
                     if (extHit.trusted) md.isTrusted = true;
+                    if (extHit.supportHtml) md.supportHtml = true;
                     return new vscode.Hover(
                         md,
                         new vscode.Range(position.line, extHit.start, position.line, extHit.end)

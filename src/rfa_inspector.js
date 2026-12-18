@@ -347,7 +347,12 @@ ${errorBlock}
         const frag = document.createDocumentFragment();
         for (const it of shown) {
             const tr = document.createElement("tr");
-            tr.className = it.t ? "clickable" : "dim";
+            const isImg = /\.(?:dds|tga|bmp|png)$/i.test(it.p);
+            const isWav = /\.wav$/i.test(it.p);
+            const isMedia = !it.t && (isImg || isWav);
+            tr.className = (it.t || isMedia) ? "clickable" : "dim";
+            if (isImg) tr.title = "Click to preview image (" + it.p + ")";
+            else if (isWav) tr.title = "Click to play WAV sound (" + it.p + ")";
             const td1 = document.createElement("td");
             const badge = document.createElement("span");
             badge.className = "badge";
@@ -364,6 +369,12 @@ ${errorBlock}
                     savedScrollY = window.scrollY || document.documentElement.scrollTop || savedScrollY;
                     saveUiState();
                     vscode.postMessage({ type: "openMember", member: it.p });
+                });
+            } else if (isMedia) {
+                tr.addEventListener("click", () => {
+                    savedScrollY = window.scrollY || document.documentElement.scrollTop || savedScrollY;
+                    saveUiState();
+                    vscode.postMessage({ type: "previewMember", member: it.p, kind: isWav ? "audio" : "image" });
                 });
             }
             frag.appendChild(tr);
@@ -846,6 +857,9 @@ ${errorBlock}
         const frag = document.createDocumentFragment();
         for (const e of shown) {
             const tr = document.createElement("tr");
+            const isImg = /\.(?:dds|tga|bmp|png)$/i.test(e.p);
+            const isWav = /\.wav$/i.test(e.p);
+            const isMedia = !e.t && (isImg || isWav);
             if (e.t) {
                 tr.className = "clickable";
                 tr.title = "Open winning VFS version from " + e.wr + " (" + e.p + ")";
@@ -853,6 +867,14 @@ ${errorBlock}
                     savedScrollY = window.scrollY || document.documentElement.scrollTop || savedScrollY;
                     saveUiState();
                     vscode.postMessage({ type: "openMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p });
+                });
+            } else if (isMedia) {
+                tr.className = "clickable";
+                tr.title = (isWav ? "Play WAV sound from " : "Preview image from ") + e.wr + " (" + e.p + ")";
+                tr.addEventListener("click", () => {
+                    savedScrollY = window.scrollY || document.documentElement.scrollTop || savedScrollY;
+                    saveUiState();
+                    vscode.postMessage({ type: "previewMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p, kind: isWav ? "audio" : "image" });
                 });
             } else {
                 tr.className = "dim";
@@ -1032,6 +1054,18 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                 if (!msg || typeof msg !== "object") return;
                 if (msg.type === "openMember" && msg.member) {
                     await vfsCtrl.openRfaMember(rfaPath, msg.member, layerTag);
+                } else if (msg.type === "previewMember" && msg.member) {
+                    await vscode.commands.executeCommand("bf1942.previewAsset", {
+                        kind: msg.kind || (/\.wav$/i.test(msg.member) ? "audio" : "image"),
+                        rfaPath,
+                        rfaMember: msg.member,
+                        absPath: "",
+                        relPath: msg.member,
+                        layer: layerTag,
+                        isLevelFolder: isLevelArchive,
+                        levelName: isLevelArchive ? stem : "",
+                        modName: vfsCtrl.getActiveMod() || "bf1942"
+                    });
                 } else if (msg.type === "openMergedStack") {
                     await openMergedStackPanel({
                         levelName: stem,
@@ -1233,6 +1267,19 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
             if (msg.type === "openMember" && msg.rfaPath && msg.member) {
                 const layerTag = msg.rfaName ? path.basename(msg.rfaName, ".rfa") : "LEVEL";
                 await vfsCtrl.openRfaMember(msg.rfaPath, msg.member, layerTag);
+            } else if (msg.type === "previewMember" && msg.rfaPath && msg.member) {
+                const layerTag = msg.rfaName ? path.basename(msg.rfaName, ".rfa") : "LEVEL";
+                await vscode.commands.executeCommand("bf1942.previewAsset", {
+                    kind: msg.kind || (/\.wav$/i.test(msg.member) ? "audio" : "image"),
+                    rfaPath: msg.rfaPath,
+                    rfaMember: msg.member,
+                    absPath: "",
+                    relPath: msg.member,
+                    layer: layerTag,
+                    isLevelFolder: true,
+                    levelName: displayName,
+                    modName: modName || vfsCtrl.getActiveMod() || "bf1942"
+                });
             } else if (msg.type === "compareBase" && msg.baseRfaPath && msg.baseMember && msg.rfaPath && msg.member) {
                 const leftUri = vscode.Uri.from(buildRfaUriComponents(msg.baseRfaPath, msg.baseMember, "LEVEL"));
                 const rightUri = vscode.Uri.from(buildRfaUriComponents(msg.rfaPath, msg.member, "LEVEL"));

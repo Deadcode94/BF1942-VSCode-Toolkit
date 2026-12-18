@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const { showAuditReportPanel, attachAuditReportPanel } = require("./audit_report");
 const { createConfigPanelController } = require("./config_panel");
+const { createMediaPreviewController } = require("./media_preview");
 const backupMgr = require("./backup_manager");
 
 const RFA_URI_SCHEME = "bf1942-rfa";
@@ -3970,11 +3971,85 @@ function createVfsController(vscode, context) {
         initializeWorkspaceContext();
     });
 
+    const rfaBinaryCache = new Map();
+    const rfaBinaryInFlight = new Map();
+    const MAX_BINARY_CACHE = 32;
+
+    async function readAssetBinaryBytes(payload) {
+        if (!payload || typeof payload !== "object") return null;
+        if (payload.absPath) {
+            try {
+                return await fs.promises.readFile(payload.absPath);
+            } catch (_e) {
+                return null;
+            }
+        }
+        if (payload.rfaPath && payload.rfaMember) {
+            const key = `${payload.rfaPath.toLowerCase()}::${payload.rfaMember.toLowerCase()}`;
+            if (rfaBinaryCache.has(key)) {
+                const cached = rfaBinaryCache.get(key);
+                rfaBinaryCache.delete(key);
+                rfaBinaryCache.set(key, cached);
+                return cached;
+            }
+            if (rfaBinaryInFlight.has(key)) {
+                return await rfaBinaryInFlight.get(key);
+            }
+            const p = (async () => {
+                const cfg = getEffectiveConfig();
+                const args = [];
+                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
+                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
+                args.push("rfa-read", payload.rfaPath, payload.rfaMember, "--base64");
+                const res = await execTool(args);
+                if (res.exitCode !== 0 || !res.stdout) return null;
+                const buf = Buffer.from(res.stdout.trim(), "base64");
+                if (buf.length > 0) {
+                    rfaBinaryCache.set(key, buf);
+                    if (rfaBinaryCache.size > MAX_BINARY_CACHE) {
+                        const oldest = rfaBinaryCache.keys().next().value;
+                        rfaBinaryCache.delete(oldest);
+                    }
+                }
+                return buf;
+            })();
+            rfaBinaryInFlight.set(key, p);
+            try {
+                return await p;
+            } finally {
+                rfaBinaryInFlight.delete(key);
+            }
+        }
+        return null;
+    }
+
+    const mediaPreview = createMediaPreviewController(vscode, readAssetBinaryBytes);
+    const subCmdPreviewAsset = vscode.commands.registerCommand("bf1942.previewAsset", async (arg) => {
+        if (!arg || typeof arg !== "object") return;
+        await mediaPreview.openPreview(arg);
+    });
+
+    function isPreviewableImagePath(p) {
+        return /\.(?:dds|tga|bmp|png)$/i.test(String(p || ""));
+    }
+
+    function isPreviewableAudioPath(p) {
+        return /\.wav$/i.test(String(p || ""));
+    }
+
+    function formatHoverThumbSection(thumb) {
+        if (!thumb || !thumb.pngBase64) return "";
+        const w = Math.min(180, Math.max(24, thumb.width || 128));
+        const mipText = thumb.mipCount > 1 ? ` · ${thumb.mipCount} mips` : "";
+        const alphaText = thumb.hasAlpha ? " · Alpha" : "";
+        return `\n\n<img src="data:image/png;base64,${thumb.pngBase64}" width="${w}" />\n\n*${thumb.origWidth}&times;${thumb.origHeight} · ${thumb.format}${mipText}${alphaText}*`;
+    }
+
     context.subscriptions.push(
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter,
         subRfaProvider, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdClearAudit, subCmdBrowse,
-        subCmdOpenRfaLink, subCmdRevealAsset, subMdRfaLinks,
+        subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
 
@@ -4188,7 +4263,7 @@ function createVfsController(vscode, context) {
                 forceSymbolsMod: rfaInfo ? rfaInfo.modName : undefined
             });
         },
-        getExternalHover(lineText, charIndex) {
+        async getExternalHover(lineText, charIndex) {
             const hit = findExternalSymbolLocations(state.symbols, lineText, charIndex);
             if (hit && hit.locs && hit.locs.length > 0) {
                 const kindLabel = hit.kind.replace(/_/g, " ");
@@ -4220,6 +4295,26 @@ function createVfsController(vscode, context) {
                 const title = asset.isBinkVideo
                     ? `**BF1942 Bink Video Texture (.bik)** — \`${asset.relPath}\``
                     : `**BF1942 ${asset.kind.toUpperCase()} Asset** — \`${asset.relPath}\``;
+                const assetPathHint = asset.rfaMember || asset.absPath || asset.relPath || "";
+                const canImg = !asset.isBinkVideo && isPreviewableImagePath(assetPathHint);
+                const canWav = isPreviewableAudioPath(assetPathHint);
+                const previewPayload = {
+                    kind: canWav ? "audio" : "image",
+                    rfaPath: asset.rfaPath || "",
+                    rfaMember: asset.rfaMember || "",
+                    absPath: asset.absPath || "",
+                    relPath: asset.relPath || "",
+                    layer: asset.layer || "",
+                    isLevelFolder: asset.layer === "LEVEL" && Boolean(state.currentLevelName),
+                    levelName: state.currentLevelName || "",
+                    modName: state.activeMod || "bf1942"
+                };
+                const previewArg = encodeURIComponent(JSON.stringify(previewPayload));
+                let thumbMd = "";
+                if (canImg) {
+                    const thumb = await mediaPreview.getImageHoverThumbnail(previewPayload);
+                    thumbMd = formatHoverThumbSection(thumb);
+                }
                 if (asset.absPath) {
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: asset.absPath }));
                     let extraNote = "";
@@ -4228,9 +4323,14 @@ function createVfsController(vscode, context) {
                             ? "\n\n> **Warning:** Path contains `music/` — `TextureHandlerBink` treats `music/` paths as audio-only and will not create a render texture."
                             : "\n\n*Streamed directly from disk via `TextureHandlerBink` (must remain loose outside `.rfa`).*";
                     }
+                    const actions = [];
+                    if (canImg) actions.push(`[Preview Full Image](command:bf1942.previewAsset?${previewArg})`);
+                    else if (canWav) actions.push(`[▶ Play Sound](command:bf1942.previewAsset?${previewArg})`);
+                    actions.push(`[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`);
                     return {
-                        markdown: `${title}\n\n- **[${asset.layer}]** \`${asset.absPath}\`${extraNote}\n\n[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`,
-                        trusted: true
+                        markdown: `${title}${thumbMd}\n\n- **[${asset.layer}]** \`${asset.absPath}\`${extraNote}\n\n${actions.join(" · ")}`,
+                        trusted: true,
+                        supportHtml: Boolean(thumbMd)
                     };
                 }
                 if (asset.rfaPath) {
@@ -4244,9 +4344,15 @@ function createVfsController(vscode, context) {
                         absDir: ""
                     }));
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: asset.rfaPath }));
+                    const actions = [];
+                    if (canImg) actions.push(`[Preview Full Image](command:bf1942.previewAsset?${previewArg})`);
+                    else if (canWav) actions.push(`[▶ Play Sound](command:bf1942.previewAsset?${previewArg})`);
+                    actions.push(`[Locate in RFA Inspector](command:bf1942.openVfsFolder?${locateArg})`);
+                    actions.push(`[Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`);
                     return {
-                        markdown: `${title}\n\n- **[${asset.layer}]** ${path.basename(asset.rfaPath)} :: \`${asset.rfaMember}\`\n\n[Locate in RFA Inspector](command:bf1942.openVfsFolder?${locateArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
-                        trusted: true
+                        markdown: `${title}${thumbMd}\n\n- **[${asset.layer}]** ${path.basename(asset.rfaPath)} :: \`${asset.rfaMember}\`\n\n${actions.join(" · ")}`,
+                        trusted: true,
+                        supportHtml: Boolean(thumbMd)
                     };
                 }
             }
@@ -4306,16 +4412,26 @@ function createVfsController(vscode, context) {
             }
             return null;
         },
-        getSscExternalHover(document, lineText, charIndex) {
+        async getSscExternalHover(document, lineText, charIndex) {
             let curPath = "";
             let lvlDir = state.currentLevelDir || "";
+            let curLvl = state.currentLevelName || "";
             if (document && document.uri.scheme === "file") {
                 curPath = document.uri.fsPath;
                 const det = detectLevelRoot(curPath);
-                if (det) lvlDir = det.levelDir;
+                if (det) {
+                    lvlDir = det.levelDir;
+                    curLvl = det.levelName;
+                }
             } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
                 const parsed = parseRfaUriQuery(document.uri.query);
-                if (parsed) curPath = parsed.rfaMember;
+                if (parsed) {
+                    curPath = parsed.rfaMember;
+                    if (parsed.rfaPath) {
+                        const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                        if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
+                    }
+                }
                 lvlDir = "";
             }
             const info = findSscWavAsset(state.symbols, lineText, charIndex, curPath, lvlDir);
@@ -4327,20 +4443,33 @@ function createVfsController(vscode, context) {
                     return `- **[${m.layer}]** ${path.basename(m.rfaPath)} :: \`${m.rfaMember}\``;
                 });
                 const first = info.matches[0];
+                const previewArg = encodeURIComponent(JSON.stringify({
+                    kind: "audio",
+                    rfaPath: first.rfaPath || "",
+                    rfaMember: first.rfaMember || "",
+                    absPath: first.absPath || "",
+                    relPath: first.relPath || info.rawPath,
+                    layer: first.layer || "",
+                    isLevelFolder: first.layer === "LEVEL" && Boolean(curLvl),
+                    levelName: curLvl || "",
+                    modName: state.activeMod || "bf1942"
+                }));
                 let actions = "";
                 if (first.absPath) {
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: first.absPath }));
-                    actions = `[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`;
+                    actions = `[▶ Play Sound](command:bf1942.previewAsset?${previewArg}) · [Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`;
                 } else if (first.rfaPath) {
                     const filterArg = encodeURIComponent(JSON.stringify({
                         rawPath: info.rawPath,
                         filterPrefix: info.fileName.toLowerCase(),
-                        isLevelFolder: false,
+                        isLevelFolder: first.layer === "LEVEL" && Boolean(curLvl),
+                        levelName: curLvl || "",
+                        modName: state.activeMod || "bf1942",
                         rfaPath: first.rfaPath,
                         absDir: ""
                     }));
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: first.rfaPath }));
-                    actions = `[Locate in RFA Inspector](command:bf1942.openVfsFolder?${filterArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`;
+                    actions = `[▶ Play Sound](command:bf1942.previewAsset?${previewArg}) · [Locate in RFA Inspector](command:bf1942.openVfsFolder?${filterArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`;
                 }
                 return {
                     markdown: `${title}\n\n${lines.join("\n")}${actions ? `\n\n${actions}` : ""}`,
@@ -4359,7 +4488,7 @@ function createVfsController(vscode, context) {
             }
             return null;
         },
-        getRsExternalHover(document, lineText, charIndex) {
+        async getRsExternalHover(document, lineText, charIndex) {
             const cfg = getEffectiveConfig();
             let curLvl = state.currentLevelName || "";
             if (document && document.uri.scheme === RFA_URI_SCHEME) {
@@ -4388,6 +4517,24 @@ function createVfsController(vscode, context) {
                 : `**BF1942 Shader Texture** — \`${info.rawPath}\``;
             if (info.asset) {
                 const a = info.asset;
+                const canImg = !info.isBinkVideo && isPreviewableImagePath(a.rfaMember || a.absPath || a.relPath);
+                const previewPayload = {
+                    kind: "image",
+                    rfaPath: a.rfaPath || "",
+                    rfaMember: a.rfaMember || "",
+                    absPath: a.absPath || "",
+                    relPath: a.relPath || info.rawPath,
+                    layer: a.layer || "",
+                    isLevelFolder: a.layer === "LEVEL" && Boolean(curLvl),
+                    levelName: curLvl || "",
+                    modName: state.activeMod || "bf1942"
+                };
+                const previewArg = encodeURIComponent(JSON.stringify(previewPayload));
+                let thumbMd = "";
+                if (canImg) {
+                    const thumb = await mediaPreview.getImageHoverThumbnail(previewPayload);
+                    thumbMd = formatHoverThumbSection(thumb);
+                }
                 if (a.absPath) {
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: a.absPath }));
                     let extraNote = "";
@@ -4396,9 +4543,13 @@ function createVfsController(vscode, context) {
                             ? "\n\n> **Warning:** Path contains `music/` — `TextureHandlerBink` treats `music/` paths as audio-only and will not create a render texture."
                             : "\n\n*Streamed directly from disk via `TextureHandlerBink` (must remain loose outside `.rfa`).*";
                     }
+                    const actions = [];
+                    if (canImg) actions.push(`[Preview Full Image](command:bf1942.previewAsset?${previewArg})`);
+                    actions.push(`[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`);
                     return {
-                        markdown: `${title}\n\n- **[${a.layer}]** \`${a.absPath}\`${extraNote}\n\n[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        markdown: `${title}${thumbMd}\n\n- **[${a.layer}]** \`${a.absPath}\`${extraNote}\n\n${actions.join(" · ")}`,
                         trusted: true,
+                        supportHtml: Boolean(thumbMd),
                         start: info.start,
                         end: info.end
                     };
@@ -4407,14 +4558,21 @@ function createVfsController(vscode, context) {
                     const filterArg = encodeURIComponent(JSON.stringify({
                         rawPath: info.rawPath,
                         filterPrefix: path.posix.basename(a.relPath).toLowerCase(),
-                        isLevelFolder: false,
+                        isLevelFolder: a.layer === "LEVEL" && Boolean(curLvl),
+                        levelName: curLvl || "",
+                        modName: state.activeMod || "bf1942",
                         rfaPath: a.rfaPath,
                         absDir: ""
                     }));
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: a.rfaPath }));
+                    const actions = [];
+                    if (canImg) actions.push(`[Preview Full Image](command:bf1942.previewAsset?${previewArg})`);
+                    actions.push(`[Locate in RFA Inspector](command:bf1942.openVfsFolder?${filterArg})`);
+                    actions.push(`[Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`);
                     return {
-                        markdown: `${title}\n\n- **[${a.layer}]** ${path.basename(a.rfaPath)} :: \`${a.rfaMember}\`\n\n[Locate in RFA Inspector](command:bf1942.openVfsFolder?${filterArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        markdown: `${title}${thumbMd}\n\n- **[${a.layer}]** ${path.basename(a.rfaPath)} :: \`${a.rfaMember}\`\n\n${actions.join(" · ")}`,
                         trusted: true,
+                        supportHtml: Boolean(thumbMd),
                         start: info.start,
                         end: info.end
                     };
@@ -4438,7 +4596,7 @@ function createVfsController(vscode, context) {
             }
             return null;
         },
-        getRcmExternalHover(document, lineText, charIndex) {
+        async getRcmExternalHover(document, lineText, charIndex) {
             const cfg = getEffectiveConfig();
             let curLvl = state.currentLevelName || "";
             if (document && document.uri.scheme === "file") {
@@ -4460,6 +4618,23 @@ function createVfsController(vscode, context) {
             const title = `**BF1942 CubeMap Face (${info.faceLabel})** — \`${info.rawPath}\``;
             if (info.isForeignLevel) {
                 if (info.foreignRfaPath) {
+                    const foreignMember = `bf1942/levels/${info.targetLevelName}/${info.targetSub}`;
+                    const previewPayload = {
+                        kind: "image",
+                        rfaPath: info.foreignRfaPath,
+                        rfaMember: foreignMember,
+                        absPath: "",
+                        relPath: info.rawPath,
+                        layer: `FOREIGN_LEVEL:${info.targetLevelName}`,
+                        isLevelFolder: true,
+                        levelName: info.targetLevelName,
+                        modName: info.foreignMod || "bf1942"
+                    };
+                    const previewArg = encodeURIComponent(JSON.stringify(previewPayload));
+                    const thumb = isPreviewableImagePath(foreignMember)
+                        ? await mediaPreview.getImageHoverThumbnail(previewPayload)
+                        : null;
+                    const thumbMd = formatHoverThumbSection(thumb);
                     const filterArg = encodeURIComponent(JSON.stringify({
                         rawPath: info.rawPath,
                         filterPrefix: info.fileName.toLowerCase(),
@@ -4471,8 +4646,9 @@ function createVfsController(vscode, context) {
                     }));
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: info.foreignRfaPath }));
                     return {
-                        markdown: `${title}\n\n- **[FOREIGN_LEVEL:${info.targetLevelName}]** ${path.basename(info.foreignRfaPath)} (${info.foreignMod})\n- *Cross-level dependency:* fails if \`${info.targetLevelName}.rfa\` is not installed.\n\n[Locate in Level VFS Inspector](command:bf1942.openVfsFolder?${filterArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        markdown: `${title}${thumbMd}\n\n- **[FOREIGN_LEVEL:${info.targetLevelName}]** ${path.basename(info.foreignRfaPath)} (${info.foreignMod})\n- *Cross-level dependency:* fails if \`${info.targetLevelName}.rfa\` is not installed.\n\n[Preview Full Image](command:bf1942.previewAsset?${previewArg}) · [Locate in Level VFS Inspector](command:bf1942.openVfsFolder?${filterArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
                         trusted: true,
+                        supportHtml: Boolean(thumbMd),
                         start: info.start,
                         end: info.end
                     };
@@ -4486,11 +4662,30 @@ function createVfsController(vscode, context) {
             }
             if (info.asset) {
                 const a = info.asset;
+                const canImg = isPreviewableImagePath(a.rfaMember || a.absPath || a.relPath);
+                const previewPayload = {
+                    kind: "image",
+                    rfaPath: a.rfaPath || "",
+                    rfaMember: a.rfaMember || "",
+                    absPath: a.absPath || "",
+                    relPath: a.relPath || info.rawPath,
+                    layer: a.layer || "",
+                    isLevelFolder: a.layer === "LEVEL" && Boolean(curLvl),
+                    levelName: curLvl || "",
+                    modName: state.activeMod || "bf1942"
+                };
+                const previewArg = encodeURIComponent(JSON.stringify(previewPayload));
+                const thumb = canImg ? await mediaPreview.getImageHoverThumbnail(previewPayload) : null;
+                const thumbMd = formatHoverThumbSection(thumb);
                 if (a.absPath) {
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: a.absPath }));
+                    const actions = [];
+                    if (canImg) actions.push(`[Preview Full Image](command:bf1942.previewAsset?${previewArg})`);
+                    actions.push(`[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`);
                     return {
-                        markdown: `${title}\n\n- **[${a.layer}]** \`${a.absPath}\`\n\n[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        markdown: `${title}${thumbMd}\n\n- **[${a.layer}]** \`${a.absPath}\`\n\n${actions.join(" · ")}`,
                         trusted: true,
+                        supportHtml: Boolean(thumbMd),
                         start: info.start,
                         end: info.end
                     };
@@ -4506,9 +4701,14 @@ function createVfsController(vscode, context) {
                         absDir: ""
                     }));
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: a.rfaPath }));
+                    const actions = [];
+                    if (canImg) actions.push(`[Preview Full Image](command:bf1942.previewAsset?${previewArg})`);
+                    actions.push(`[Locate in VFS Inspector](command:bf1942.openVfsFolder?${filterArg})`);
+                    actions.push(`[Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`);
                     return {
-                        markdown: `${title}\n\n- **[${a.layer}]** ${path.basename(a.rfaPath)} :: \`${a.rfaMember}\`\n\n[Locate in VFS Inspector](command:bf1942.openVfsFolder?${filterArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        markdown: `${title}${thumbMd}\n\n- **[${a.layer}]** ${path.basename(a.rfaPath)} :: \`${a.rfaMember}\`\n\n${actions.join(" · ")}`,
                         trusted: true,
+                        supportHtml: Boolean(thumbMd),
                         start: info.start,
                         end: info.end
                     };
@@ -4596,6 +4796,28 @@ function createVfsController(vscode, context) {
             if (!asset) return null;
             // Text scripts (.con/.inc/.ssc/.rcm/.rs) are opened directly in editor tabs by extractConFileLinks
             if (/\.(?:con|inc|ssc|rcm|rs)$/i.test(asset.relPath || "")) return null;
+            const pathHint = asset.rfaMember || asset.absPath || asset.relPath || "";
+            if (!asset.isBinkVideo && (isPreviewableImagePath(pathHint) || isPreviewableAudioPath(pathHint))) {
+                const isWav = isPreviewableAudioPath(pathHint);
+                const previewArg = encodeURIComponent(JSON.stringify({
+                    kind: isWav ? "audio" : "image",
+                    rfaPath: asset.rfaPath || "",
+                    rfaMember: asset.rfaMember || "",
+                    absPath: asset.absPath || "",
+                    relPath: asset.relPath || "",
+                    layer: asset.layer || "",
+                    isLevelFolder: asset.layer === "LEVEL" && Boolean(curLvl),
+                    levelName: curLvl || "",
+                    modName: state.activeMod || "bf1942"
+                }));
+                const srcLabel = asset.rfaPath ? `${path.basename(asset.rfaPath)} :: ${asset.rfaMember}` : asset.absPath;
+                return {
+                    start: asset.start,
+                    end: asset.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.previewAsset?${previewArg}`),
+                    tooltip: `${isWav ? "Play WAV sound" : "Preview image"} — [${asset.layer}] ${srcLabel}`
+                };
+            }
             if (asset.absPath) {
                 const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: asset.absPath }));
                 return {
@@ -4649,33 +4871,24 @@ function createVfsController(vscode, context) {
             const info = findSscWavAsset(state.symbols, lineText, null, curPath, lvlDir);
             if (!info || info.matches.length === 0) return null;
             const first = info.matches[0];
-            if (first.absPath) {
-                const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: first.absPath }));
-                return {
-                    start: info.start,
-                    end: info.end,
-                    targetUri: vscode.Uri.parse(`command:bf1942.revealAsset?${revealArg}`),
-                    tooltip: `Reveal WAV in File Explorer — [${first.layer}] ${first.absPath}`
-                };
-            }
-            if (first.rfaPath) {
-                const filterArg = encodeURIComponent(JSON.stringify({
-                    rawPath: info.rawPath,
-                    filterPrefix: info.fileName.toLowerCase(),
-                    isLevelFolder: first.layer === "LEVEL" && Boolean(curLvl),
-                    levelName: curLvl || "",
-                    modName: state.activeMod || "bf1942",
-                    rfaPath: first.rfaPath,
-                    absDir: ""
-                }));
-                return {
-                    start: info.start,
-                    end: info.end,
-                    targetUri: vscode.Uri.parse(`command:bf1942.openVfsFolder?${filterArg}`),
-                    tooltip: `Locate WAV in RFA Inspector — [${first.layer}] ${path.basename(first.rfaPath)} :: ${first.rfaMember}`
-                };
-            }
-            return null;
+            const previewArg = encodeURIComponent(JSON.stringify({
+                kind: "audio",
+                rfaPath: first.rfaPath || "",
+                rfaMember: first.rfaMember || "",
+                absPath: first.absPath || "",
+                relPath: first.relPath || info.rawPath,
+                layer: first.layer || "",
+                isLevelFolder: first.layer === "LEVEL" && Boolean(curLvl),
+                levelName: curLvl || "",
+                modName: state.activeMod || "bf1942"
+            }));
+            const srcLabel = first.rfaPath ? `${path.basename(first.rfaPath)} :: ${first.rfaMember}` : first.absPath;
+            return {
+                start: info.start,
+                end: info.end,
+                targetUri: vscode.Uri.parse(`command:bf1942.previewAsset?${previewArg}`),
+                tooltip: `Play WAV sound — [${first.layer}] ${srcLabel}`
+            };
         },
         resolveRsTextureLink(document, lineText) {
             const cfg = getEffectiveConfig();
@@ -4697,6 +4910,26 @@ function createVfsController(vscode, context) {
             });
             if (!info || info.isDynamicParam || !info.asset) return null;
             const a = info.asset;
+            if (!info.isBinkVideo && isPreviewableImagePath(a.rfaMember || a.absPath || a.relPath)) {
+                const previewArg = encodeURIComponent(JSON.stringify({
+                    kind: "image",
+                    rfaPath: a.rfaPath || "",
+                    rfaMember: a.rfaMember || "",
+                    absPath: a.absPath || "",
+                    relPath: a.relPath || info.rawPath,
+                    layer: a.layer || "",
+                    isLevelFolder: a.layer === "LEVEL" && Boolean(curLvl),
+                    levelName: curLvl || "",
+                    modName: state.activeMod || "bf1942"
+                }));
+                const srcLabel = a.rfaPath ? `${path.basename(a.rfaPath)} :: ${a.rfaMember}` : a.absPath;
+                return {
+                    start: info.start,
+                    end: info.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.previewAsset?${previewArg}`),
+                    tooltip: `Preview texture — [${a.layer}] ${srcLabel}`
+                };
+            }
             if (a.absPath) {
                 const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: a.absPath }));
                 return {
@@ -4748,51 +4981,45 @@ function createVfsController(vscode, context) {
             if (!info) return null;
             if (info.isForeignLevel) {
                 if (!info.foreignRfaPath) return null;
-                const openArg = encodeURIComponent(JSON.stringify({
-                    rawPath: info.rawPath,
-                    filterPrefix: info.fileName.toLowerCase(),
+                const foreignMember = `bf1942/levels/${info.targetLevelName}/${info.targetSub}`;
+                const previewArg = encodeURIComponent(JSON.stringify({
+                    kind: "image",
+                    rfaPath: info.foreignRfaPath,
+                    rfaMember: foreignMember,
+                    absPath: "",
+                    relPath: info.rawPath,
+                    layer: `FOREIGN_LEVEL:${info.targetLevelName}`,
                     isLevelFolder: true,
                     levelName: info.targetLevelName,
-                    modName: info.foreignMod || state.activeMod || "bf1942",
-                    rfaPath: info.foreignRfaPath,
-                    absDir: ""
+                    modName: info.foreignMod || state.activeMod || "bf1942"
                 }));
                 return {
                     start: info.start,
                     end: info.end,
-                    targetUri: vscode.Uri.parse(`command:bf1942.openVfsFolder?${openArg}`),
-                    tooltip: `Locate ${info.faceLabel} face in '${info.targetLevelName}' (${info.foreignMod}) VFS Inspector`
+                    targetUri: vscode.Uri.parse(`command:bf1942.previewAsset?${previewArg}`),
+                    tooltip: `Preview ${info.faceLabel} face from '${info.targetLevelName}' (${info.foreignMod})`
                 };
             }
             if (!info.asset) return null;
             const a = info.asset;
-            if (a.absPath) {
-                const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: a.absPath }));
-                return {
-                    start: info.start,
-                    end: info.end,
-                    targetUri: vscode.Uri.parse(`command:bf1942.revealAsset?${revealArg}`),
-                    tooltip: `Reveal ${info.faceLabel} face in File Explorer — [${a.layer}] ${a.absPath}`
-                };
-            }
-            if (a.rfaPath) {
-                const filterArg = encodeURIComponent(JSON.stringify({
-                    rawPath: info.rawPath,
-                    filterPrefix: info.fileName.toLowerCase(),
-                    isLevelFolder: a.layer === "LEVEL" && Boolean(curLvl),
-                    levelName: curLvl || "",
-                    modName: state.activeMod || "bf1942",
-                    rfaPath: a.rfaPath,
-                    absDir: ""
-                }));
-                return {
-                    start: info.start,
-                    end: info.end,
-                    targetUri: vscode.Uri.parse(`command:bf1942.openVfsFolder?${filterArg}`),
-                    tooltip: `Locate ${info.faceLabel} face in RFA Inspector — [${a.layer}] ${path.basename(a.rfaPath)} :: ${a.rfaMember}`
-                };
-            }
-            return null;
+            const previewArg = encodeURIComponent(JSON.stringify({
+                kind: "image",
+                rfaPath: a.rfaPath || "",
+                rfaMember: a.rfaMember || "",
+                absPath: a.absPath || "",
+                relPath: a.relPath || info.rawPath,
+                layer: a.layer || "",
+                isLevelFolder: a.layer === "LEVEL" && Boolean(curLvl),
+                levelName: curLvl || "",
+                modName: state.activeMod || "bf1942"
+            }));
+            const srcLabel = a.rfaPath ? `${path.basename(a.rfaPath)} :: ${a.rfaMember}` : a.absPath;
+            return {
+                start: info.start,
+                end: info.end,
+                targetUri: vscode.Uri.parse(`command:bf1942.previewAsset?${previewArg}`),
+                tooltip: `Preview ${info.faceLabel} face — [${a.layer}] ${srcLabel}`
+            };
         },
         resolveVfsLinkUri(document, rawTarget, allowConSuffix) {
             let curPath = "";

@@ -3711,9 +3711,10 @@ def main() -> int:
     p_rfa_stack = subparsers.add_parser("rfa-stack", help="List merged VFS entries across an ordered .rfa + _00x.rfa archive stack (header-only).")
     p_rfa_stack.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
-    p_rfa_read = subparsers.add_parser("rfa-read", help="Extract a single text file from a .rfa archive directly to stdout.")
+    p_rfa_read = subparsers.add_parser("rfa-read", help="Extract a single file from a .rfa archive directly to stdout.")
     p_rfa_read.add_argument("archive", type=Path, help="Path to .rfa file.")
     p_rfa_read.add_argument("internal_path", help="Internal relative path inside the .rfa archive.")
+    p_rfa_read.add_argument("--base64", action="store_true", dest="as_base64", help="Emit raw binary member as base64.")
 
     p_rfa_diff = subparsers.add_parser("rfa-diff", help="Byte-hash an unpacked directory against a base .rfa (+ _00x.rfa) stack for delta patching.")
     p_rfa_diff.add_argument("source_dir", type=Path, help="Unpacked directory on disk.")
@@ -3830,11 +3831,15 @@ def main() -> int:
 
     if args.command == "rfa-read":
         try:
-            txt = bridge.read_file(args.archive, args.internal_path)
+            if getattr(args, "as_base64", False):
+                b64 = bridge.read_file_b64(args.archive, args.internal_path)
+                sys.stdout.write(b64)
+            else:
+                txt = bridge.read_file(args.archive, args.internal_path)
+                sys.stdout.write(txt.replace("\r\n", "\n"))
         except RfaBridgeError as exc:
             print(f"[{exc.code}] {exc.message}", file=sys.stderr)
             return 2
-        sys.stdout.write(txt.replace("\r\n", "\n"))
         return 0
 
     if args.command == "rfa-diff":
