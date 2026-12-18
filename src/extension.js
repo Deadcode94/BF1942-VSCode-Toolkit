@@ -2495,6 +2495,19 @@ function activate(context) {
                 link.tooltip = lk.tooltip;
                 return link;
             });
+            const usedLines = new Map();
+            const recordRange = (lineIdx, s, e) => {
+                if (!usedLines.has(lineIdx)) usedLines.set(lineIdx, []);
+                usedLines.get(lineIdx).push([s, e]);
+            };
+            const overlapsExisting = (lineIdx, s, e) => {
+                const spans = usedLines.get(lineIdx);
+                if (!spans) return false;
+                return spans.some(([a, b]) => s < b && e > a);
+            };
+            for (const lk of links) {
+                recordRange(lk.range.start.line, lk.range.start.character, lk.range.end.character);
+            }
             const folderLinkFn = typeof vfsCtrl.resolveVfsFolderLink === "function"
                 ? (doc, ln) => vfsCtrl.resolveVfsFolderLink(doc, ln)
                 : (typeof vfsCtrl.resolveAlternativePathLink === "function"
@@ -2504,13 +2517,28 @@ function activate(context) {
                 for (let i = 0; i < lines.length; i++) {
                     if (!/(?:alternativePath|texBaseName|billboardPath|addModPath|addRuntimeDirectory|addMergeDirectory|addPathOverload)/i.test(lines[i])) continue;
                     const fl = folderLinkFn(document, lines[i]);
-                    if (fl) {
+                    if (fl && !overlapsExisting(i, fl.start, fl.end)) {
                         const link = new vscode.DocumentLink(
                             new vscode.Range(i, fl.start, i, fl.end),
                             fl.targetUri
                         );
                         link.tooltip = fl.tooltip;
                         links.push(link);
+                        recordRange(i, fl.start, fl.end);
+                    }
+                }
+            }
+            if (typeof vfsCtrl.resolveConAssetLink === "function") {
+                for (let i = 0; i < lines.length; i++) {
+                    const al = vfsCtrl.resolveConAssetLink(document, lines[i]);
+                    if (al && !overlapsExisting(i, al.start, al.end)) {
+                        const link = new vscode.DocumentLink(
+                            new vscode.Range(i, al.start, i, al.end),
+                            al.targetUri
+                        );
+                        link.tooltip = al.tooltip;
+                        links.push(link);
+                        recordRange(i, al.start, al.end);
                     }
                 }
             }
@@ -2589,7 +2617,7 @@ function activate(context) {
             const lines = [];
             for (let i = 0; i < document.lineCount; i++) lines.push(document.lineAt(i).text);
             const resolver = (rawTok, allowCon) => vfsCtrl.resolveVfsLinkUri(document, rawTok, allowCon);
-            return extractSscFileLinks(lines, isFile ? document.uri.fsPath : null, wsRoot, resolver).map((lk) => {
+            const links = extractSscFileLinks(lines, isFile ? document.uri.fsPath : null, wsRoot, resolver).map((lk) => {
                 const link = new vscode.DocumentLink(
                     new vscode.Range(lk.line, lk.start, lk.line, lk.end),
                     lk.targetUri || vscode.Uri.file(lk.targetPath)
@@ -2597,6 +2625,21 @@ function activate(context) {
                 link.tooltip = lk.tooltip;
                 return link;
             });
+            if (typeof vfsCtrl.resolveSscWavLink === "function") {
+                for (let i = 0; i < lines.length; i++) {
+                    if (!/^\s*load\s+/i.test(lines[i])) continue;
+                    const wl = vfsCtrl.resolveSscWavLink(document, lines[i]);
+                    if (wl) {
+                        const link = new vscode.DocumentLink(
+                            new vscode.Range(i, wl.start, i, wl.end),
+                            wl.targetUri
+                        );
+                        link.tooltip = wl.tooltip;
+                        links.push(link);
+                    }
+                }
+            }
+            return links;
         }
     });
 
@@ -2684,6 +2727,68 @@ function activate(context) {
         }
     });
 
+    const rsLinks = vscode.languages.registerDocumentLinkProvider("bf1942-rs", {
+        async provideDocumentLinks(document, token) {
+            const isFile = document.uri.scheme === "file";
+            const isRfa = document.uri.scheme === vfsIntegration.RFA_URI_SCHEME;
+            if (!isFile && !isRfa) return [];
+            if (typeof vfsCtrl.ensureSymbolsForDocument === "function") {
+                await vfsCtrl.ensureSymbolsForDocument(document, token);
+                if (token && token.isCancellationRequested) return [];
+            }
+            if (typeof vfsCtrl.resolveRsTextureLink !== "function") return [];
+            const links = [];
+            for (let i = 0; i < document.lineCount; i++) {
+                const text = document.lineAt(i).text;
+                if (!/^\s*texture\s+/i.test(text)) continue;
+                const tl = vfsCtrl.resolveRsTextureLink(document, text);
+                if (tl) {
+                    const link = new vscode.DocumentLink(
+                        new vscode.Range(i, tl.start, i, tl.end),
+                        tl.targetUri
+                    );
+                    link.tooltip = tl.tooltip;
+                    links.push(link);
+                }
+            }
+            return links;
+        }
+    });
+
+    const rcmLinks = vscode.languages.registerDocumentLinkProvider(
+        [
+            { scheme: "file", pattern: "**/*.rcm" },
+            { scheme: vfsIntegration.RFA_URI_SCHEME, pattern: "**/*.rcm" }
+        ],
+        {
+            async provideDocumentLinks(document, token) {
+                const isFile = document.uri.scheme === "file";
+                const isRfa = document.uri.scheme === vfsIntegration.RFA_URI_SCHEME;
+                if (!isFile && !isRfa) return [];
+                if (typeof vfsCtrl.ensureSymbolsForDocument === "function") {
+                    await vfsCtrl.ensureSymbolsForDocument(document, token);
+                    if (token && token.isCancellationRequested) return [];
+                }
+                if (typeof vfsCtrl.resolveRcmFaceLink !== "function") return [];
+                const links = [];
+                for (let i = 0; i < document.lineCount; i++) {
+                    const text = document.lineAt(i).text;
+                    if (!/^\s*(?:Positive|Negative)[XYZ]\s*=/i.test(text)) continue;
+                    const fl = vfsCtrl.resolveRcmFaceLink(document, text);
+                    if (fl) {
+                        const link = new vscode.DocumentLink(
+                            new vscode.Range(i, fl.start, i, fl.end),
+                            fl.targetUri
+                        );
+                        link.tooltip = fl.tooltip;
+                        links.push(link);
+                    }
+                }
+                return links;
+            }
+        }
+    );
+
     // --- Smart .rs BF1942 Shader Auto-Detection ---
     function maybeSwitchToBf1942Shader(document) {
         if (!document || document.languageId === "bf1942-rs") {
@@ -2712,7 +2817,7 @@ function activate(context) {
     context.subscriptions.push(
         conHover, conCompletion, conSignatureHelp, conFolding, conDefinition, conReferences, conOutline, conColors, conLinks,
         sscHover, sscCompletion, sscFolding, sscOutline, sscLinks,
-        rsHover, rcmHover, rsCompletion, rsOutline, rsColors,
+        rsHover, rcmHover, rsCompletion, rsOutline, rsColors, rsLinks, rcmLinks,
         openListener, scaffoldCommand
     );
 }

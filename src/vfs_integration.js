@@ -756,7 +756,7 @@ function findExternalAssetLocation(symbols, lineText, charIndex, ctxInfo = {}) {
         const rawTok = m[2];
         const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
         const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
-        if (charIndex < start || charIndex > end) continue;
+        if (charIndex != null && (charIndex < start || charIndex > end)) continue;
 
         const cleaned = rawTok.replace(/^"|"$/g, "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
         if (!cleaned) return null;
@@ -900,7 +900,7 @@ function findLooseMusicAsset(lineText, charIndex, gameInstallPath, activeMod, cu
     const rawTok = m[2];
     const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
     const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
-    if (charIndex < start || charIndex > end) return null;
+    if (charIndex != null && (charIndex < start || charIndex > end)) return null;
 
     const cleaned = rawTok.replace(/^"|"$/g, "").replace(/\\/g, "/").replace(/^\/+/, "");
     if (!cleaned) return null;
@@ -1195,7 +1195,7 @@ function findSscWavAsset(symbols, lineText, charIndex, currentRelOrFsPath = "", 
     const rawTok = m[2];
     const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
     const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
-    if (charIndex < start || charIndex > end) return null;
+    if (charIndex != null && (charIndex < start || charIndex > end)) return null;
 
     const rawPath = rawTok.replace(/^"|"$/g, "").trim();
     if (!rawPath) return null;
@@ -1304,7 +1304,7 @@ function findRsTextureAsset(symbols, lineText, charIndex, currentLevelName = "",
     const rawTok = m[2];
     const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
     const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
-    if (charIndex < start || charIndex > end) return null;
+    if (charIndex != null && (charIndex < start || charIndex > end)) return null;
 
     const rawPath = rawTok.replace(/^"|"$/g, "").trim();
     if (!rawPath) return null;
@@ -1403,7 +1403,7 @@ function findRcmFaceAsset(symbols, lineText, charIndex, ctxInfo = {}) {
     const rawTok = m[4];
     const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
     const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
-    if (charIndex < start || charIndex > end) return null;
+    if (charIndex != null && (charIndex < start || charIndex > end)) return null;
 
     const rawPath = rawTok.replace(/^"|"$/g, "").trim();
     if (!rawPath) return null;
@@ -4572,6 +4572,227 @@ function createVfsController(vscode, context) {
         },
         resolveAlternativePathLink(document, lineText) {
             return this.resolveVfsFolderLink(document, lineText);
+        },
+        resolveConAssetLink(document, lineText) {
+            const cfg = getEffectiveConfig();
+            let curLvl = state.currentLevelName || "";
+            if (document && document.uri.scheme === "file") {
+                const det = detectLevelRoot(document.uri.fsPath);
+                if (det) curLvl = det.levelName;
+            } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(document.uri.query);
+                if (parsed && parsed.rfaPath) {
+                    const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                    if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
+                }
+            }
+            const assetCtx = {
+                gameInstallPath: cfg.gameInstallPath,
+                activeMod: state.activeMod,
+                currentModRoot: state.currentModRoot
+            };
+            const asset = findExternalAssetLocation(state.symbols, lineText, null, assetCtx)
+                || findLooseMusicAsset(lineText, null, cfg.gameInstallPath, state.activeMod, state.currentModRoot);
+            if (!asset) return null;
+            // Text scripts (.con/.inc/.ssc/.rcm/.rs) are opened directly in editor tabs by extractConFileLinks
+            if (/\.(?:con|inc|ssc|rcm|rs)$/i.test(asset.relPath || "")) return null;
+            if (asset.absPath) {
+                const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: asset.absPath }));
+                return {
+                    start: asset.start,
+                    end: asset.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.revealAsset?${revealArg}`),
+                    tooltip: `Reveal in File Explorer — [${asset.layer}] ${asset.absPath}`
+                };
+            }
+            if (asset.rfaPath) {
+                const locateArg = encodeURIComponent(JSON.stringify({
+                    rawPath: asset.relPath,
+                    filterPrefix: path.posix.basename(asset.relPath || asset.rfaMember).toLowerCase(),
+                    isLevelFolder: asset.layer === "LEVEL" && Boolean(curLvl),
+                    levelName: curLvl || "",
+                    modName: state.activeMod || "bf1942",
+                    rfaPath: asset.rfaPath,
+                    absDir: ""
+                }));
+                return {
+                    start: asset.start,
+                    end: asset.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.openVfsFolder?${locateArg}`),
+                    tooltip: `Locate in RFA Inspector — [${asset.layer}] ${path.basename(asset.rfaPath)} :: ${asset.rfaMember}`
+                };
+            }
+            return null;
+        },
+        resolveSscWavLink(document, lineText) {
+            let curPath = "";
+            let lvlDir = state.currentLevelDir || "";
+            let curLvl = state.currentLevelName || "";
+            if (document && document.uri.scheme === "file") {
+                curPath = document.uri.fsPath;
+                const det = detectLevelRoot(curPath);
+                if (det) {
+                    lvlDir = det.levelDir;
+                    curLvl = det.levelName;
+                }
+            } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(document.uri.query);
+                if (parsed) {
+                    curPath = parsed.rfaMember;
+                    if (parsed.rfaPath) {
+                        const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                        if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
+                    }
+                }
+                lvlDir = "";
+            }
+            const info = findSscWavAsset(state.symbols, lineText, null, curPath, lvlDir);
+            if (!info || info.matches.length === 0) return null;
+            const first = info.matches[0];
+            if (first.absPath) {
+                const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: first.absPath }));
+                return {
+                    start: info.start,
+                    end: info.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.revealAsset?${revealArg}`),
+                    tooltip: `Reveal WAV in File Explorer — [${first.layer}] ${first.absPath}`
+                };
+            }
+            if (first.rfaPath) {
+                const filterArg = encodeURIComponent(JSON.stringify({
+                    rawPath: info.rawPath,
+                    filterPrefix: info.fileName.toLowerCase(),
+                    isLevelFolder: first.layer === "LEVEL" && Boolean(curLvl),
+                    levelName: curLvl || "",
+                    modName: state.activeMod || "bf1942",
+                    rfaPath: first.rfaPath,
+                    absDir: ""
+                }));
+                return {
+                    start: info.start,
+                    end: info.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.openVfsFolder?${filterArg}`),
+                    tooltip: `Locate WAV in RFA Inspector — [${first.layer}] ${path.basename(first.rfaPath)} :: ${first.rfaMember}`
+                };
+            }
+            return null;
+        },
+        resolveRsTextureLink(document, lineText) {
+            const cfg = getEffectiveConfig();
+            let curLvl = state.currentLevelName || "";
+            if (document && document.uri.scheme === "file") {
+                const det = detectLevelRoot(document.uri.fsPath);
+                if (det) curLvl = det.levelName;
+            } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(document.uri.query);
+                if (parsed && parsed.rfaPath) {
+                    const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                    if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
+                }
+            }
+            const info = findRsTextureAsset(state.symbols, lineText, null, curLvl, {
+                gameInstallPath: cfg.gameInstallPath,
+                activeMod: state.activeMod,
+                currentModRoot: state.currentModRoot
+            });
+            if (!info || info.isDynamicParam || !info.asset) return null;
+            const a = info.asset;
+            if (a.absPath) {
+                const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: a.absPath }));
+                return {
+                    start: info.start,
+                    end: info.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.revealAsset?${revealArg}`),
+                    tooltip: info.isBinkVideo
+                        ? `Reveal Bink video texture in File Explorer — [${a.layer}] ${a.absPath}`
+                        : `Reveal texture in File Explorer — [${a.layer}] ${a.absPath}`
+                };
+            }
+            if (a.rfaPath) {
+                const filterArg = encodeURIComponent(JSON.stringify({
+                    rawPath: info.rawPath,
+                    filterPrefix: path.posix.basename(a.relPath || a.rfaMember).toLowerCase(),
+                    isLevelFolder: a.layer === "LEVEL" && Boolean(curLvl),
+                    levelName: curLvl || "",
+                    modName: state.activeMod || "bf1942",
+                    rfaPath: a.rfaPath,
+                    absDir: ""
+                }));
+                return {
+                    start: info.start,
+                    end: info.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.openVfsFolder?${filterArg}`),
+                    tooltip: `Locate texture in RFA Inspector — [${a.layer}] ${path.basename(a.rfaPath)} :: ${a.rfaMember}`
+                };
+            }
+            return null;
+        },
+        resolveRcmFaceLink(document, lineText) {
+            const cfg = getEffectiveConfig();
+            let curLvl = state.currentLevelName || "";
+            if (document && document.uri.scheme === "file") {
+                const det = detectLevelRoot(document.uri.fsPath);
+                if (det) curLvl = det.levelName;
+            } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(document.uri.query);
+                if (parsed && parsed.rfaPath) {
+                    const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                    if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
+                }
+            }
+            const info = findRcmFaceAsset(state.symbols, lineText, null, {
+                currentLevelName: curLvl,
+                gameInstallPath: cfg.gameInstallPath,
+                activeMod: state.activeMod
+            });
+            if (!info) return null;
+            if (info.isForeignLevel) {
+                if (!info.foreignRfaPath) return null;
+                const openArg = encodeURIComponent(JSON.stringify({
+                    rawPath: info.rawPath,
+                    filterPrefix: info.fileName.toLowerCase(),
+                    isLevelFolder: true,
+                    levelName: info.targetLevelName,
+                    modName: info.foreignMod || state.activeMod || "bf1942",
+                    rfaPath: info.foreignRfaPath,
+                    absDir: ""
+                }));
+                return {
+                    start: info.start,
+                    end: info.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.openVfsFolder?${openArg}`),
+                    tooltip: `Locate ${info.faceLabel} face in '${info.targetLevelName}' (${info.foreignMod}) VFS Inspector`
+                };
+            }
+            if (!info.asset) return null;
+            const a = info.asset;
+            if (a.absPath) {
+                const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: a.absPath }));
+                return {
+                    start: info.start,
+                    end: info.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.revealAsset?${revealArg}`),
+                    tooltip: `Reveal ${info.faceLabel} face in File Explorer — [${a.layer}] ${a.absPath}`
+                };
+            }
+            if (a.rfaPath) {
+                const filterArg = encodeURIComponent(JSON.stringify({
+                    rawPath: info.rawPath,
+                    filterPrefix: info.fileName.toLowerCase(),
+                    isLevelFolder: a.layer === "LEVEL" && Boolean(curLvl),
+                    levelName: curLvl || "",
+                    modName: state.activeMod || "bf1942",
+                    rfaPath: a.rfaPath,
+                    absDir: ""
+                }));
+                return {
+                    start: info.start,
+                    end: info.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.openVfsFolder?${filterArg}`),
+                    tooltip: `Locate ${info.faceLabel} face in RFA Inspector — [${a.layer}] ${path.basename(a.rfaPath)} :: ${a.rfaMember}`
+                };
+            }
+            return null;
         },
         resolveVfsLinkUri(document, rawTarget, allowConSuffix) {
             let curPath = "";
