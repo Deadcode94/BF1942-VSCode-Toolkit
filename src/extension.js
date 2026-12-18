@@ -2495,10 +2495,15 @@ function activate(context) {
                 link.tooltip = lk.tooltip;
                 return link;
             });
-            if (typeof vfsCtrl.resolveAlternativePathLink === "function") {
+            const folderLinkFn = typeof vfsCtrl.resolveVfsFolderLink === "function"
+                ? (doc, ln) => vfsCtrl.resolveVfsFolderLink(doc, ln)
+                : (typeof vfsCtrl.resolveAlternativePathLink === "function"
+                    ? (doc, ln) => vfsCtrl.resolveAlternativePathLink(doc, ln)
+                    : null);
+            if (folderLinkFn) {
                 for (let i = 0; i < lines.length; i++) {
-                    if (!/alternativePath/i.test(lines[i])) continue;
-                    const fl = vfsCtrl.resolveAlternativePathLink(document, lines[i]);
+                    if (!/(?:alternativePath|texBaseName|billboardPath|addModPath|addRuntimeDirectory|addMergeDirectory|addPathOverload)/i.test(lines[i])) continue;
+                    const fl = folderLinkFn(document, lines[i]);
                     if (fl) {
                         const link = new vscode.DocumentLink(
                             new vscode.Range(i, fl.start, i, fl.end),
@@ -2516,12 +2521,26 @@ function activate(context) {
     // --- .ssc providers ---
     const sscHover = vscode.languages.registerHoverProvider("bf1942-ssc", {
         provideHover(document, position) {
-            const hit = resolveSscHover(document.lineAt(position.line).text, position.character);
-            if (!hit) return null;
-            return new vscode.Hover(
-                new vscode.MarkdownString(hit.markdown),
-                new vscode.Range(position.line, hit.start, position.line, hit.end)
-            );
+            const lineText = document.lineAt(position.line).text;
+            const hit = resolveSscHover(lineText, position.character);
+            if (hit) {
+                return new vscode.Hover(
+                    new vscode.MarkdownString(hit.markdown),
+                    new vscode.Range(position.line, hit.start, position.line, hit.end)
+                );
+            }
+            if (typeof vfsCtrl.getSscExternalHover === "function") {
+                const extHit = vfsCtrl.getSscExternalHover(document, lineText, position.character);
+                if (extHit && extHit.markdown) {
+                    const md = new vscode.MarkdownString(extHit.markdown);
+                    if (extHit.trusted) md.isTrusted = true;
+                    return new vscode.Hover(
+                        md,
+                        new vscode.Range(position.line, extHit.start, position.line, extHit.end)
+                    );
+                }
+            }
+            return null;
         }
     });
 
@@ -2584,14 +2603,52 @@ function activate(context) {
     // --- .rs providers ---
     const rsHover = vscode.languages.registerHoverProvider("bf1942-rs", {
         provideHover(document, position) {
-            const hit = resolveRsHover(document.lineAt(position.line).text, position.character);
-            if (!hit) return null;
-            return new vscode.Hover(
-                new vscode.MarkdownString(hit.markdown),
-                new vscode.Range(position.line, hit.start, position.line, hit.end)
-            );
+            const lineText = document.lineAt(position.line).text;
+            const hit = resolveRsHover(lineText, position.character);
+            if (hit) {
+                return new vscode.Hover(
+                    new vscode.MarkdownString(hit.markdown),
+                    new vscode.Range(position.line, hit.start, position.line, hit.end)
+                );
+            }
+            if (typeof vfsCtrl.getRsExternalHover === "function") {
+                const extHit = vfsCtrl.getRsExternalHover(document, lineText, position.character);
+                if (extHit && extHit.markdown) {
+                    const md = new vscode.MarkdownString(extHit.markdown);
+                    if (extHit.trusted) md.isTrusted = true;
+                    return new vscode.Hover(
+                        md,
+                        new vscode.Range(position.line, extHit.start, position.line, extHit.end)
+                    );
+                }
+            }
+            return null;
         }
     });
+
+    // --- .rcm cubemap face texture hover provider (both file:// and bf1942-rfa://) ---
+    const rcmHover = vscode.languages.registerHoverProvider(
+        [
+            { scheme: "file", pattern: "**/*.rcm" },
+            { scheme: vfsIntegration.RFA_URI_SCHEME, pattern: "**/*.rcm" }
+        ],
+        {
+            provideHover(document, position) {
+                if (typeof vfsCtrl.getRcmExternalHover !== "function") return null;
+                const lineText = document.lineAt(position.line).text;
+                const extHit = vfsCtrl.getRcmExternalHover(document, lineText, position.character);
+                if (extHit && extHit.markdown) {
+                    const md = new vscode.MarkdownString(extHit.markdown);
+                    if (extHit.trusted) md.isTrusted = true;
+                    return new vscode.Hover(
+                        md,
+                        new vscode.Range(position.line, extHit.start, position.line, extHit.end)
+                    );
+                }
+                return null;
+            }
+        }
+    );
 
     const rsCompletion = vscode.languages.registerCompletionItemProvider(
         "bf1942-rs",
@@ -2655,7 +2712,7 @@ function activate(context) {
     context.subscriptions.push(
         conHover, conCompletion, conSignatureHelp, conFolding, conDefinition, conReferences, conOutline, conColors, conLinks,
         sscHover, sscCompletion, sscFolding, sscOutline, sscLinks,
-        rsHover, rsCompletion, rsOutline, rsColors,
+        rsHover, rcmHover, rsCompletion, rsOutline, rsColors,
         openListener, scaffoldCommand
     );
 }

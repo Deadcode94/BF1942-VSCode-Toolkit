@@ -654,6 +654,7 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
         { re: /^(\s*GeometryTemplate\.(?:set)?materialMap\s+)("[^"]+"|\S+)/i, kind: "raw" },
         { re: /^(\s*GeometryTemplate\.setSkin\s+)("[^"]+"|\S+)/i, kind: "skin" },
         { re: /^(\s*ObjectTemplate\.createSkeleton\s+)("[^"]+"|\S+)/i, kind: "skeleton" },
+        { re: /^(\s*AnimationStateMachine\.addAnimation\s+)("[^"]+"|\S+)/i, kind: "animation" },
         { re: /^(\s*ObjectTemplate\.setKitIcon\s+\S+\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
         { re: /^(\s*ObjectTemplate\.addWeaponIcon\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
         {
@@ -706,6 +707,9 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
         } else if (rule.kind === "skeleton") {
             const noExt = cleaned.replace(/\.ske$/i, "");
             candidates.push(`${noExt}.ske`, `animations/${noExt}.ske`);
+        } else if (rule.kind === "animation") {
+            const noExt = cleaned.replace(/\.baf$/i, "");
+            candidates.push(`${noExt}.baf`, `animations/${noExt}.baf`);
         } else if (rule.kind === "music") {
             const noExt = cleaned.replace(/\.(?:bik|wav)$/i, "");
             const musicSub = noExt.startsWith("music/") ? noExt : `music/${noExt}`;
@@ -840,14 +844,40 @@ const KNOWN_THEATER_TEXTURE_PATHS = new Set([
 ]);
 
 /**
- * Inspect a textureManager.(set|add)?alternativePath <folder> token against the active VFS.
- * Returns texture counts, contributing archives/folders, and pre-filter parameters for VFS Inspector.
+ * Inspect folder/prefix references in BF1942 .con scripts against the active VFS and game install:
+ * - textureManager.(set|add)?alternativePath <dir>
+ * - GeometryTemplate.(set)?texBaseName <prefix> (terrain tiles Tx00x00.dds..Tx07x07.dds)
+ * - treeRenderer.(set)?billboardPath <dir>
+ * - game.addModPath <Mods/ModName/>
+ * - sound.addRuntimeDirectory <key> <dir>
+ * - fileManager.addMergeDirectory / addPathOverload <dir>
+ *
  * If charIndex is null/undefined, matches the path token anywhere on the line (for DocumentLinkProvider).
  */
-function findAlternativePathFolder(symbols, lineText, charIndex, ctxInfo = {}) {
+function findVfsFolderOrPrefix(symbols, lineText, charIndex, ctxInfo = {}) {
     if (!lineText || /^\s*rem\b/i.test(lineText)) return null;
-    const m = /^(\s*textureManager\.(?:set|add)?alternativePath\s+)("[^"]+"|\S+)/i.exec(lineText);
-    if (!m) return null;
+
+    const folderRules = [
+        { re: /^(\s*textureManager\.(?:set|add)?alternativePath\s+)("[^"]+"|\S+)/i, kind: "textureFolder", label: "BF1942 Texture Folder", unit: "texture", isPrefix: false },
+        { re: /^(\s*GeometryTemplate\.(?:set)?texBaseName\s+)("[^"]+"|\S+)/i, kind: "terrainPrefix", label: "BF1942 Terrain Tile Prefix", unit: "tile", isPrefix: true },
+        { re: /^(\s*treeRenderer\.(?:set)?billboardPath\s+)("[^"]+"|\S+)/i, kind: "textureFolder", label: "BF1942 Billboard Texture Folder", unit: "texture", isPrefix: false },
+        { re: /^(\s*game\.addModPath\s+)("[^"]+"|\S+)/i, kind: "modFolder", label: "BF1942 Mod Folder", unit: "archive", isPrefix: false },
+        { re: /^(\s*sound\.addRuntimeDirectory\s+\S+\s+)("[^"]+"|\S+)/i, kind: "vfsFolder", label: "BF1942 Sound Directory", unit: "file", isPrefix: false },
+        { re: /^(\s*fileManager\.(?:addMergeDirectory|addPathOverload)\s+)("[^"]+"|\S+)/i, kind: "vfsFolder", label: "BF1942 VFS Directory", unit: "file", isPrefix: false }
+    ];
+
+    let matchedRule = null;
+    let m = null;
+    for (const r of folderRules) {
+        const hit = r.re.exec(lineText);
+        if (hit) {
+            matchedRule = r;
+            m = hit;
+            break;
+        }
+    }
+    if (!m || !matchedRule) return null;
+
     const rawTok = m[2];
     const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
     const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
@@ -858,6 +888,54 @@ function findAlternativePathFolder(symbols, lineText, charIndex, ctxInfo = {}) {
     const low = normDir.toLowerCase();
     if (!low) return null;
 
+    // Special case: game.addModPath Mods/<ModName>/ -> resolve directly against gameInstallPath
+    if (matchedRule.kind === "modFolder") {
+        const gameDir = ctxInfo.gameInstallPath || "";
+        let modFsDir = "";
+        let archiveCount = 0;
+        let levelRfaCount = 0;
+        let modLabel = path.posix.basename(normDir);
+        if (gameDir) {
+            const parts = normDir.split("/").filter(Boolean);
+            let cur = gameDir;
+            let ok = true;
+            for (const p of parts) {
+                const hit = findEntryCaseInsensitive(cur, p, true);
+                if (!hit) { ok = false; break; }
+                cur = hit;
+            }
+            if (ok && cur) {
+                modFsDir = cur;
+                const info = parseModInitFast(cur);
+                archiveCount = info.archiveCount;
+                levelRfaCount = info.levelRfaCount;
+                modLabel = info.name || modLabel;
+            }
+        }
+        const total = archiveCount + levelRfaCount;
+        return {
+            kind: "modFolder",
+            label: matchedRule.label,
+            unit: "archive",
+            rawPath,
+            normDir,
+            filterPrefix: "",
+            count: total,
+            archiveCount,
+            levelRfaCount,
+            modLabel,
+            isKnownTheater: false,
+            isLevelFolder: false,
+            targetLevelName: "",
+            isSameLevel: false,
+            sources: modFsDir ? [{ layer: `MOD:${path.basename(modFsDir)}`, rfaPath: "", absDir: modFsDir, count: total }] : [],
+            primaryRfaPath: "",
+            primaryAbsDir: modFsDir,
+            start,
+            end
+        };
+    }
+
     const curLevelName = String(ctxInfo.currentLevelName || "").toLowerCase();
     const mLvl = /^(?:\.\.\/)*bf1942\/levels\/([^/]+)(?:\/(.*))?$/i.exec(low);
     const isLevelFolder = Boolean(mLvl);
@@ -866,9 +944,10 @@ function findAlternativePathFolder(symbols, lineText, charIndex, ctxInfo = {}) {
     const isSameLevel = Boolean(mLvl && (!curLevelName || mLvl[1].toLowerCase() === curLevelName));
 
     // Prefix used for filtering inside RFA Inspector / Merged Level VFS
+    const trailing = matchedRule.isPrefix ? "" : "/";
     const filterPrefix = isLevelFolder
-        ? (subDir ? `${subDir}/` : "")
-        : `${low}/`;
+        ? (subDir ? `${subDir}${trailing}` : "")
+        : `${low}${trailing}`;
 
     const assets = (symbols && symbols.vfs_assets) || {};
     const textFiles = (symbols && symbols.vfs_files) || {};
@@ -881,21 +960,23 @@ function findAlternativePathFolder(symbols, lineText, charIndex, ctxInfo = {}) {
         const keys = Object.keys(dict);
         for (let i = 0; i < keys.length; i++) {
             const k = keys[i];
-            if (!/\.(?:dds|tga|rcm)$/i.test(k)) continue;
+            if (matchedRule.kind === "textureFolder" && !/\.(?:dds|tga|rcm)$/i.test(k)) continue;
+            if (matchedRule.kind === "terrainPrefix" && !/\.(?:dds|tga)$/i.test(k)) continue;
             const rec = dict[k];
             if (!Array.isArray(rec) || rec.length < 4) continue;
             const [layer, absPath, rfaIdx, rfaMember] = rec;
             let matched = false;
+            const fullPrefix = `${low}${trailing}`;
             if (isLevelFolder) {
                 if (isSameLevel) {
-                    const subPrefix = subDir ? `${subDir}/` : "";
-                    if ((layer === "LEVEL" && subPrefix && k.startsWith(subPrefix)) || k.startsWith(`${low}/`)) {
+                    const subPrefix = subDir ? `${subDir}${trailing}` : "";
+                    if ((layer === "LEVEL" && subPrefix && k.startsWith(subPrefix)) || k.startsWith(fullPrefix)) {
                         matched = true;
                     }
-                } else if (k.startsWith(`${low}/`)) {
+                } else if (k.startsWith(fullPrefix)) {
                     matched = true;
                 }
-            } else if (k.startsWith(`${low}/`)) {
+            } else if (k.startsWith(fullPrefix)) {
                 matched = true;
             }
             if (!matched) continue;
@@ -918,7 +999,15 @@ function findAlternativePathFolder(symbols, lineText, charIndex, ctxInfo = {}) {
     // Fallback check for an unpacked folder on disk if not already counted via symbols
     let diskFallbackDir = "";
     if (totalCount === 0 && isLevelFolder && isSameLevel && ctxInfo.currentLevelDir && subDir) {
-        const cand = path.join(ctxInfo.currentLevelDir, ...subDir.split("/"));
+        const relDir = matchedRule.isPrefix ? path.posix.dirname(subDir) : subDir;
+        if (relDir && relDir !== ".") {
+            const cand = path.join(ctxInfo.currentLevelDir, ...relDir.split("/"));
+            if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
+                diskFallbackDir = cand;
+            }
+        }
+    } else if (totalCount === 0 && matchedRule.kind === "vfsFolder" && ctxInfo.gameInstallPath) {
+        const cand = path.join(ctxInfo.gameInstallPath, ...normDir.split("/"));
         if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
             diskFallbackDir = cand;
         }
@@ -928,17 +1017,322 @@ function findAlternativePathFolder(symbols, lineText, charIndex, ctxInfo = {}) {
     const primary = sources[0] || null;
 
     return {
+        kind: matchedRule.kind,
+        label: matchedRule.label,
+        unit: matchedRule.unit,
         rawPath,
         normDir,
         filterPrefix,
         count: totalCount,
-        isKnownTheater: KNOWN_THEATER_TEXTURE_PATHS.has(low),
+        isKnownTheater: matchedRule.kind === "textureFolder" && KNOWN_THEATER_TEXTURE_PATHS.has(low),
         isLevelFolder,
         targetLevelName,
         isSameLevel,
         sources,
         primaryRfaPath: primary ? primary.rfaPath : "",
         primaryAbsDir: (primary && primary.absDir) || diskFallbackDir,
+        start,
+        end
+    };
+}
+
+// Backwards-compatible alias
+function findAlternativePathFolder(symbols, lineText, charIndex, ctxInfo = {}) {
+    return findVfsFolderOrPrefix(symbols, lineText, charIndex, ctxInfo);
+}
+
+/**
+ * Resolve a .wav audio reference on a .ssc `load <path>` line (supporting @ROOT, @RTD -> 44khz/22khz/11khz,
+ * @LANG, and relative paths) against symbols.vfs_assets.
+ */
+function findSscWavAsset(symbols, lineText, charIndex, currentRelOrFsPath = "", levelDir = "") {
+    if (!lineText || /^\s*(?:rem\b|##|\*{2,}|;)/i.test(lineText)) return null;
+    const m = /^(\s*load\s+)("[^"]+"|\S+)/i.exec(lineText);
+    if (!m) return null;
+    const rawTok = m[2];
+    const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
+    const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
+    if (charIndex < start || charIndex > end) return null;
+
+    const rawPath = rawTok.replace(/^"|"$/g, "").trim();
+    if (!rawPath) return null;
+    const assets = (symbols && symbols.vfs_assets) || {};
+    const rfaTable = (symbols && Array.isArray(symbols.rfa_table)) ? symbols.rfa_table : [];
+
+    const cleaned = rawPath.replace(/\\/g, "/");
+    const hasRtd = /@rtd\b/i.test(cleaned);
+    const hasLang = /@lang\b/i.test(cleaned);
+    const rtdRates = hasRtd ? ["44khz", "22khz", "11khz", ""] : [""];
+    const langs = hasLang ? ["english", "german", "russian", "japanese", "italian", "french", ""] : [""];
+
+    // Compute parent directory of the .ssc file for relative `load` paths
+    let parentDir = "";
+    if (currentRelOrFsPath) {
+        const normCur = String(currentRelOrFsPath).replace(/\\/g, "/");
+        if (levelDir) {
+            const normLvl = String(levelDir).replace(/\\/g, "/").replace(/\/+$/, "");
+            if (normCur.toLowerCase().startsWith(normLvl.toLowerCase() + "/")) {
+                parentDir = path.posix.dirname(normCur.slice(normLvl.length + 1)).toLowerCase();
+            }
+        } else {
+            parentDir = path.posix.dirname(normCur.replace(/^\/+/, "")).toLowerCase();
+            parentDir = parentDir.replace(/^bf1942\/levels\/[^/]+(?:\/|$)/i, "");
+        }
+        if (parentDir === ".") parentDir = "";
+    }
+
+    const candidates = [];
+    const seenCands = new Set();
+    const pushCand = (p) => {
+        const norm = path.posix.normalize(p.replace(/\/+/g, "/")).replace(/^\/+/, "").replace(/^\.\//, "").toLowerCase();
+        if (!norm || seenCands.has(norm)) return;
+        seenCands.add(norm);
+        candidates.push(norm);
+        if (!norm.endsWith(".wav")) {
+            const w = `${norm}.wav`;
+            if (!seenCands.has(w)) {
+                seenCands.add(w);
+                candidates.push(w);
+            }
+        }
+    };
+
+    for (const rate of rtdRates) {
+        for (const lang of langs) {
+            let expanded = cleaned
+                .replace(/^@root\/?/i, "")
+                .replace(/@rtd\/?/gi, rate ? `${rate}/` : "")
+                .replace(/@lang\/?/gi, lang ? `${lang}/` : "");
+            const lowExp = expanded.replace(/^\/+/, "").toLowerCase();
+            pushCand(lowExp);
+            const strippedLvl = lowExp.replace(/^(?:\.\.\/)*bf1942\/levels\/[^/]+\//i, "");
+            if (strippedLvl !== lowExp) pushCand(strippedLvl);
+            if (!cleaned.startsWith("@") && parentDir) {
+                pushCand(`${parentDir}/${lowExp}`);
+            }
+            if (!lowExp.startsWith("sound/")) {
+                pushCand(`sound/${lowExp}`);
+                if (!hasRtd) {
+                    pushCand(`sound/44khz/${lowExp}`);
+                    pushCand(`sound/22khz/${lowExp}`);
+                    pushCand(`sound/11khz/${lowExp}`);
+                }
+            }
+        }
+    }
+
+    const matches = [];
+    const seenMembers = new Set();
+    for (const cand of candidates) {
+        const rec = assets[cand];
+        if (!rec || !Array.isArray(rec) || rec.length < 4) continue;
+        const [layer, absPath, rfaIdx, rfaMember] = rec;
+        const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+        const dedupKey = `${layer}|${absPath}|${rfaPath}|${rfaMember || cand}`;
+        if (seenMembers.has(dedupKey)) continue;
+        seenMembers.add(dedupKey);
+        matches.push({
+            relPath: cand,
+            layer: layer || "",
+            absPath: absPath || "",
+            rfaPath,
+            rfaMember: rfaMember || ""
+        });
+    }
+
+    return {
+        rawPath,
+        fileName: path.posix.basename(cleaned),
+        matches,
+        hasSymbols: Boolean(symbols && Object.keys(assets).length > 0),
+        start,
+        end
+    };
+}
+
+/**
+ * Resolve a texture path in a .rs shader line (`texture "texture/1p_Bofors_I";`) against symbols.vfs_assets.
+ */
+function findRsTextureAsset(symbols, lineText, charIndex, currentLevelName = "") {
+    if (!lineText || /^\s*\/\//.test(lineText)) return null;
+    const m = /^(\s*texture\s+)("[^"]+"|[^\s;]+)/i.exec(lineText);
+    if (!m) return null;
+    const rawTok = m[2];
+    const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
+    const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
+    if (charIndex < start || charIndex > end) return null;
+
+    const rawPath = rawTok.replace(/^"|"$/g, "").trim();
+    if (!rawPath) return null;
+    const cleaned = rawPath.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+    if (cleaned === "envmap") {
+        return {
+            rawPath,
+            isDynamicParam: true,
+            asset: null,
+            hasSymbols: Boolean(symbols),
+            start,
+            end
+        };
+    }
+
+    const assets = (symbols && symbols.vfs_assets) || {};
+    const rfaTable = (symbols && Array.isArray(symbols.rfa_table)) ? symbols.rfa_table : [];
+    const curLvl = String(currentLevelName || "").toLowerCase();
+
+    const bases = [cleaned];
+    const mLvl = /^(?:\.\.\/)*bf1942\/levels\/([^/]+)\/(.+)$/i.exec(cleaned);
+    if (mLvl && (!curLvl || mLvl[1].toLowerCase() === curLvl)) {
+        bases.push(mLvl[2].replace(/^\/+/, ""));
+    }
+
+    const candidates = [];
+    for (const b of bases) {
+        const noExt = b.replace(/\.(?:dds|tga|rcm)$/i, "");
+        candidates.push(b);
+        if (b.endsWith(".tga")) candidates.push(`${noExt}.dds`);
+        else if (b.endsWith(".dds")) candidates.push(`${noExt}.tga`);
+        else candidates.push(`${noExt}.dds`, `${noExt}.tga`);
+        if (!b.startsWith("texture/")) {
+            candidates.push(`texture/${b}`, `texture/${noExt}.dds`, `texture/${noExt}.tga`);
+        }
+    }
+
+    for (const cand of candidates) {
+        const rec = assets[cand];
+        if (!rec || !Array.isArray(rec) || rec.length < 4) continue;
+        const [layer, absPath, rfaIdx, rfaMember] = rec;
+        const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+        return {
+            rawPath,
+            isDynamicParam: false,
+            asset: { relPath: cand, layer: layer || "", absPath: absPath || "", rfaPath, rfaMember: rfaMember || "" },
+            hasSymbols: true,
+            start,
+            end
+        };
+    }
+
+    return {
+        rawPath,
+        isDynamicParam: false,
+        asset: null,
+        hasSymbols: Boolean(symbols && Object.keys(assets).length > 0),
+        start,
+        end
+    };
+}
+
+/**
+ * Resolve a cubemap face texture path in an .rcm file (`PositiveX = bf1942\levels\...\env_04.dds`).
+ */
+function findRcmFaceAsset(symbols, lineText, charIndex, ctxInfo = {}) {
+    if (!lineText || /^\s*(?:;|#|\/\/|\[)/.test(lineText)) return null;
+    const m = /^(\s*(Positive|Negative)([XYZ])\s*=\s*)("[^"]+"|\S+)/i.exec(lineText);
+    if (!m) return null;
+    const faceLabel = `${m[2]}${m[3].toUpperCase()}`;
+    const rawTok = m[4];
+    const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
+    const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
+    if (charIndex < start || charIndex > end) return null;
+
+    const rawPath = rawTok.replace(/^"|"$/g, "").trim();
+    if (!rawPath) return null;
+    const cleaned = rawPath.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+    const curLvl = String(ctxInfo.currentLevelName || "").toLowerCase();
+    const assets = (symbols && symbols.vfs_assets) || {};
+    const rfaTable = (symbols && Array.isArray(symbols.rfa_table)) ? symbols.rfa_table : [];
+
+    const mLvl = /^(?:\.\.\/)*bf1942\/levels\/([^/]+)\/(.+)$/i.exec(cleaned);
+    const isForeignLevel = Boolean(mLvl && curLvl && mLvl[1].toLowerCase() !== curLvl);
+
+    if (isForeignLevel) {
+        const targetLvl = rawPath.replace(/\\/g, "/").replace(/^\/+/, "").split("/")[2] || mLvl[1];
+        const targetSub = mLvl[2].replace(/^\/+/, "");
+        let foreignRfaPath = "";
+        let foreignMod = "";
+        const gameDir = ctxInfo.gameInstallPath || "";
+        if (gameDir) {
+            const mods = [];
+            const activeMod = ctxInfo.activeMod || "bf1942";
+            if (activeMod.toLowerCase() !== "bf1942") mods.push(activeMod);
+            mods.push("bf1942");
+            const want = targetLvl.toLowerCase();
+            for (const mf of mods) {
+                const lvlsDir = path.join(gameDir, "Mods", mf, "Archives", "bf1942", "levels");
+                if (!fs.existsSync(lvlsDir)) continue;
+                try {
+                    for (const e of fs.readdirSync(lvlsDir, { withFileTypes: true })) {
+                        if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
+                        if (e.name.slice(0, -4).toLowerCase() === want) {
+                            foreignRfaPath = path.join(lvlsDir, e.name);
+                            foreignMod = mf;
+                            break;
+                        }
+                    }
+                } catch (_err) {
+                    // ignore
+                }
+                if (foreignRfaPath) break;
+            }
+        }
+        return {
+            faceLabel,
+            rawPath,
+            fileName: path.posix.basename(cleaned),
+            isForeignLevel: true,
+            targetLevelName: targetLvl,
+            foreignMod,
+            foreignRfaPath,
+            targetSub,
+            asset: null,
+            hasSymbols: Boolean(symbols && Object.keys(assets).length > 0),
+            start,
+            end
+        };
+    }
+
+    const candidates = [cleaned];
+    if (mLvl) {
+        candidates.push(mLvl[2].replace(/^\/+/, ""));
+    }
+    const noExt = cleaned.replace(/\.(?:dds|tga)$/i, "");
+    if (cleaned.endsWith(".tga")) candidates.push(`${noExt}.dds`);
+    else if (cleaned.endsWith(".dds")) candidates.push(`${noExt}.tga`);
+    else candidates.push(`${noExt}.dds`, `${noExt}.tga`);
+
+    for (const cand of candidates) {
+        const rec = assets[cand];
+        if (!rec || !Array.isArray(rec) || rec.length < 4) continue;
+        const [layer, absPath, rfaIdx, rfaMember] = rec;
+        const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+        return {
+            faceLabel,
+            rawPath,
+            fileName: path.posix.basename(cleaned),
+            isForeignLevel: false,
+            targetLevelName: "",
+            foreignMod: "",
+            foreignRfaPath: "",
+            targetSub: "",
+            asset: { relPath: cand, layer: layer || "", absPath: absPath || "", rfaPath, rfaMember: rfaMember || "" },
+            hasSymbols: true,
+            start,
+            end
+        };
+    }
+
+    return {
+        faceLabel,
+        rawPath,
+        fileName: path.posix.basename(cleaned),
+        isForeignLevel: false,
+        targetLevelName: "",
+        foreignMod: "",
+        foreignRfaPath: "",
+        targetSub: "",
+        asset: null,
+        hasSymbols: Boolean(symbols && Object.keys(assets).length > 0),
         start,
         end
     };
@@ -3658,21 +4052,33 @@ function createVfsController(vscode, context) {
                     };
                 }
                 if (asset.rfaPath) {
-                    const inspectArg = encodeURIComponent(JSON.stringify({ action: "inspect-rfa", rfaPath: asset.rfaPath }));
+                    const locateArg = encodeURIComponent(JSON.stringify({
+                        rawPath: asset.relPath,
+                        filterPrefix: path.posix.basename(asset.relPath).toLowerCase(),
+                        isLevelFolder: asset.layer === "LEVEL" && Boolean(state.currentLevelName),
+                        levelName: state.currentLevelName || "",
+                        modName: state.activeMod || "bf1942",
+                        rfaPath: asset.rfaPath,
+                        absDir: ""
+                    }));
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: asset.rfaPath }));
                     return {
-                        markdown: `${title}\n\n- **[${asset.layer}]** ${path.basename(asset.rfaPath)} :: \`${asset.rfaMember}\`\n\n[Open Archive in RFA Inspector](command:bf1942.revealAsset?${inspectArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        markdown: `${title}\n\n- **[${asset.layer}]** ${path.basename(asset.rfaPath)} :: \`${asset.rfaMember}\`\n\n[Locate in RFA Inspector](command:bf1942.openVfsFolder?${locateArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
                         trusted: true
                     };
                 }
             }
-            const folderInfo = findAlternativePathFolder(state.symbols, lineText, charIndex, {
+            const folderInfo = findVfsFolderOrPrefix(state.symbols, lineText, charIndex, {
                 currentLevelName: state.currentLevelName,
-                currentLevelDir: state.currentLevelDir
+                currentLevelDir: state.currentLevelDir,
+                gameInstallPath: cfg.gameInstallPath
             });
             if (folderInfo) {
-                const countLabel = `${folderInfo.count} texture${folderInfo.count === 1 ? "" : "s"}`;
-                const header = `**BF1942 Texture Folder** — \`${folderInfo.rawPath}\` (**${countLabel}**)`;
+                const unit = folderInfo.unit || "file";
+                const countLabel = folderInfo.kind === "modFolder"
+                    ? `${folderInfo.archiveCount || 0} archive(s), ${folderInfo.levelRfaCount || 0} level(s)`
+                    : `${folderInfo.count} ${unit}${folderInfo.count === 1 ? "" : "s"}`;
+                const header = `**${folderInfo.label}** — \`${folderInfo.rawPath}\` (**${countLabel}**)`;
                 const openPayload = {
                     rawPath: folderInfo.rawPath,
                     filterPrefix: folderInfo.filterPrefix,
@@ -3683,14 +4089,26 @@ function createVfsController(vscode, context) {
                     absDir: folderInfo.primaryAbsDir || ""
                 };
                 const openArg = encodeURIComponent(JSON.stringify(openPayload));
+                if (folderInfo.kind === "modFolder") {
+                    if (folderInfo.primaryAbsDir) {
+                        return {
+                            markdown: `${header}\n\n- \`${folderInfo.primaryAbsDir}\`\n\n[Reveal Mod Folder in Explorer](command:bf1942.openVfsFolder?${openArg}) · *Ctrl+Click path to reveal*`,
+                            trusted: true
+                        };
+                    }
+                    return {
+                        markdown: `${header}\n\nMod folder not found under configured BF1942 install path.`,
+                        trusted: true
+                    };
+                }
                 if (folderInfo.count > 0) {
                     const srcLines = folderInfo.sources.slice(0, 5).map((s) => {
                         const where = s.rfaPath ? path.basename(s.rfaPath) : `\`${s.absDir}\``;
-                        return `- **[${s.layer}]** ${where} (${s.count} texture${s.count === 1 ? "" : "s"})`;
+                        return `- **[${s.layer}]** ${where} (${s.count} ${unit}${s.count === 1 ? "" : "s"})`;
                     });
                     const actionLabel = openPayload.absDir
                         ? `[Reveal Folder in Explorer](command:bf1942.openVfsFolder?${openArg})`
-                        : `[Browse Folder in VFS Inspector](command:bf1942.openVfsFolder?${openArg})`;
+                        : `[Browse in VFS Inspector](command:bf1942.openVfsFolder?${openArg})`;
                     return {
                         markdown: `${header}\n\n${srcLines.join("\n")}\n\n${actionLabel} · *Ctrl+Click path to jump directly*`,
                         trusted: true
@@ -3698,7 +4116,7 @@ function createVfsController(vscode, context) {
                 }
                 const note = folderInfo.isKnownTheater
                     ? "0 textures found in active VFS — falls back to default `Texture/` (normal on vanilla maps unless a mod adds overrides here)."
-                    : "0 textures found in active VFS — folder is empty or does not exist.";
+                    : `0 ${unit}s found in active VFS — folder/prefix is empty or does not exist.`;
                 return {
                     markdown: `${header}\n\n${note}`,
                     trusted: true
@@ -3706,7 +4124,205 @@ function createVfsController(vscode, context) {
             }
             return null;
         },
-        resolveAlternativePathLink(document, lineText) {
+        getSscExternalHover(document, lineText, charIndex) {
+            let curPath = "";
+            let lvlDir = state.currentLevelDir || "";
+            if (document && document.uri.scheme === "file") {
+                curPath = document.uri.fsPath;
+                const det = detectLevelRoot(curPath);
+                if (det) lvlDir = det.levelDir;
+            } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(document.uri.query);
+                if (parsed) curPath = parsed.rfaMember;
+                lvlDir = "";
+            }
+            const info = findSscWavAsset(state.symbols, lineText, charIndex, curPath, lvlDir);
+            if (!info) return null;
+            const title = `**BF1942 WAV Asset** — \`${info.rawPath}\``;
+            if (info.matches.length > 0) {
+                const lines = info.matches.slice(0, 6).map((m) => {
+                    if (m.absPath) return `- **[${m.layer}]** \`${m.absPath}\``;
+                    return `- **[${m.layer}]** ${path.basename(m.rfaPath)} :: \`${m.rfaMember}\``;
+                });
+                const first = info.matches[0];
+                let actions = "";
+                if (first.absPath) {
+                    const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: first.absPath }));
+                    actions = `[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`;
+                } else if (first.rfaPath) {
+                    const filterArg = encodeURIComponent(JSON.stringify({
+                        rawPath: info.rawPath,
+                        filterPrefix: info.fileName.toLowerCase(),
+                        isLevelFolder: false,
+                        rfaPath: first.rfaPath,
+                        absDir: ""
+                    }));
+                    const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: first.rfaPath }));
+                    actions = `[Locate in RFA Inspector](command:bf1942.openVfsFolder?${filterArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`;
+                }
+                return {
+                    markdown: `${title}\n\n${lines.join("\n")}${actions ? `\n\n${actions}` : ""}`,
+                    trusted: true,
+                    start: info.start,
+                    end: info.end
+                };
+            }
+            if (info.hasSymbols) {
+                return {
+                    markdown: `${title}\n\nNot found in active VFS (checked \`44khz\` / \`22khz\` / \`11khz\` and relative paths).`,
+                    trusted: false,
+                    start: info.start,
+                    end: info.end
+                };
+            }
+            return null;
+        },
+        getRsExternalHover(document, lineText, charIndex) {
+            let curLvl = state.currentLevelName || "";
+            if (document && document.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(document.uri.query);
+                if (parsed && parsed.rfaPath) {
+                    const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                    if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
+                }
+            }
+            const info = findRsTextureAsset(state.symbols, lineText, charIndex, curLvl);
+            if (!info) return null;
+            if (info.isDynamicParam) {
+                return {
+                    markdown: "**Dynamic Shader Texture (`envmap`)**\n\nBound at runtime via `ShaderManager.setTextureParam envmap <path.rcm>` in the level's `Init.con`.",
+                    trusted: false,
+                    start: info.start,
+                    end: info.end
+                };
+            }
+            const title = `**BF1942 Shader Texture** — \`${info.rawPath}\``;
+            if (info.asset) {
+                const a = info.asset;
+                if (a.absPath) {
+                    const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: a.absPath }));
+                    return {
+                        markdown: `${title}\n\n- **[${a.layer}]** \`${a.absPath}\`\n\n[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        trusted: true,
+                        start: info.start,
+                        end: info.end
+                    };
+                }
+                if (a.rfaPath) {
+                    const filterArg = encodeURIComponent(JSON.stringify({
+                        rawPath: info.rawPath,
+                        filterPrefix: path.posix.basename(a.relPath).toLowerCase(),
+                        isLevelFolder: false,
+                        rfaPath: a.rfaPath,
+                        absDir: ""
+                    }));
+                    const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: a.rfaPath }));
+                    return {
+                        markdown: `${title}\n\n- **[${a.layer}]** ${path.basename(a.rfaPath)} :: \`${a.rfaMember}\`\n\n[Locate in RFA Inspector](command:bf1942.openVfsFolder?${filterArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        trusted: true,
+                        start: info.start,
+                        end: info.end
+                    };
+                }
+            }
+            if (info.hasSymbols) {
+                return {
+                    markdown: `${title}\n\nTexture not found in active VFS (note: may be provided by a level's \`textureManager.alternativePath\`).`,
+                    trusted: false,
+                    start: info.start,
+                    end: info.end
+                };
+            }
+            return null;
+        },
+        getRcmExternalHover(document, lineText, charIndex) {
+            const cfg = getEffectiveConfig();
+            let curLvl = state.currentLevelName || "";
+            if (document && document.uri.scheme === "file") {
+                const det = detectLevelRoot(document.uri.fsPath);
+                if (det) curLvl = det.levelName;
+            } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(document.uri.query);
+                if (parsed && parsed.rfaPath) {
+                    const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                    if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
+                }
+            }
+            const info = findRcmFaceAsset(state.symbols, lineText, charIndex, {
+                currentLevelName: curLvl,
+                gameInstallPath: cfg.gameInstallPath,
+                activeMod: state.activeMod
+            });
+            if (!info) return null;
+            const title = `**BF1942 CubeMap Face (${info.faceLabel})** — \`${info.rawPath}\``;
+            if (info.isForeignLevel) {
+                if (info.foreignRfaPath) {
+                    const filterArg = encodeURIComponent(JSON.stringify({
+                        rawPath: info.rawPath,
+                        filterPrefix: info.fileName.toLowerCase(),
+                        isLevelFolder: true,
+                        levelName: info.targetLevelName,
+                        modName: info.foreignMod || "bf1942",
+                        rfaPath: info.foreignRfaPath,
+                        absDir: ""
+                    }));
+                    const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: info.foreignRfaPath }));
+                    return {
+                        markdown: `${title}\n\n- **[FOREIGN_LEVEL:${info.targetLevelName}]** ${path.basename(info.foreignRfaPath)} (${info.foreignMod})\n- *Cross-level dependency:* fails if \`${info.targetLevelName}.rfa\` is not installed.\n\n[Locate in Level VFS Inspector](command:bf1942.openVfsFolder?${filterArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        trusted: true,
+                        start: info.start,
+                        end: info.end
+                    };
+                }
+                return {
+                    markdown: `${title}\n\nCross-level target \`${info.targetLevelName}.rfa\` was not found under your BF1942 install.`,
+                    trusted: false,
+                    start: info.start,
+                    end: info.end
+                };
+            }
+            if (info.asset) {
+                const a = info.asset;
+                if (a.absPath) {
+                    const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: a.absPath }));
+                    return {
+                        markdown: `${title}\n\n- **[${a.layer}]** \`${a.absPath}\`\n\n[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        trusted: true,
+                        start: info.start,
+                        end: info.end
+                    };
+                }
+                if (a.rfaPath) {
+                    const filterArg = encodeURIComponent(JSON.stringify({
+                        rawPath: info.rawPath,
+                        filterPrefix: info.fileName.toLowerCase(),
+                        isLevelFolder: a.layer === "LEVEL" && Boolean(curLvl),
+                        levelName: curLvl || "",
+                        modName: state.activeMod || "bf1942",
+                        rfaPath: a.rfaPath,
+                        absDir: ""
+                    }));
+                    const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: a.rfaPath }));
+                    return {
+                        markdown: `${title}\n\n- **[${a.layer}]** ${path.basename(a.rfaPath)} :: \`${a.rfaMember}\`\n\n[Locate in VFS Inspector](command:bf1942.openVfsFolder?${filterArg}) · [Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        trusted: true,
+                        start: info.start,
+                        end: info.end
+                    };
+                }
+            }
+            if (info.hasSymbols) {
+                return {
+                    markdown: `${title}\n\nCubeMap face texture not found in active VFS.`,
+                    trusted: false,
+                    start: info.start,
+                    end: info.end
+                };
+            }
+            return null;
+        },
+        resolveVfsFolderLink(document, lineText) {
+            const cfg = getEffectiveConfig();
             let curLvl = state.currentLevelName || "";
             let curLvlDir = state.currentLevelDir || "";
             if (document && document.uri.scheme === "file") {
@@ -3724,9 +4340,10 @@ function createVfsController(vscode, context) {
                     }
                 }
             }
-            const info = findAlternativePathFolder(state.symbols, lineText, null, {
+            const info = findVfsFolderOrPrefix(state.symbols, lineText, null, {
                 currentLevelName: curLvl,
-                currentLevelDir: curLvlDir
+                currentLevelDir: curLvlDir,
+                gameInstallPath: cfg.gameInstallPath
             });
             if (!info) return null;
             if (info.count === 0 && !info.primaryAbsDir && !info.isLevelFolder) {
@@ -3742,10 +4359,16 @@ function createVfsController(vscode, context) {
                 absDir: info.primaryAbsDir || ""
             };
             const cmdUri = vscode.Uri.parse(`command:bf1942.openVfsFolder?${encodeURIComponent(JSON.stringify(payload))}`);
-            const tooltip = info.count > 0
-                ? `Browse '${info.rawPath}' (${info.count} texture${info.count === 1 ? "" : "s"}) in VFS Inspector`
-                : `Open '${info.rawPath}' (0 textures in active VFS)`;
+            const unit = info.unit || "file";
+            const tooltip = info.kind === "modFolder"
+                ? `Reveal mod folder '${info.rawPath}' (${info.archiveCount || 0} archives, ${info.levelRfaCount || 0} levels) in Explorer`
+                : (info.count > 0
+                    ? `Browse '${info.rawPath}' (${info.count} ${unit}${info.count === 1 ? "" : "s"}) in VFS Inspector`
+                    : `Open '${info.rawPath}' (0 ${unit}s in active VFS)`);
             return { start: info.start, end: info.end, targetUri: cmdUri, tooltip };
+        },
+        resolveAlternativePathLink(document, lineText) {
+            return this.resolveVfsFolderLink(document, lineText);
         },
         resolveVfsLinkUri(document, rawTarget, allowConSuffix) {
             let curPath = "";
@@ -3899,7 +4522,11 @@ module.exports = {
     findExternalSymbolLocations,
     findExternalAssetLocation,
     findLooseMusicAsset,
+    findVfsFolderOrPrefix,
     findAlternativePathFolder,
+    findSscWavAsset,
+    findRsTextureAsset,
+    findRcmFaceAsset,
     resolveVfsScriptEntry,
     resolveExternalSymbolCompletions,
     pruneLevelModMap,
