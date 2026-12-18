@@ -131,7 +131,24 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage, initialFilt
         color: var(--vscode-foreground);
         background: var(--vscode-editor-background);
         margin: 0;
-        padding: 14px 18px;
+        padding: 14px 18px 0 18px;
+        height: 100vh;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+    .table-wrap {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding-bottom: 18px;
+    }
+    thead th {
+        position: sticky;
+        top: 0;
+        background: var(--vscode-editor-background);
+        z-index: 1;
     }
     .hdr {
         display: flex;
@@ -253,10 +270,12 @@ ${errorBlock}
     </div>
 </div>
 <div class="count-note" id="count-note"></div>
+<div class="table-wrap" id="table-wrap">
 <table>
-    <thead><tr><th>Internal VFS Path (click text files to open read-only with highlighting &amp; Ctrl+Click)</th><th class="sz">Size</th></tr></thead>
+    <thead><tr><th>Internal VFS Path (click text files to open, or images/WAV to preview)</th><th class="sz">Size</th></tr></thead>
     <tbody id="rows"></tbody>
 </table>
+</div>
 <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     const ALL = ${safeData};
@@ -264,9 +283,13 @@ ${errorBlock}
     const filterEl = document.getElementById("filter");
     const rowsEl = document.getElementById("rows");
     const countEl = document.getElementById("count-note");
+    const tableWrap = document.getElementById("table-wrap");
     const HAS_INITIAL_FILTER = ${initialFilter ? "true" : "false"};
     let savedScrollY = 0;
     let scrollSaveTimer = null;
+    let isPanelHidden = false;
+    let scrollLockUntil = 0;
+    let lastUserScrollAt = 0;
 
     function saveUiState() {
         try {
@@ -280,10 +303,13 @@ ${errorBlock}
     }
 
     function restoreScroll() {
-        if (savedScrollY > 0) {
+        if (savedScrollY > 0 && tableWrap) {
+            scrollLockUntil = Date.now() + 260;
+            tableWrap.scrollTop = savedScrollY;
             requestAnimationFrame(() => {
-                window.scrollTo(0, savedScrollY);
-                setTimeout(() => window.scrollTo(0, savedScrollY), 40);
+                tableWrap.scrollTop = savedScrollY;
+                setTimeout(() => { tableWrap.scrollTop = savedScrollY; }, 50);
+                setTimeout(() => { tableWrap.scrollTop = savedScrollY; }, 140);
             });
         }
     }
@@ -306,16 +332,39 @@ ${errorBlock}
         }
     } catch (_e) {}
 
-    window.addEventListener("scroll", () => {
-        if (document.visibilityState === "hidden") return;
-        savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    const markUserScroll = () => { lastUserScrollAt = Date.now(); };
+    tableWrap.addEventListener("wheel", markUserScroll, { passive: true });
+    tableWrap.addEventListener("pointerdown", markUserScroll, { passive: true });
+    tableWrap.addEventListener("touchmove", markUserScroll, { passive: true });
+    window.addEventListener("keydown", (e) => {
+        if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) {
+            markUserScroll();
+        }
+    }, { passive: true });
+
+    tableWrap.addEventListener("scroll", () => {
+        if (isPanelHidden || document.visibilityState === "hidden" || tableWrap.clientHeight === 0) return;
+        const cur = tableWrap.scrollTop || 0;
+        if (Date.now() < scrollLockUntil) {
+            if (cur === 0 && savedScrollY > 0) tableWrap.scrollTop = savedScrollY;
+            return;
+        }
+        if (cur === 0 && savedScrollY > 0 && (Date.now() - lastUserScrollAt) > 350) {
+            tableWrap.scrollTop = savedScrollY;
+            return;
+        }
+        savedScrollY = cur;
         if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
         scrollSaveTimer = setTimeout(saveUiState, 120);
     }, { passive: true });
     document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") restoreScroll();
+        if (document.visibilityState === "hidden") {
+            isPanelHidden = true;
+        } else {
+            isPanelHidden = false;
+            restoreScroll();
+        }
     });
-    window.addEventListener("focus", restoreScroll);
 
     function fmtSize(n) {
         if (n < 1024) return n + " B";
@@ -366,13 +415,17 @@ ${errorBlock}
             tr.appendChild(td2);
             if (it.t) {
                 tr.addEventListener("click", () => {
-                    savedScrollY = window.scrollY || document.documentElement.scrollTop || savedScrollY;
+                    savedScrollY = tableWrap.scrollTop || savedScrollY;
+                    scrollLockUntil = Date.now() + 700;
+                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
                     saveUiState();
                     vscode.postMessage({ type: "openMember", member: it.p });
                 });
             } else if (isMedia) {
                 tr.addEventListener("click", () => {
-                    savedScrollY = window.scrollY || document.documentElement.scrollTop || savedScrollY;
+                    savedScrollY = tableWrap.scrollTop || savedScrollY;
+                    scrollLockUntil = Date.now() + 700;
+                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
                     saveUiState();
                     vscode.postMessage({ type: "previewMember", member: it.p, kind: isWav ? "audio" : "image" });
                 });
@@ -390,12 +443,13 @@ ${errorBlock}
         activeCat = btn.getAttribute("data-cat") || "all";
         savedScrollY = 0;
         render();
-        window.scrollTo(0, 0);
+        tableWrap.scrollTop = 0;
         saveUiState();
     });
     filterEl.addEventListener("input", () => {
         savedScrollY = 0;
         render();
+        tableWrap.scrollTop = 0;
         saveUiState();
     });
     window.addEventListener("message", (ev) => {
@@ -404,9 +458,16 @@ ${errorBlock}
             filterEl.value = m.value;
             savedScrollY = 0;
             render();
-            window.scrollTo(0, 0);
+            tableWrap.scrollTop = 0;
             saveUiState();
+        } else if (m && m.type === "panelHidden") {
+            isPanelHidden = true;
+            if (tableWrap.scrollTop > 0) {
+                savedScrollY = tableWrap.scrollTop;
+                saveUiState();
+            }
         } else if (m && m.type === "restoreScroll") {
+            isPanelHidden = false;
             restoreScroll();
         }
     });
@@ -593,7 +654,24 @@ function buildMergedStackHtml(levelName, modName, payload, errorMessage, initial
         color: var(--vscode-foreground);
         background: var(--vscode-editor-background);
         margin: 0;
-        padding: 14px 18px;
+        padding: 14px 18px 0 18px;
+        height: 100vh;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+    .table-wrap {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding-bottom: 18px;
+    }
+    thead th {
+        position: sticky;
+        top: 0;
+        background: var(--vscode-editor-background);
+        z-index: 1;
     }
     .hdr {
         display: flex;
@@ -746,10 +824,12 @@ ${errorBlock}
     </div>
 </div>
 <div class="count-note" id="count-note"></div>
+<div class="table-wrap" id="table-wrap">
 <table>
-    <thead><tr><th>Level Path (click text files to open winning VFS version)</th><th>Winning Archive</th><th></th><th class="sz">Size</th></tr></thead>
+    <thead><tr><th>Level Path (click text files to open, or images/WAV to preview)</th><th>Winning Archive</th><th></th><th class="sz">Size</th></tr></thead>
     <tbody id="rows"></tbody>
 </table>
+</div>
 <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     const ALL = ${safeData};
@@ -759,8 +839,12 @@ ${errorBlock}
     const filterEl = document.getElementById("filter");
     const rowsEl = document.getElementById("rows");
     const countEl = document.getElementById("count-note");
+    const tableWrap = document.getElementById("table-wrap");
     let savedScrollY = 0;
     let scrollSaveTimer = null;
+    let isPanelHidden = false;
+    let scrollLockUntil = 0;
+    let lastUserScrollAt = 0;
 
     function saveUiState(extra) {
         try {
@@ -774,10 +858,13 @@ ${errorBlock}
     }
 
     function restoreScroll() {
-        if (savedScrollY > 0) {
+        if (savedScrollY > 0 && tableWrap) {
+            scrollLockUntil = Date.now() + 260;
+            tableWrap.scrollTop = savedScrollY;
             requestAnimationFrame(() => {
-                window.scrollTo(0, savedScrollY);
-                setTimeout(() => window.scrollTo(0, savedScrollY), 40);
+                tableWrap.scrollTop = savedScrollY;
+                setTimeout(() => { tableWrap.scrollTop = savedScrollY; }, 50);
+                setTimeout(() => { tableWrap.scrollTop = savedScrollY; }, 140);
             });
         }
     }
@@ -800,16 +887,39 @@ ${errorBlock}
         }
     } catch (_e) {}
 
-    window.addEventListener("scroll", () => {
-        if (document.visibilityState === "hidden") return;
-        savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    const markUserScroll = () => { lastUserScrollAt = Date.now(); };
+    tableWrap.addEventListener("wheel", markUserScroll, { passive: true });
+    tableWrap.addEventListener("pointerdown", markUserScroll, { passive: true });
+    tableWrap.addEventListener("touchmove", markUserScroll, { passive: true });
+    window.addEventListener("keydown", (e) => {
+        if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) {
+            markUserScroll();
+        }
+    }, { passive: true });
+
+    tableWrap.addEventListener("scroll", () => {
+        if (isPanelHidden || document.visibilityState === "hidden" || tableWrap.clientHeight === 0) return;
+        const cur = tableWrap.scrollTop || 0;
+        if (Date.now() < scrollLockUntil) {
+            if (cur === 0 && savedScrollY > 0) tableWrap.scrollTop = savedScrollY;
+            return;
+        }
+        if (cur === 0 && savedScrollY > 0 && (Date.now() - lastUserScrollAt) > 350) {
+            tableWrap.scrollTop = savedScrollY;
+            return;
+        }
+        savedScrollY = cur;
         if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
         scrollSaveTimer = setTimeout(() => saveUiState(), 120);
     }, { passive: true });
     document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") restoreScroll();
+        if (document.visibilityState === "hidden") {
+            isPanelHidden = true;
+        } else {
+            isPanelHidden = false;
+            restoreScroll();
+        }
     });
-    window.addEventListener("focus", restoreScroll);
 
     window.addEventListener("message", (ev) => {
         const m = ev.data;
@@ -819,9 +929,16 @@ ${errorBlock}
             filterEl.value = m.value;
             savedScrollY = 0;
             render();
-            window.scrollTo(0, 0);
+            tableWrap.scrollTop = 0;
             saveUiState({ initialFilter: m.value });
+        } else if (m && m.type === "panelHidden") {
+            isPanelHidden = true;
+            if (tableWrap.scrollTop > 0) {
+                savedScrollY = tableWrap.scrollTop;
+                saveUiState();
+            }
         } else if (m && m.type === "restoreScroll") {
+            isPanelHidden = false;
             restoreScroll();
         }
     });
@@ -864,7 +981,9 @@ ${errorBlock}
                 tr.className = "clickable";
                 tr.title = "Open winning VFS version from " + e.wr + " (" + e.p + ")";
                 tr.addEventListener("click", () => {
-                    savedScrollY = window.scrollY || document.documentElement.scrollTop || savedScrollY;
+                    savedScrollY = tableWrap.scrollTop || savedScrollY;
+                    scrollLockUntil = Date.now() + 700;
+                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
                     saveUiState();
                     vscode.postMessage({ type: "openMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p });
                 });
@@ -872,7 +991,9 @@ ${errorBlock}
                 tr.className = "clickable";
                 tr.title = (isWav ? "Play WAV sound from " : "Preview image from ") + e.wr + " (" + e.p + ")";
                 tr.addEventListener("click", () => {
-                    savedScrollY = window.scrollY || document.documentElement.scrollTop || savedScrollY;
+                    savedScrollY = tableWrap.scrollTop || savedScrollY;
+                    scrollLockUntil = Date.now() + 700;
+                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
                     saveUiState();
                     vscode.postMessage({ type: "previewMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p, kind: isWav ? "audio" : "image" });
                 });
@@ -936,12 +1057,13 @@ ${errorBlock}
         activeCat = btn.getAttribute("data-cat") || "all";
         savedScrollY = 0;
         render();
-        window.scrollTo(0, 0);
+        tableWrap.scrollTop = 0;
         saveUiState();
     });
     filterEl.addEventListener("input", () => {
         savedScrollY = 0;
         render();
+        tableWrap.scrollTop = 0;
         saveUiState();
     });
 
@@ -1021,6 +1143,8 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
             webviewPanel.onDidChangeViewState((ev) => {
                 if (ev.webviewPanel.visible) {
                     webviewPanel.webview.postMessage({ type: "restoreScroll" });
+                } else {
+                    webviewPanel.webview.postMessage({ type: "panelHidden" });
                 }
             });
             webviewPanel.onDidDispose(() => {
@@ -1237,6 +1361,8 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         panel.onDidChangeViewState((ev) => {
             if (ev.webviewPanel.visible) {
                 panel.webview.postMessage({ type: "restoreScroll" });
+            } else {
+                panel.webview.postMessage({ type: "panelHidden" });
             }
         });
         panel.onDidDispose(() => {
