@@ -2453,7 +2453,7 @@ class BF42Analyzer:
         vfs_files: Dict[str, List[Any]] = {}
         vfs_assets: Dict[str, List[Any]] = {}
         _TEXT_VFS_EXTS = (".con", ".inc", ".ssc", ".rs", ".rcm")
-        _ASSET_VFS_EXTS = (".sm", ".tm", ".ske", ".dds", ".tga", ".wav", ".bik", ".baf")
+        _ASSET_VFS_EXTS = (".sm", ".tm", ".ske", ".skn", ".dds", ".tga", ".raw", ".wav", ".bik", ".baf")
         for rel, entry in self.vfs.base_files.items():
             suf = entry.suffix
             if suf in _TEXT_VFS_EXTS:

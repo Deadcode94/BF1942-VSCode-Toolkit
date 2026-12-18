@@ -643,6 +643,8 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
 
     const rules = [
         { re: /^(\s*GeometryTemplate\.file\s+)("[^"]+"|\S+)/i, kind: "mesh" },
+        { re: /^(\s*GeometryTemplate\.(?:set)?materialMap\s+)("[^"]+"|\S+)/i, kind: "raw" },
+        { re: /^(\s*GeometryTemplate\.setSkin\s+)("[^"]+"|\S+)/i, kind: "skin" },
         { re: /^(\s*ObjectTemplate\.createSkeleton\s+)("[^"]+"|\S+)/i, kind: "skeleton" },
         { re: /^(\s*ObjectTemplate\.setKitIcon\s+\S+\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
         { re: /^(\s*ObjectTemplate\.addWeaponIcon\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
@@ -652,9 +654,14 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
         },
         { re: /^(\s*SpawnPointManager\.groupIcon\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
         { re: /^(\s*game\.(?:(?:set)?(?:LoadPicture|ServerInfoIcon)|addModServerInfoIcon)\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
+        { re: /^(\s*game\.setBackgroundMusic\s+)("[^"]+"|\S+)/i, kind: "music" },
         { re: /^(\s*ObjectTemplate\.(?:set)?Texture\s+)("[^"]+"|\S+)/i, kind: "texture" },
+        { re: /^(\s*ObjectTemplate\.set(?:CoronaTexture|FlareTexture)\s+)("[^"]+"|\S+)/i, kind: "texture" },
         { re: /^(\s*ShaderManager\.setTextureParam\s+\S+\s+)("[^"]+"|\S+)/i, kind: "texture" },
-        { re: /^(\s*GeometryTemplate\.texture\s+)("[^"]+"|\S+)/i, kind: "texture" }
+        { re: /^(\s*GeometryTemplate\.(?:set)?(?:detailTexName|waterTexName|texture)\s+)("[^"]+"|\S+)/i, kind: "texture" },
+        { re: /^(\s*water\.(?:set)?(?:texLayer1|texLayer2|normalMap)\s+)("[^"]+"|\S+)/i, kind: "texture" },
+        { re: /^(\s*(?:cloud|sky)\.setTexture\s+)("[^"]+"|\S+)/i, kind: "texture" },
+        { re: /^(\s*skidMark\.set(?:Texture|BumpTexture)\s+)("[^"]+"|\S+)/i, kind: "texture" }
     ];
 
     for (const rule of rules) {
@@ -670,17 +677,31 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
         const strippedLevel = cleaned.replace(/^(?:\.\.\/)*bf1942\/levels\/[^/]+\//i, "");
         const candidates = [cleaned, strippedLevel];
         if (rule.kind === "mesh") {
-            const noExt = cleaned.replace(/\.(?:sm|tm)$/i, "");
+            const noExt = cleaned.replace(/\.(?:sm|tm|raw)$/i, "");
+            const noExtStripped = strippedLevel.replace(/\.(?:sm|tm|raw)$/i, "");
             candidates.push(
                 `standardmesh/${noExt}.sm`,
                 `treemesh/${noExt}.tm`,
                 `aimeshes/${noExt}.sm`,
                 `${noExt}.sm`,
-                `${noExt}.tm`
+                `${noExt}.tm`,
+                `${noExt}.raw`,
+                `${noExtStripped}.raw`
             );
+        } else if (rule.kind === "raw") {
+            const noExt = cleaned.replace(/\.raw$/i, "");
+            const noExtStripped = strippedLevel.replace(/\.raw$/i, "");
+            candidates.push(`${noExt}.raw`, `${noExtStripped}.raw`);
+        } else if (rule.kind === "skin") {
+            const noExt = cleaned.replace(/\.skn$/i, "");
+            candidates.push(`${noExt}.skn`, `animations/${noExt}.skn`);
         } else if (rule.kind === "skeleton") {
             const noExt = cleaned.replace(/\.ske$/i, "");
             candidates.push(`${noExt}.ske`, `animations/${noExt}.ske`);
+        } else if (rule.kind === "music") {
+            const noExt = cleaned.replace(/\.(?:bik|wav)$/i, "");
+            const musicSub = noExt.startsWith("music/") ? noExt : `music/${noExt}`;
+            candidates.push(`${musicSub}.bik`, `${musicSub}.wav`, `${noExt}.bik`, `${noExt}.wav`);
         } else if (rule.kind === "menuTexture") {
             // BF1942 resolves menu/HUD icons and load pictures relative to Menu/Texture/,
             // and maps .tga references onto baked .dds textures in Menu.rfa (and vice versa).
@@ -699,17 +720,28 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
                 }
             }
         } else if (rule.kind === "texture") {
-            const noExt = cleaned.replace(/\.(?:dds|tga|rcm)$/i, "");
-            candidates.push(
-                `texture/${cleaned}`,
-                `texture/${noExt}.dds`,
-                `texture/${noExt}.tga`,
-                `menu/${cleaned}`,
-                `menu/${noExt}.dds`,
-                `menu/${noExt}.tga`,
-                `${noExt}.dds`,
-                `${noExt}.tga`
-            );
+            const bases = strippedLevel !== cleaned ? [strippedLevel, cleaned] : [cleaned];
+            for (const b of bases) {
+                const noExt = b.replace(/\.(?:dds|tga|rcm)$/i, "");
+                if (b.endsWith(".tga")) {
+                    candidates.push(`${noExt}.dds`);
+                } else if (b.endsWith(".dds")) {
+                    candidates.push(`${noExt}.tga`);
+                }
+                candidates.push(
+                    `${noExt}.dds`,
+                    `${noExt}.tga`,
+                    `texture/${b}`,
+                    `texture/${noExt}.dds`,
+                    `texture/${noExt}.tga`,
+                    `textures/${b}`,
+                    `textures/${noExt}.dds`,
+                    `textures/${noExt}.tga`,
+                    `menu/texture/${b}`,
+                    `menu/texture/${noExt}.dds`,
+                    `menu/texture/${noExt}.tga`
+                );
+            }
         }
 
         for (const cand of candidates) {
@@ -729,6 +761,66 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
             };
         }
         return null;
+    }
+    return null;
+}
+
+/**
+ * Resolve loose disk Music/*.bik files referenced by game.setBackgroundMusic
+ * (BF1942 stores Music/*.bik loose under Mods/<Mod>/Music/ rather than inside .rfa archives).
+ */
+function findLooseMusicAsset(lineText, charIndex, gameInstallPath, activeMod, currentModRoot) {
+    if (!lineText || /^\s*rem\b/i.test(lineText)) return null;
+    const m = /^(\s*game\.setBackgroundMusic\s+)("[^"]+"|\S+)/i.exec(lineText);
+    if (!m) return null;
+    const rawTok = m[2];
+    const start = m[1].length + (rawTok.startsWith('"') ? 1 : 0);
+    const end = m[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
+    if (charIndex < start || charIndex > end) return null;
+
+    const cleaned = rawTok.replace(/^"|"$/g, "").replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!cleaned) return null;
+    const stripped = cleaned.replace(/^music\//i, "");
+    const relVariants = [stripped];
+    if (!/\.(?:bik|wav)$/i.test(stripped)) {
+        relVariants.push(`${stripped}.bik`, `${stripped}.wav`);
+    }
+
+    const roots = [];
+    if (currentModRoot) roots.push({ layer: `MOD_DEV:${activeMod || "mod"}`, dir: currentModRoot });
+    if (gameInstallPath) {
+        const mod = activeMod || "bf1942";
+        if (mod.toLowerCase() !== "bf1942") {
+            roots.push({ layer: `MOD:${mod}`, dir: path.join(gameInstallPath, "Mods", mod) });
+        }
+        roots.push({ layer: "BF1942", dir: path.join(gameInstallPath, "Mods", "bf1942") });
+    }
+
+    for (const r of roots) {
+        const musicDir = findEntryCaseInsensitive(r.dir, "Music", true);
+        if (!musicDir) continue;
+        for (const v of relVariants) {
+            const parts = v.split("/").filter(Boolean);
+            let cur = musicDir;
+            let ok = true;
+            for (let i = 0; i < parts.length; i++) {
+                const hit = findEntryCaseInsensitive(cur, parts[i], i < parts.length - 1);
+                if (!hit) { ok = false; break; }
+                cur = hit;
+            }
+            if (ok && cur) {
+                return {
+                    kind: "music",
+                    relPath: `music/${v.toLowerCase()}`,
+                    layer: r.layer,
+                    absPath: cur,
+                    rfaPath: "",
+                    rfaMember: "",
+                    start,
+                    end
+                };
+            }
+        }
     }
     return null;
 }
@@ -3346,7 +3438,9 @@ function createVfsController(vscode, context) {
                     trusted: false
                 };
             }
-            const asset = findExternalAssetLocation(state.symbols, lineText, charIndex);
+            const cfg = getEffectiveConfig();
+            const asset = findExternalAssetLocation(state.symbols, lineText, charIndex)
+                || findLooseMusicAsset(lineText, charIndex, cfg.gameInstallPath, state.activeMod, state.currentModRoot);
             if (asset) {
                 const title = `**BF1942 ${asset.kind.toUpperCase()} Asset** — \`${asset.relPath}\``;
                 if (asset.absPath) {
@@ -3517,6 +3611,7 @@ module.exports = {
     lookupExternalTemplateType,
     findExternalSymbolLocations,
     findExternalAssetLocation,
+    findLooseMusicAsset,
     resolveVfsScriptEntry,
     resolveExternalSymbolCompletions,
     pruneLevelModMap,
