@@ -2210,6 +2210,65 @@ class BF42Analyzer:
                     )
                 )
 
+    def _resolve_loose_disk_bik(self, resolved_norm: str) -> Optional[Path]:
+        """Resolve a loose Bink (.bik) video texture on disk relative to the BF1942 install root.
+
+        Verified in BF1942_r.exe (TextureHandlerBink): .bik textures bypass the .rfa VFS and
+        open directly via BinkOpen(path, 0) relative to the game install directory, with
+        extensionless texture paths automatically probing '.bik'.
+        """
+        norm = resolved_norm.replace("\\", "/").lstrip("/")
+        if not norm:
+            return None
+        if norm.lower().endswith(".bik"):
+            cands = [norm]
+        else:
+            no_ext = re.sub(r"\.(?:dds|tga|rcm|bmp|rtx)$", "", norm, flags=re.IGNORECASE)
+            cands = [f"{no_ext}.bik"]
+
+        def _walk_ci(base_dir: Path, rel_path: str) -> Optional[Path]:
+            cur = base_dir
+            parts = [p for p in rel_path.split("/") if p]
+            if not parts:
+                return None
+            for idx, part in enumerate(parts):
+                want_dir = idx < len(parts) - 1
+                direct = cur / part
+                if (direct.is_dir() if want_dir else direct.is_file()):
+                    cur = direct
+                    continue
+                if not cur.is_dir():
+                    return None
+                part_low = part.lower()
+                hit = None
+                try:
+                    for child in cur.iterdir():
+                        if child.name.lower() == part_low and (child.is_dir() if want_dir else child.is_file()):
+                            hit = child
+                            break
+                except OSError:
+                    return None
+                if hit is None:
+                    return None
+                cur = hit
+            return cur
+
+        mod_low = (self.vfs.mod_name or "").lower()
+        for cand in cands:
+            low_cand = cand.lower()
+            if mod_low and low_cand.startswith(f"mods/{mod_low}/"):
+                sub = cand[len(f"mods/{mod_low}/"):]
+                for lbl, bdir in self.vfs.base_dir_layers:
+                    if lbl.startswith("MOD_DEV:") or lbl == "BASE":
+                        hit = _walk_ci(bdir, sub)
+                        if hit is not None:
+                            return hit
+            if self.vfs.game_dir:
+                hit = _walk_ci(self.vfs.game_dir, cand)
+                if hit is not None:
+                    return hit
+        return None
+
     def _validate_menu_textures(self) -> None:
         """Validate game.setLoadPicture and game.setServerInfoIcon paths (resolved relative to Menu/Texture/)."""
         if not self.menu_tex_refs:
@@ -2233,7 +2292,7 @@ class BF42Analyzer:
                 base_cands.append(resolved_norm[:-4] + ".dds")
             elif resolved_norm.endswith(".dds"):
                 base_cands.append(resolved_norm[:-4] + ".tga")
-            elif not resolved_norm.endswith((".bmp", ".rtx")):
+            elif not resolved_norm.endswith((".bmp", ".rtx", ".bik")):
                 base_cands.extend([resolved_norm + ".dds", resolved_norm + ".tga"])
 
             found = False
@@ -2253,12 +2312,32 @@ class BF42Analyzer:
                     break
 
             if not found:
+                bik_hit = self._resolve_loose_disk_bik(resolved_norm)
+                if bik_hit is not None:
+                    found = True
+                    if re.search(r"(?:^|/)music/", resolved_norm):
+                        self.diagnostics.append(
+                            Diagnostic(
+                                "BINK_MUSIC_PATH_BLOCKED",
+                                "WARN",
+                                disp,
+                                line_no,
+                                f"Bink video texture '{raw_tex}' contains 'music/' — BF1942's TextureHandlerBink treats 'music/' paths as audio-only and will not create a render texture.",
+                                abs_str,
+                                rfa_str,
+                                rfa_mem,
+                            )
+                        )
+
+            if not found:
                 forgot_prefix = raw_clean.lower().startswith("bf1942/levels/")
-                hint = (
-                    " (did you forget the leading '../../' prefix? Menu textures resolve relative to 'Menu/Texture/')"
-                    if forgot_prefix
-                    else ""
-                )
+                looks_like_bik = resolved_norm.endswith(".bik") or resolved_norm.startswith(("mods/", "movies/"))
+                if forgot_prefix:
+                    hint = " (did you forget the leading '../../' prefix? Menu textures resolve relative to 'Menu/Texture/')"
+                elif looks_like_bik:
+                    hint = " (Bink .bik video textures must be loose files on disk under the BF1942 install root, never packed inside .rfa)"
+                else:
+                    hint = ""
                 self.diagnostics.append(
                     Diagnostic(
                         "MISSING_MENU_TEXTURE",

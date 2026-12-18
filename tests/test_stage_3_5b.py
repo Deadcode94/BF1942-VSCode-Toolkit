@@ -607,6 +607,45 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertEqual(empty_diags[0].line_no, 3)
             self.assertIn("MissingTex", empty_diags[0].message)
 
+    def test_loose_bik_menu_texture_validation(self) -> None:
+        """Loose .bik video textures on disk resolve for game.setLoadPicture, warn on music/, and hint if missing."""
+        from Scripts.tools import bf42_tool
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            gdir = root / "BF1942"
+            (gdir / "Mods" / "interstate" / "movies").mkdir(parents=True)
+            (gdir / "Mods" / "interstate" / "movies" / "happycactus.bik").write_bytes(b"BIKi")
+            (gdir / "Mods" / "interstate" / "music").mkdir(parents=True)
+            (gdir / "Mods" / "interstate" / "music" / "badvid.bik").write_bytes(b"BIKi")
+
+            lvl = root / "HappyMap"
+            (lvl / "Menu").mkdir(parents=True)
+            (lvl / "Init.con").write_text("rem minimal\n", encoding="utf-8")
+            (lvl / "Menu" / "Init.con").write_text(
+                "\n".join([
+                    "game.setLoadPicture ../../mods/interstate/movies/happycactus.bik",
+                    "game.setLoadPicture ../../mods/interstate/movies/happycactus",
+                    "game.setLoadPicture ../../mods/interstate/music/badvid.bik",
+                    "game.setLoadPicture ../../mods/interstate/movies/does_not_exist.bik",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            vfs = bf42_tool.VFSIndex(level_dir=lvl, game_dir=gdir, mod_name="interstate")
+            analyzer = bf42_tool.BF42Analyzer(vfs)
+            analyzer.load_level()
+            analyzer.validate_references()
+
+            missing = [d for d in analyzer.diagnostics if d.code == "MISSING_MENU_TEXTURE"]
+            self.assertEqual(len(missing), 1)
+            self.assertEqual(missing[0].line_no, 4)
+            self.assertIn("loose files on disk", missing[0].message)
+
+            music_blocked = [d for d in analyzer.diagnostics if d.code == "BINK_MUSIC_PATH_BLOCKED"]
+            self.assertEqual(len(music_blocked), 1)
+            self.assertEqual(music_blocked[0].line_no, 3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

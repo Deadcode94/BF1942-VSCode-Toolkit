@@ -643,11 +643,87 @@ function findExternalSymbolLocations(symbols, lineText, charIndex) {
  * against symbols.vfs_assets / symbols.vfs_files so Hover can show its exact VFS layer & path
  * plus a one-click "Reveal in File Explorer" or "Open Archive in RFA Inspector" action.
  */
-function findExternalAssetLocation(symbols, lineText, charIndex) {
-    if (!symbols || !lineText || /^\s*rem\b/i.test(lineText)) return null;
-    const assets = symbols.vfs_assets || {};
-    const textFiles = symbols.vfs_files || {};
-    const rfaTable = Array.isArray(symbols.rfa_table) ? symbols.rfa_table : [];
+/**
+ * Resolve a loose Bink (.bik) video texture on disk relative to the BF1942 install root.
+ * Verified in BF1942_r.exe (TextureHandlerBink / FUN_00700ba0): Bink textures bypass the
+ * .rfa VFS and call BinkOpen(path, 0) directly on the OS filesystem relative to the game root,
+ * with extensionless paths automatically probing ".bik" via TextureManager::loadTexture.
+ */
+function resolveLooseBinkTexturePath(normPath, ctxInfo = {}) {
+    if (!normPath) return null;
+    const cleaned = String(normPath).replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!cleaned) return null;
+    const gameInstallPath = ctxInfo.gameInstallPath || "";
+    const currentModRoot = ctxInfo.currentModRoot || "";
+    const activeMod = ctxInfo.activeMod || "";
+    if (!gameInstallPath && !currentModRoot) return null;
+
+    const candidates = [];
+    if (/\.bik$/i.test(cleaned)) {
+        candidates.push(cleaned);
+    } else {
+        const noExt = cleaned.replace(/\.(?:dds|tga|rcm|bmp|rtx)$/i, "");
+        candidates.push(`${noExt}.bik`);
+    }
+
+    const resolveSegments = (baseDir, relPath) => {
+        const parts = relPath.split("/").filter(Boolean);
+        let cur = baseDir;
+        for (let i = 0; i < parts.length; i++) {
+            const hit = findEntryCaseInsensitive(cur, parts[i], i < parts.length - 1);
+            if (!hit) return null;
+            cur = hit;
+        }
+        return cur;
+    };
+
+    for (const cand of candidates) {
+        const lowCand = cand.toLowerCase();
+        // Check active unpacked dev mod root first when path targets Mods/<activeMod>/...
+        if (currentModRoot && activeMod) {
+            const modPrefix = `mods/${activeMod.toLowerCase()}/`;
+            if (lowCand.startsWith(modPrefix)) {
+                const sub = cand.slice(modPrefix.length);
+                const hit = resolveSegments(currentModRoot, sub);
+                if (hit) {
+                    return {
+                        relPath: lowCand,
+                        layer: `MOD_DEV:${activeMod}`,
+                        absPath: hit,
+                        isBinkVideo: true,
+                        isMusicPathBlocked: /(?:^|\/)music\//i.test(lowCand)
+                    };
+                }
+            }
+        }
+        // Check BF1942 game install root directly (exact BinkOpen working-directory behavior)
+        if (gameInstallPath) {
+            const hit = resolveSegments(gameInstallPath, cand);
+            if (hit) {
+                const relFromGame = path.relative(gameInstallPath, hit).replace(/\\/g, "/");
+                const mMod = /^mods\/([^/]+)\//i.exec(relFromGame);
+                let layer = "GAME";
+                if (mMod) {
+                    layer = mMod[1].toLowerCase() === "bf1942" ? "BF1942" : `MOD:${mMod[1]}`;
+                }
+                return {
+                    relPath: lowCand,
+                    layer,
+                    absPath: hit,
+                    isBinkVideo: true,
+                    isMusicPathBlocked: /(?:^|\/)music\//i.test(lowCand)
+                };
+            }
+        }
+    }
+    return null;
+}
+
+function findExternalAssetLocation(symbols, lineText, charIndex, ctxInfo = {}) {
+    if (!lineText || /^\s*rem\b/i.test(lineText)) return null;
+    const assets = (symbols && symbols.vfs_assets) || {};
+    const textFiles = (symbols && symbols.vfs_files) || {};
+    const rfaTable = (symbols && Array.isArray(symbols.rfa_table)) ? symbols.rfa_table : [];
 
     const rules = [
         { re: /^(\s*GeometryTemplate\.file\s+)("[^"]+"|\S+)/i, kind: "mesh" },
@@ -775,6 +851,28 @@ function findExternalAssetLocation(symbols, lineText, charIndex) {
                 start,
                 end
             };
+        }
+
+        // Fallback to loose Bink (.bik) video textures on disk (TextureHandlerBink)
+        if (rule.kind === "menuTexture" || rule.kind === "texture") {
+            const bikTarget = rule.kind === "menuTexture"
+                ? path.posix.normalize(`menu/texture/${cleaned}`).replace(/^\/+/, "")
+                : cleaned;
+            const bikHit = resolveLooseBinkTexturePath(bikTarget, ctxInfo);
+            if (bikHit) {
+                return {
+                    kind: "bink",
+                    isBinkVideo: true,
+                    isMusicPathBlocked: bikHit.isMusicPathBlocked,
+                    relPath: bikHit.relPath,
+                    layer: bikHit.layer,
+                    absPath: bikHit.absPath,
+                    rfaPath: "",
+                    rfaMember: "",
+                    start,
+                    end
+                };
+            }
         }
         return null;
     }
@@ -1196,9 +1294,10 @@ function findSscWavAsset(symbols, lineText, charIndex, currentRelOrFsPath = "", 
 }
 
 /**
- * Resolve a texture path in a .rs shader line (`texture "texture/1p_Bofors_I";`) against symbols.vfs_assets.
+ * Resolve a texture path in a .rs shader line (`texture "texture/1p_Bofors_I";`) against
+ * symbols.vfs_assets and loose disk Bink (.bik) video textures (TextureHandlerBink).
  */
-function findRsTextureAsset(symbols, lineText, charIndex, currentLevelName = "") {
+function findRsTextureAsset(symbols, lineText, charIndex, currentLevelName = "", ctxInfo = {}) {
     if (!lineText || /^\s*\/\//.test(lineText)) return null;
     const m = /^(\s*texture\s+)("[^"]+"|[^\s;]+)/i.exec(lineText);
     if (!m) return null;
@@ -1214,6 +1313,7 @@ function findRsTextureAsset(symbols, lineText, charIndex, currentLevelName = "")
         return {
             rawPath,
             isDynamicParam: true,
+            isBinkVideo: false,
             asset: null,
             hasSymbols: Boolean(symbols),
             start,
@@ -1251,7 +1351,29 @@ function findRsTextureAsset(symbols, lineText, charIndex, currentLevelName = "")
         return {
             rawPath,
             isDynamicParam: false,
+            isBinkVideo: false,
             asset: { relPath: cand, layer: layer || "", absPath: absPath || "", rfaPath, rfaMember: rfaMember || "" },
+            hasSymbols: true,
+            start,
+            end
+        };
+    }
+
+    // Fallback to loose Bink (.bik) video texture on disk (e.g. texture "Mods/interstate/movies/neons";)
+    const bikHit = resolveLooseBinkTexturePath(cleaned, ctxInfo);
+    if (bikHit) {
+        return {
+            rawPath,
+            isDynamicParam: false,
+            isBinkVideo: true,
+            isMusicPathBlocked: bikHit.isMusicPathBlocked,
+            asset: {
+                relPath: bikHit.relPath,
+                layer: bikHit.layer,
+                absPath: bikHit.absPath,
+                rfaPath: "",
+                rfaMember: ""
+            },
             hasSymbols: true,
             start,
             end
@@ -1261,6 +1383,8 @@ function findRsTextureAsset(symbols, lineText, charIndex, currentLevelName = "")
     return {
         rawPath,
         isDynamicParam: false,
+        isBinkVideo: false,
+        looksLikeBinkPath: /\.bik$/i.test(cleaned) || /^(?:mods|movies)\//i.test(cleaned),
         asset: null,
         hasSymbols: Boolean(symbols && Object.keys(assets).length > 0),
         start,
@@ -4085,14 +4209,27 @@ function createVfsController(vscode, context) {
                 };
             }
             const cfg = getEffectiveConfig();
-            const asset = findExternalAssetLocation(state.symbols, lineText, charIndex)
+            const assetCtx = {
+                gameInstallPath: cfg.gameInstallPath,
+                activeMod: state.activeMod,
+                currentModRoot: state.currentModRoot
+            };
+            const asset = findExternalAssetLocation(state.symbols, lineText, charIndex, assetCtx)
                 || findLooseMusicAsset(lineText, charIndex, cfg.gameInstallPath, state.activeMod, state.currentModRoot);
             if (asset) {
-                const title = `**BF1942 ${asset.kind.toUpperCase()} Asset** — \`${asset.relPath}\``;
+                const title = asset.isBinkVideo
+                    ? `**BF1942 Bink Video Texture (.bik)** — \`${asset.relPath}\``
+                    : `**BF1942 ${asset.kind.toUpperCase()} Asset** — \`${asset.relPath}\``;
                 if (asset.absPath) {
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: asset.absPath }));
+                    let extraNote = "";
+                    if (asset.isBinkVideo) {
+                        extraNote = asset.isMusicPathBlocked
+                            ? "\n\n> **Warning:** Path contains `music/` — `TextureHandlerBink` treats `music/` paths as audio-only and will not create a render texture."
+                            : "\n\n*Streamed directly from disk via `TextureHandlerBink` (must remain loose outside `.rfa`).*";
+                    }
                     return {
-                        markdown: `${title}\n\n- **[${asset.layer}]** \`${asset.absPath}\`\n\n[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        markdown: `${title}\n\n- **[${asset.layer}]** \`${asset.absPath}\`${extraNote}\n\n[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`,
                         trusted: true
                     };
                 }
@@ -4223,6 +4360,7 @@ function createVfsController(vscode, context) {
             return null;
         },
         getRsExternalHover(document, lineText, charIndex) {
+            const cfg = getEffectiveConfig();
             let curLvl = state.currentLevelName || "";
             if (document && document.uri.scheme === RFA_URI_SCHEME) {
                 const parsed = parseRfaUriQuery(document.uri.query);
@@ -4231,7 +4369,11 @@ function createVfsController(vscode, context) {
                     if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
                 }
             }
-            const info = findRsTextureAsset(state.symbols, lineText, charIndex, curLvl);
+            const info = findRsTextureAsset(state.symbols, lineText, charIndex, curLvl, {
+                gameInstallPath: cfg.gameInstallPath,
+                activeMod: state.activeMod,
+                currentModRoot: state.currentModRoot
+            });
             if (!info) return null;
             if (info.isDynamicParam) {
                 return {
@@ -4241,13 +4383,21 @@ function createVfsController(vscode, context) {
                     end: info.end
                 };
             }
-            const title = `**BF1942 Shader Texture** — \`${info.rawPath}\``;
+            const title = info.isBinkVideo
+                ? `**BF1942 Bink Video Texture (.bik)** — \`${info.rawPath}\``
+                : `**BF1942 Shader Texture** — \`${info.rawPath}\``;
             if (info.asset) {
                 const a = info.asset;
                 if (a.absPath) {
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: a.absPath }));
+                    let extraNote = "";
+                    if (info.isBinkVideo) {
+                        extraNote = info.isMusicPathBlocked
+                            ? "\n\n> **Warning:** Path contains `music/` — `TextureHandlerBink` treats `music/` paths as audio-only and will not create a render texture."
+                            : "\n\n*Streamed directly from disk via `TextureHandlerBink` (must remain loose outside `.rfa`).*";
+                    }
                     return {
-                        markdown: `${title}\n\n- **[${a.layer}]** \`${a.absPath}\`\n\n[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`,
+                        markdown: `${title}\n\n- **[${a.layer}]** \`${a.absPath}\`${extraNote}\n\n[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`,
                         trusted: true,
                         start: info.start,
                         end: info.end
@@ -4269,6 +4419,14 @@ function createVfsController(vscode, context) {
                         end: info.end
                     };
                 }
+            }
+            if (info.looksLikeBinkPath) {
+                return {
+                    markdown: `${title}\n\nBink video texture (\`.bik\`) not found on disk under the BF1942 install root (\`TextureHandlerBink\` streams loose files relative to the game folder, e.g. \`Mods/<Mod>/movies/...\`, never inside \`.rfa\`).`,
+                    trusted: false,
+                    start: info.start,
+                    end: info.end
+                };
             }
             if (info.hasSymbols) {
                 return {
@@ -4565,6 +4723,7 @@ module.exports = {
     unpackSymbolLocation,
     lookupExternalTemplateType,
     findExternalSymbolLocations,
+    resolveLooseBinkTexturePath,
     findExternalAssetLocation,
     findLooseMusicAsset,
     findVfsFolderOrPrefix,
