@@ -842,6 +842,31 @@ function findExternalAssetLocation(symbols, lineText, charIndex, ctxInfo = {}) {
             if (!rec || !Array.isArray(rec) || rec.length < 4) continue;
             const [layer, absPath, rfaIdx, rfaMember] = rec;
             const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+            let companionRs = null;
+            if (rule.kind === "mesh") {
+                const noExt = cleaned.replace(/\.(?:sm|tm|raw)$/i, "");
+                const noExtStripped = strippedLevel.replace(/\.(?:sm|tm|raw)$/i, "");
+                const rsCands = [];
+                if (/\.(?:sm|tm)$/i.test(cand)) {
+                    rsCands.push(cand.replace(/\.(?:sm|tm)$/i, ".rs"));
+                }
+                rsCands.push(`standardmesh/${noExt}.rs`, `${noExt}.rs`, `${noExtStripped}.rs`);
+                for (const rc of rsCands) {
+                    const rsRec = textFiles[rc];
+                    if (rsRec && Array.isArray(rsRec) && rsRec.length >= 4) {
+                        const [rsLayer, rsAbs, rsRfaIdx, rsRfaMem] = rsRec;
+                        const rsRfaPath = (typeof rsRfaIdx === "number" && rsRfaIdx >= 0 && rsRfaIdx < rfaTable.length) ? rfaTable[rsRfaIdx] : "";
+                        companionRs = {
+                            relPath: rc,
+                            layer: rsLayer || "",
+                            absPath: rsAbs || "",
+                            rfaPath: rsRfaPath,
+                            rfaMember: rsRfaMem || ""
+                        };
+                        break;
+                    }
+                }
+            }
             return {
                 kind: rule.kind === "menuTexture" ? "texture" : rule.kind,
                 relPath: cand,
@@ -849,6 +874,7 @@ function findExternalAssetLocation(symbols, lineText, charIndex, ctxInfo = {}) {
                 absPath: absPath || "",
                 rfaPath,
                 rfaMember: rfaMember || "",
+                companionRs,
                 start,
                 end
             };
@@ -4327,6 +4353,21 @@ function createVfsController(vscode, context) {
                     const thumb = await mediaPreview.getImageHoverThumbnail(previewPayload);
                     thumbMd = formatHoverThumbSection(thumb);
                 }
+                const rs = asset.companionRs || null;
+                const rsOpenArg = rs
+                    ? encodeURIComponent(JSON.stringify({
+                        rfaPath: rs.rfaPath || "",
+                        rfaMember: rs.rfaMember || "",
+                        absPath: rs.absPath || "",
+                        layer: rs.layer || "RFA",
+                        line: 1
+                    }))
+                    : "";
+                const rsLine = rs
+                    ? (rs.absPath
+                        ? `\n- **Shader (.rs) [${rs.layer}]** \`${rs.absPath}\``
+                        : `\n- **Shader (.rs) [${rs.layer}]** ${path.basename(rs.rfaPath)} :: \`${rs.rfaMember}\``)
+                    : "";
                 if (asset.absPath) {
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", absPath: asset.absPath }));
                     let extraNote = "";
@@ -4336,19 +4377,22 @@ function createVfsController(vscode, context) {
                             : "\n\n*Streamed directly from disk via `TextureHandlerBink` (must remain loose outside `.rfa`).*";
                     }
                     const actions = [];
+                    if (rs) actions.push(`[Open Shader (.rs)](command:bf1942.openRfaLink?${rsOpenArg})`);
                     if (canImg) actions.push(`[Preview Full Image](command:bf1942.previewAsset?${previewArg})`);
                     else if (canWav) actions.push(`[▶ Play Sound](command:bf1942.previewAsset?${previewArg})`);
                     actions.push(`[Reveal in File Explorer](command:bf1942.revealAsset?${revealArg})`);
                     return {
-                        markdown: `${title}${thumbMd}\n\n- **[${asset.layer}]** \`${asset.absPath}\`${extraNote}\n\n${actions.join(" · ")}`,
+                        markdown: `${title}${thumbMd}\n\n- **[${asset.layer}]** \`${asset.absPath}\`${rsLine}${extraNote}\n\n${actions.join(" · ")}`,
                         trusted: true,
                         supportHtml: Boolean(thumbMd)
                     };
                 }
                 if (asset.rfaPath) {
+                    const baseFilter = path.posix.basename(asset.relPath).toLowerCase();
+                    const locatePrefix = rs ? baseFilter.replace(/\.(?:sm|tm)$/i, ".") : baseFilter;
                     const locateArg = encodeURIComponent(JSON.stringify({
                         rawPath: asset.relPath,
-                        filterPrefix: path.posix.basename(asset.relPath).toLowerCase(),
+                        filterPrefix: locatePrefix,
                         isLevelFolder: asset.layer === "LEVEL" && Boolean(state.currentLevelName),
                         levelName: state.currentLevelName || "",
                         modName: state.activeMod || "bf1942",
@@ -4357,12 +4401,13 @@ function createVfsController(vscode, context) {
                     }));
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: asset.rfaPath }));
                     const actions = [];
+                    if (rs) actions.push(`[Open Shader (.rs)](command:bf1942.openRfaLink?${rsOpenArg})`);
                     if (canImg) actions.push(`[Preview Full Image](command:bf1942.previewAsset?${previewArg})`);
                     else if (canWav) actions.push(`[▶ Play Sound](command:bf1942.previewAsset?${previewArg})`);
-                    actions.push(`[Locate in RFA Inspector](command:bf1942.openVfsFolder?${locateArg})`);
+                    actions.push(`[${rs ? "Locate .sm + .rs in RFA Inspector" : "Locate in RFA Inspector"}](command:bf1942.openVfsFolder?${locateArg})`);
                     actions.push(`[Reveal .rfa in Explorer](command:bf1942.revealAsset?${revealArg})`);
                     return {
-                        markdown: `${title}${thumbMd}\n\n- **[${asset.layer}]** ${path.basename(asset.rfaPath)} :: \`${asset.rfaMember}\`\n\n${actions.join(" · ")}`,
+                        markdown: `${title}${thumbMd}\n\n- **[${asset.layer}]** ${path.basename(asset.rfaPath)} :: \`${asset.rfaMember}\`${rsLine}\n\n${actions.join(" · ")}`,
                         trusted: true,
                         supportHtml: Boolean(thumbMd)
                     };
@@ -4808,6 +4853,21 @@ function createVfsController(vscode, context) {
             if (!asset) return null;
             // Text scripts (.con/.inc/.ssc/.rcm/.rs) are opened directly in editor tabs by extractConFileLinks
             if (/\.(?:con|inc|ssc|rcm|rs)$/i.test(asset.relPath || "")) return null;
+            // Mesh with companion .rs shader: Ctrl+Click opens the .rs shader directly in an editor tab
+            if (asset.companionRs) {
+                const rs = asset.companionRs;
+                const rsUri = entryToVsCodeUri(rs);
+                if (rsUri) {
+                    const rsSrc = rs.rfaPath ? `${path.basename(rs.rfaPath)} :: ${rs.rfaMember}` : rs.absPath;
+                    const meshSrc = asset.rfaPath ? `${path.basename(asset.rfaPath)} :: ${asset.rfaMember}` : asset.absPath;
+                    return {
+                        start: asset.start,
+                        end: asset.end,
+                        targetUri: rsUri,
+                        tooltip: `Open companion shader (.rs) — [${rs.layer}] ${rsSrc} (mesh: ${meshSrc})`
+                    };
+                }
+            }
             const pathHint = asset.rfaMember || asset.absPath || asset.relPath || "";
             if (!asset.isBinkVideo && (isPreviewableImagePath(pathHint) || isPreviewableAudioPath(pathHint))) {
                 const isWav = isPreviewableAudioPath(pathHint);
