@@ -1049,7 +1049,7 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
                 action: "reveal"
             },
             {
-                label: "$(gear) Change Backup Settings (Mode / Folder / Cap)...",
+                label: "$(sliders) Change Backup Settings (Mode / Folder / Cap)...",
                 description: `${settings.backupsMode} · max ${settings.maxRollingBackups} rolling`,
                 action: "config"
             }

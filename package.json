@@ -31,34 +31,10 @@
     "contributes": {
         "commands": [
             {
-                "command": "bf1942.scaffoldNew",
-                "title": "New...",
-                "category": "BF1942"
-            },
-            {
-                "command": "bf1942.selectMod",
-                "title": "Select Active Mod / Dev Environment",
-                "category": "BF1942"
-            },
-            {
-                "command": "bf1942.browseSymbols",
-                "title": "Browse Templates & Symbols...",
-                "category": "BF1942"
-            },
-            {
-                "command": "bf1942.openFromRfa",
-                "title": "Open File from .rfa Archive...",
-                "category": "BF1942"
-            },
-            {
-                "command": "bf1942.inspectLevelVfs",
-                "title": "Inspect Merged Level VFS (.rfa Stack)...",
-                "category": "BF1942"
-            },
-            {
                 "command": "bf1942.checkLevel",
-                "title": "Check Level / Active Script",
-                "category": "BF1942"
+                "title": "Check Active Level / Script",
+                "category": "BF1942",
+                "icon": "$(check)"
             },
             {
                 "command": "bf1942.auditModLevels",
@@ -71,51 +47,76 @@
                 "category": "BF1942"
             },
             {
-                "command": "bf1942.packLevel",
-                "title": "Pack Level (.rfa)...",
+                "command": "bf1942.scaffoldNew",
+                "title": "New Object / Script (Scaffold Wizard)...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.browseSymbols",
+                "title": "Explore: Templates & Symbols...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.inspectLevelVfs",
+                "title": "Explore: Merged Level (.rfa Stack)...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.openFromRfa",
+                "title": "Explore: File in .rfa Archive...",
                 "category": "BF1942"
             },
             {
                 "command": "bf1942.diffLevel",
-                "title": "Diff Level Against Installed .rfa...",
+                "title": "Pack: Diff Level vs Installed .rfa...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.packLevel",
+                "title": "Pack: Level (.rfa)...",
                 "category": "BF1942"
             },
             {
                 "command": "bf1942.packPatch",
-                "title": "Pack Delta Patch (_00x.rfa)...",
+                "title": "Pack: Level Delta Patch (_00x.rfa)...",
                 "category": "BF1942"
             },
             {
                 "command": "bf1942.packMod",
-                "title": "Pack Mod (Full Release)...",
+                "title": "Pack: Mod (Full Release)...",
                 "category": "BF1942"
             },
             {
                 "command": "bf1942.compileModXml",
-                "title": "Compile Lexicon & Menu XMLs...",
+                "title": "Pack: Compile Lexicon & Menu XMLs...",
                 "category": "BF1942"
             },
             {
-                "command": "bf1942.manageBackups",
-                "title": "Manage / Clean Backups...",
-                "category": "BF1942"
-            },
-            {
-                "command": "bf1942.showOperationLog",
-                "title": "Show Operation Log",
+                "command": "bf1942.selectMod",
+                "title": "Select Active Mod / Dev Environment...",
                 "category": "BF1942"
             },
             {
                 "command": "bf1942.configurePaths",
-                "title": "Configure Paths, Engine & Storage...",
-                "category": "BF1942"
-            },
-            {
-                "command": "bf1942.clearCache",
-                "title": "Clear VFS Cache",
+                "title": "Settings: Paths, Engine, Backups & Logs...",
                 "category": "BF1942"
             }
         ],
+        "menus": {
+            "commandPalette": [
+                {
+                    "command": "bf1942.clearAuditProblems",
+                    "when": "bf1942.hasAuditProblems"
+                }
+            ],
+            "editor/title": [
+                {
+                    "command": "bf1942.checkLevel",
+                    "when": "editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs",
+                    "group": "navigation"
+                }
+            ]
+        },
         "customEditors": [
             {
                 "viewType": "bf1942.rfaInspector",

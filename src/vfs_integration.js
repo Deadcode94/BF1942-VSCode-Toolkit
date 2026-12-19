@@ -2263,14 +2263,18 @@ function createVfsController(vscode, context) {
                 ? "Backups: Disabled"
                 : (storageSum.backupRoot ? `Backups: ${storageSum.backupTotalLabel} (${storageSum.backupRoot})` : "Backups: Ask on first overwrite"))
             : null;
+        const summaryTip = state.lastSummary
+            ? `Last Check: ${state.lastSummary.errors || 0} error(s), ${state.lastSummary.warnings || 0} warning(s)${state.lastSummary.infos ? `, ${state.lastSummary.infos} info` : ""}`
+            : null;
         const tipLines = [
             `Active Mod: ${state.activeMod}`,
             state.currentModRoot ? `Unpacked Mod Root: ${state.currentModRoot}` : null,
             state.currentLevelName ? `Active Level: ${state.currentLevelName}` : (state.currentModRoot ? "Editing Mod Objects / Game Scripts" : "Standalone Script Mode"),
+            summaryTip,
             state.hasAuditProblems ? "Pinned Audit Problems: Active (run 'BF1942: Clear Audit Problems' to dismiss)" : null,
             backupTip,
             getWorkspaceDevEnvOverride() ? "Dev Environment: Manual Override" : "Dev Environment: Auto-Detected",
-            "Click to switch Mod or Dev Environment (Ctrl+Shift+P: BF1942: Select Active Mod / Dev Environment)"
+            "Click for BF1942 Quick Actions, Mod Switcher & Settings"
         ].filter(Boolean);
         statusBarItem.tooltip = tipLines.join("\n");
         statusBarItem.show();
@@ -2377,6 +2381,14 @@ function createVfsController(vscode, context) {
         return byUri.size;
     }
 
+    function syncAuditProblemsContext() {
+        if (vscode.commands && typeof vscode.commands.executeCommand === "function") {
+            Promise.resolve(
+                vscode.commands.executeCommand("setContext", "bf1942.hasAuditProblems", Boolean(state.hasAuditProblems))
+            ).catch(() => {});
+        }
+    }
+
     function applyAuditDiagnosticList(diags) {
         const byUri = buildDiagnosticsByUri(diags, "BF1942 Audit");
         diagnosticCollection.clear();
@@ -2385,6 +2397,7 @@ function createVfsController(vscode, context) {
             auditDiagnosticCollection.set(uri, list);
         }
         state.hasAuditProblems = byUri.size > 0;
+        syncAuditProblemsContext();
         updateStatusBar();
         return byUri.size;
     }
@@ -2392,6 +2405,7 @@ function createVfsController(vscode, context) {
     function clearAuditProblemsCommand() {
         auditDiagnosticCollection.clear();
         state.hasAuditProblems = false;
+        syncAuditProblemsContext();
         updateStatusBar();
         vscode.window.showInformationMessage("BF1942: Cleared pinned Audit Problems.");
     }
@@ -2418,6 +2432,7 @@ function createVfsController(vscode, context) {
             let remaining = 0;
             auditDiagnosticCollection.forEach(() => { remaining++; });
             state.hasAuditProblems = remaining > 0;
+            syncAuditProblemsContext();
             updateStatusBar();
         }
         applyDiagnosticList(diags);
@@ -2609,7 +2624,40 @@ function createVfsController(vscode, context) {
 
         const items = [];
 
-        // Dev Environment Manual Override controls (top section)
+        // Quick Actions (top section)
+        items.push({ label: "Quick Actions", kind: vscode.QuickPickItemKind.Separator });
+        items.push({
+            label: "$(check) Check Active Level / Script",
+            description: levelInfo ? levelInfo.levelName : (state.currentLevelName || currentMod || "active file"),
+            action: "quick-check"
+        });
+        items.push({
+            label: "$(layers) Explore: Merged Level (.rfa Stack)...",
+            description: `Browse merged base + _00x.rfa stack (${currentMod})`,
+            action: "quick-inspect-level"
+        });
+        items.push({
+            label: "$(symbol-class) Explore: Templates & Symbols...",
+            description: `Search indexed templates in '${currentMod}'`,
+            action: "quick-browse-symbols"
+        });
+        if (levelInfo || state.currentLevelDir) {
+            items.push({
+                label: "$(diff) Pack: Diff Level vs Installed .rfa...",
+                description: levelInfo ? levelInfo.levelName : path.basename(state.currentLevelDir),
+                action: "quick-diff-level"
+            });
+        }
+        if (state.hasAuditProblems) {
+            items.push({
+                label: "$(clear-all) Clear Audit Problems",
+                description: "Dismiss pinned audit findings from Problems panel",
+                action: "quick-clear-audit"
+            });
+        }
+
+        // Dev Environment & Settings controls
+        items.push({ label: "Dev Environment & Settings", kind: vscode.QuickPickItemKind.Separator });
         if (override) {
             items.push({
                 label: "$(sparkle) Reset to Auto-Detect Dev Environment",
@@ -2631,8 +2679,8 @@ function createVfsController(vscode, context) {
             action: "pick-level-dir"
         });
         items.push({
-            label: "$(gear) Configure Paths, Engine & Storage...",
-            description: "Game folder, Readout Scripts, Python, Backups & Operation Log",
+            label: "$(sliders) Settings: Paths, Engine, Backups & Logs...",
+            description: "Game folder, Readout Scripts, Python, Backups, Cache & Operation Log",
             detail: "Open the single-page Configuration & Storage dashboard",
             action: "configure-paths"
         });
@@ -2659,10 +2707,30 @@ function createVfsController(vscode, context) {
             : (levelInfo ? `BF1942 Mod & Dev Environment ('${levelInfo.levelName}')` : "BF1942 Mod & Dev Environment");
         const chosen = await vscode.window.showQuickPick(items, {
             title,
-            placeHolder: "Switch installed mod, or manually pin an unpacked Mod / Level folder"
+            placeHolder: "Run a quick action, switch installed mod, or configure dev folders & settings"
         });
         if (!chosen) return;
 
+        if (chosen.action === "quick-check") {
+            await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
+            return;
+        }
+        if (chosen.action === "quick-inspect-level") {
+            await vscode.commands.executeCommand("bf1942.inspectLevelVfs");
+            return;
+        }
+        if (chosen.action === "quick-browse-symbols") {
+            await browseSymbolsCommand();
+            return;
+        }
+        if (chosen.action === "quick-diff-level") {
+            await vscode.commands.executeCommand("bf1942.diffLevel");
+            return;
+        }
+        if (chosen.action === "quick-clear-audit") {
+            clearAuditProblemsCommand();
+            return;
+        }
         if (chosen.action === "configure-paths") {
             await configurePathsWizard(false);
             return;
@@ -4124,6 +4192,7 @@ function createVfsController(vscode, context) {
     }
 
     // Initialize for already-open editor OR opened BF1942 mod/level workspace folder on activation
+    syncAuditProblemsContext();
     initializeWorkspaceContext();
 
     return {

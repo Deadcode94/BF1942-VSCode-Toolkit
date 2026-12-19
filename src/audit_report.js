@@ -246,6 +246,7 @@ function buildAuditReportHtml(report) {
     .lvl-counts { margin-left: auto; display: flex; gap: 8px; font-size: 12px; }
     .badge-err { color: var(--vscode-errorForeground, #f14c4c); font-weight: 600; }
     .badge-warn { color: var(--vscode-editorWarning-foreground, #cca700); font-weight: 600; }
+    .badge-info { color: var(--vscode-editorInfo-foreground, #3794ff); font-weight: 600; }
     .diag-list {
         border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.2));
         background: var(--vscode-editor-background);
@@ -353,6 +354,7 @@ function buildAuditReportHtml(report) {
         <button class="chip active" data-filter="all">All</button>
         <button class="chip" data-filter="ERROR">Errors</button>
         <button class="chip" data-filter="WARN">Warnings</button>
+        <button class="chip" data-filter="INFO">Info</button>
         ${crossChipHtml}
     </div>
 
@@ -401,6 +403,7 @@ function buildAuditReportHtml(report) {
     function matchesFilter(lvl, d) {
         if (activeFilter === "ERROR" && d.severity !== "ERROR") return false;
         if (activeFilter === "WARN" && d.severity !== "WARN") return false;
+        if (activeFilter === "INFO" && d.severity !== "INFO") return false;
         if (activeFilter === "CROSS" && d.code !== "CROSS_LEVEL_DEPENDENCY") return false;
         if (!searchTerm) return true;
         const hay = (lvl.level + " " + d.code + " " + d.shortFile + " " + d.message).toLowerCase();
@@ -424,6 +427,7 @@ function buildAuditReportHtml(report) {
 
             const errCount = filtered.filter((x) => x.d.severity === "ERROR").length;
             const warnCount = filtered.filter((x) => x.d.severity === "WARN").length;
+            const infoCount = filtered.filter((x) => x.d.severity === "INFO").length;
             const limit = expandedLimits[li] ? filtered.length : INITIAL_PER_LEVEL;
             const visible = filtered.slice(0, limit);
             const openAttr = (DATA.levels.length <= 5 || Boolean(searchTerm) || activeFilter !== "all") ? " open" : "";
@@ -458,6 +462,7 @@ function buildAuditReportHtml(report) {
                         '<span class="lvl-counts">' +
                             (errCount > 0 ? '<span class="badge-err">' + errCount + ' error(s)</span>' : '') +
                             (warnCount > 0 ? '<span class="badge-warn">' + warnCount + ' warning(s)</span>' : '') +
+                            (infoCount > 0 ? '<span class="badge-info">' + infoCount + ' info</span>' : '') +
                         '</span>' +
                     '</summary>' +
                     '<div class="diag-list">' + diagHtml + '</div>' +

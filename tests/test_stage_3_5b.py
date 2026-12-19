@@ -646,6 +646,44 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertEqual(len(music_blocked), 1)
             self.assertEqual(music_blocked[0].line_no, 3)
 
+    def test_diagnostic_severity_tiers(self) -> None:
+        """Verify INFO downgrades (Vec3 scalar, ORPHAN_FILE, EMPTY_ALTERNATIVE_PATH), BFV ERROR, and UNWIRED_LEVEL_OBJECT WARN."""
+        from Scripts.tools import bf42_tool
+
+        with tempfile.TemporaryDirectory() as td:
+            lvl = Path(td) / "SevMap"
+            (lvl / "Objects" / "MyBuggy").mkdir(parents=True)
+            (lvl / "Textures").mkdir(parents=True)
+            (lvl / "Init.con").write_text(
+                "\n".join([
+                    "water.deepColor 0.3",
+                    "textureManager.alternativePath bf1942/levels/SevMap/MissingTex",
+                    "ObjectTemplate.create Hook BadBfvHook",
+                    "ai.createSAI",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            (lvl / "Leftover.con").write_text("rem unused root script\n", encoding="utf-8")
+            (lvl / "Objects" / "MyBuggy" / "Objects.con").write_text("rem unwired custom object\n", encoding="utf-8")
+            (lvl / "Textures" / "ENVMAP_G_.rcm").write_text("[CubeMap]\n", encoding="utf-8")
+
+            vfs = bf42_tool.VFSIndex(level_dir=lvl)
+            analyzer = bf42_tool.BF42Analyzer(vfs, strict_mdt=True)
+            analyzer.load_level()
+            analyzer.validate_references()
+
+            by_code = {}
+            for d in analyzer.diagnostics:
+                by_code.setdefault(d.code, []).append(d)
+
+            self.assertEqual(by_code["VEC3_SCALAR_SHORTHAND"][0].severity, "INFO")
+            self.assertEqual(by_code["EMPTY_ALTERNATIVE_PATH"][0].severity, "INFO")
+            self.assertTrue(all(d.severity == "INFO" for d in by_code["ORPHAN_FILE"]))
+            self.assertEqual(len(by_code["ORPHAN_FILE"]), 2)  # Leftover.con + unused ENVMAP_G_.rcm
+            self.assertEqual(by_code["UNWIRED_LEVEL_OBJECT"][0].severity, "WARN")
+            self.assertEqual(by_code["BFV_ONLY_TYPE"][0].severity, "ERROR")
+            self.assertEqual(by_code["UNKNOWN_MDT_PROPERTY"][0].severity, "WARN")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1402,6 +1402,7 @@ class BF42Analyzer:
                     continue
                 is_obj_dir = rel.startswith("objects/")
                 code = "UNWIRED_LEVEL_OBJECT" if is_obj_dir else "ORPHAN_FILE"
+                sev = "WARN" if is_obj_dir else "INFO"
                 msg = (
                     "Unwired level object script: never reached by any 'run' chain from Init.con."
                     if is_obj_dir
@@ -1410,7 +1411,7 @@ class BF42Analyzer:
                 self.diagnostics.append(
                     Diagnostic(
                         code,
-                        "WARN",
+                        sev,
                         entry.display_path(),
                         1,
                         msg,
@@ -1629,7 +1630,7 @@ class BF42Analyzer:
                     self.diagnostics.append(
                         Diagnostic(
                             "VEC3_SCALAR_SHORTHAND",
-                            "WARN",
+                            "INFO",
                             disp,
                             line_no,
                             f"Property '{cls_orig}.{method_orig}' expects a Vec3 (x/y/z), got single number '{val}'. BF1942 accepts this shorthand, but '{val}/{val}/{val}' is explicit and enables the color picker.",
@@ -1661,7 +1662,7 @@ class BF42Analyzer:
                     if record_syntax_warnings:
                         if t_type_l in BFV_ONLY_OBJECT_TYPES:
                             self.diagnostics.append(
-                                Diagnostic("BFV_ONLY_TYPE", "WARN", disp, line_no, f"ObjectTemplate type '{t_type}' is Battlefield Vietnam-only and not supported in BF1942.", abs_str, rfa_str, rfa_mem)
+                                Diagnostic("BFV_ONLY_TYPE", "ERROR", disp, line_no, f"ObjectTemplate type '{t_type}' is Battlefield Vietnam-only and not supported in BF1942.", abs_str, rfa_str, rfa_mem)
                             )
                         elif t_type_l != "genericfirearm" and t_type_l not in self.ref.object_types:
                             self.diagnostics.append(
@@ -2200,7 +2201,7 @@ class BF42Analyzer:
                 self.diagnostics.append(
                     Diagnostic(
                         "EMPTY_ALTERNATIVE_PATH",
-                        "WARN",
+                        "INFO",
                         disp,
                         line_no,
                         f"Alternative texture path '{raw_alt}' contains 0 textures in the active VFS (check folder spelling or packed files).",
@@ -2494,7 +2495,7 @@ class BF42Analyzer:
                 self.diagnostics.append(
                     Diagnostic(
                         "ORPHAN_FILE",
-                        "WARN",
+                        "INFO",
                         entry.display_path(),
                         1,
                         "Unreferenced cubemap file (.rcm): never loaded by any 'ShaderManager.setTextureParam envmap' in this level.",
@@ -4298,6 +4299,7 @@ def main() -> int:
     if args.command == "check":
         errors = [d for d in analyzer.diagnostics if d.severity == "ERROR"]
         warns = [d for d in analyzer.diagnostics if d.severity == "WARN"]
+        infos = [d for d in analyzer.diagnostics if d.severity == "INFO"]
 
         if args.as_json:
             payload = {
@@ -4310,6 +4312,7 @@ def main() -> int:
                     "placed_objects": len(analyzer.placed_objects),
                     "errors": len(errors),
                     "warnings": len(warns),
+                    "infos": len(infos),
                 },
                 "cache": vfs.cache_stats,
                 "overrides": {
@@ -4348,7 +4351,8 @@ def main() -> int:
             for diag in analyzer.diagnostics:
                 print(diag.format())
 
-        print(f"\nSummary: {len(errors)} error(s), {len(warns)} warning(s).")
+        info_suffix = f", {len(infos)} info" if infos else ""
+        print(f"\nSummary: {len(errors)} error(s), {len(warns)} warning(s){info_suffix}.")
         return 1 if errors else 0
 
     if args.command == "trace":
