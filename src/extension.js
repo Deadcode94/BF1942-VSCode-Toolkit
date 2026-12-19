@@ -247,6 +247,54 @@ function isPropertyValidForType(docs, kind, typeName, propName) {
     return false;
 }
 
+const DEV_DEBUG_CLASSES = new Set([
+    "debug",
+    "objecteditor",
+    "wpart",
+    "portal",
+    "consoleprofiler",
+    "toolhandler",
+    "editor2",
+    "terraineditor",
+    "texturelist",
+    "bitstream",
+    "inputdevices",
+    "objectassembler"
+]);
+
+const DEV_DEBUG_COMMANDS = new Set([
+    "ai.aimeshrendering",
+    "ai.compileaimeshes",
+    "ai.attachcamera",
+    "ai.attachcameracycle",
+    "aibotmanager.enablebotscriptdebugger",
+    "shadow.showboundingvolumes",
+    "game.showversion",
+    "game.debugdamage",
+    "game.drawdebug",
+    "game.cleardebuglines",
+    "game.showaistats",
+    "game.shownetworkinfo",
+    "game.aipathfindingdebuggingactive",
+    "game.aisensingdebuggingactive",
+    "game.writeprecache"
+]);
+
+/**
+ * Identify engine dev/debug/editor console commands so autocomplete & hover
+ * can style them distinctly without blocking users who need them.
+ */
+function isDevDebugCommand(clsName, propName) {
+    const clsLower = String(clsName || "").toLowerCase();
+    if (DEV_DEBUG_CLASSES.has(clsLower)) {
+        return true;
+    }
+    if (propName) {
+        return DEV_DEBUG_COMMANDS.has(`${clsLower}.${String(propName).toLowerCase()}`);
+    }
+    return false;
+}
+
 /**
  * Resolve hover markdown for a line and character offset in a .con/.inc file.
  * Returns { markdown: string, start: number, end: number } or null.
@@ -268,6 +316,10 @@ function resolveConHover(docs, lineText, charIndex, activeTemplateCtx) {
                     ? `\`${propDoc.class}.${propDoc.name} ${propDoc.sig}\``
                     : `\`${propDoc.usage}\``;
                 const parts = [header];
+
+                if (isDevDebugCommand(propDoc.class, propDoc.name)) {
+                    parts.push("> **Dev/Debug Command:** Engine console or editor/debugging tool — rarely used in shipping map scripts.");
+                }
 
                 // Warn inline if hovering a property that doesn't belong to the active create <Type>
                 const clsLower = cmdMatch[2].toLowerCase();
@@ -478,6 +530,7 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx, conSnippets)
             let rank = "2";
             let itemKind = "Method";
             let labelDescription = "";
+            const isDevDebug = isDevDebugCommand(pdoc.class, pdoc.name);
 
             if (useMatrix) {
                 const validOnType = isPropertyValidForType(docs, matrixKind, activeCtx.type, pdoc.name);
@@ -500,11 +553,18 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx, conSnippets)
                     itemKind = "Method";
                     labelDescription = "common";
                 }
+            } else if (isDevDebug) {
+                rank = "5";
+                itemKind = "Event";
+                labelDescription = "dev/debug";
             }
 
             const docParts = [];
             if (pdoc.sig) {
                 docParts.push(`\`${pdoc.class}.${pdoc.name} ${pdoc.sig}\``);
+            }
+            if (isDevDebug) {
+                docParts.push("*Engine dev/debug command (console or editor tool).*");
             }
             if (pdoc.description) {
                 docParts.push(pdoc.description);

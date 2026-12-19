@@ -202,13 +202,15 @@ class TestBf42DocUnit(unittest.TestCase):
         self.assertEqual(code_bf2_const, 1)
 
     def test_binary_extracted_additive_commands(self) -> None:
-        # Commands extracted directly from BF1942_r.exe (missing from allCMD.html / MDT)
+        # Commands extracted directly from BF1942_r.exe + retail BF1942.exe (missing from allCMD.html / MDT)
         for full_name, expected_sig in (
             ("AI.createSAI", "-> void"),
             ("AI.deactivateBot", "int -> bool"),
             ("weaponTemplate.soundSphereRadius", "[float] -> float"),
             ("objectiveManager.attackerLoseTicketsOnDeath", "[bool] -> bool"),
-            ("Object.geometry.applySway", "-> void"),
+            ("Object.geometry.applySway", "Vec2 float -> void"),
+            ("Object.addItem", "string int -> void"),
+            ("Game.showVersion", "-> void"),
         ):
             code, out = run_cli("doc", full_name, "--json")
             self.assertEqual(code, 0, f"Expected {full_name} to resolve in mdt-docs.json")

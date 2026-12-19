@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """
 Extract the complete Refractor 1 console command table directly from BF1942_r.exe
-into reference/bf_cmd_list/bf1942_r_extracted.json.
+and cross-verify every command via constructor-level decoding of retail BF1942.exe,
+writing reference/bf_cmd_list/bf1942_r_extracted.json.
 
-How it works (verified against BF1942_r.exe):
-  1. Scans the CRT static initializer table (0x00A9BF00..0x00AD1000) for calls to
-     ConsoleObjectNameSetter (0x00630F79), which records the active console class name
-     into DAT_00C56608.
+How it works (verified against both BF1942_r.exe and retail BF1942.exe):
+  1. Scans the CRT static initializer table for calls to ConsoleObjectNameSetter
+     (0x00630F79 in BF1942_r.exe, 0x005ACBD0 in retail BF1942.exe), which records
+     the active console class name into a global pointer (0x00C56608 / 0x009AB638).
   2. For every subsequent call in the same initializer block (following MSVC E9 thunks),
-     checks whether the callee is a MethodDescriptor constructor referencing DAT_00C56608.
+     checks whether the callee is a MethodDescriptor constructor referencing that global.
   3. Decodes the constructor's field stores (+0x0C method name, +0x14 minArgs,
      +0x18 maxArgs, +0x4C returnType, +0x50+4*i argTypes) to recover exact signatures.
-  4. Optionally cross-checks each command name against retail BF1942.exe so debug-only
-     commands can be distinguished from retail-supported commands.
+  4. Cross-checks every extracted Class.method against the constructor-decoded table
+     of retail BF1942.exe so `inRetail` proves actual command registration in retail
+     (not merely an unrelated substring match).
 
 Reads the game directory from gitignored local-paths.json ("BF1942-Game-Install")
 unless --exe is explicitly passed. Uses only the Python standard library.
@@ -25,18 +27,35 @@ import json
 import re
 import struct
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCAL_PATHS_FILE = REPO_ROOT / "local-paths.json"
 DEFAULT_OUT = REPO_ROOT / "reference" / "bf_cmd_list" / "bf1942_r_extracted.json"
 
-# Verified virtual addresses in BF1942_r.exe (v1.61b debug/modding executable)
-SET_CLASS_VA = 0x00630F79
-CLASS_NAME_DAT_VA = 0x00C56608
-CRT_INIT_START_VA = 0x00A9BF00
-CRT_INIT_END_VA = 0x00AD1000
+# Verified virtual addresses in BF1942 v1.61b executables
+DEBUG_PROFILE = {
+    "name": "BF1942_r.exe",
+    "set_class_va": 0x00630F79,
+    "class_name_dat_va": 0x00C56608,
+    "crt_start_va": 0x00A9BF00,
+    "crt_end_va": 0x00AD1000,
+}
+
+RETAIL_PROFILE = {
+    "name": "BF1942.exe",
+    "set_class_va": 0x005ACBD0,
+    "class_name_dat_va": 0x009AB638,
+    "crt_start_va": 0x00839000,
+    "crt_end_va": 0x008A5000,
+}
+
+# Keep module-level constants for backwards compatibility with any direct importers
+SET_CLASS_VA = DEBUG_PROFILE["set_class_va"]
+CLASS_NAME_DAT_VA = DEBUG_PROFILE["class_name_dat_va"]
+CRT_INIT_START_VA = DEBUG_PROFILE["crt_start_va"]
+CRT_INIT_END_VA = DEBUG_PROFILE["crt_end_va"]
 
 
 class PEBinary:
@@ -59,6 +78,12 @@ class PEBinary:
             name = self.data[o : o + 8].rstrip(b"\x00").decode("ascii", "ignore")
             vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", self.data, o + 8)
             self.sections.append((name, self.image_base + vaddr, vsize, rptr, rsize))
+
+    def text_bounds(self) -> Tuple[int, int]:
+        for name, sva, vsz, _, rsz in self.sections:
+            if name == ".text":
+                return sva, sva + max(vsz, rsz)
+        raise ValueError(f"No .text section found in {self.path}.")
 
     def va_to_off(self, va: int) -> Optional[int]:
         for _, sva, vsz, rptr, rsz in self.sections:
@@ -101,14 +126,18 @@ def normalize_type_name(raw_type: str) -> str:
     return t
 
 
-def parse_method_ctor(pe: PEBinary, va: int) -> Optional[Dict[str, object]]:
+def parse_method_ctor(
+    pe: PEBinary,
+    va: int,
+    class_name_dat_va: int = CLASS_NAME_DAT_VA,
+) -> Optional[Dict[str, object]]:
     """Decode a Refractor 1 MethodDescriptor constructor at `va`."""
     va = pe.follow_thunk(va)
     off = pe.va_to_off(va)
     if off is None:
         return None
     chunk = pe.data[off : off + 512]
-    if struct.pack("<I", CLASS_NAME_DAT_VA) not in chunk:
+    if struct.pack("<I", class_name_dat_va) not in chunk:
         return None
 
     # Lightweight linear x86 evaluator tracking GP registers (0=eax..7=edi)
@@ -343,26 +372,35 @@ def parse_method_ctor(pe: PEBinary, va: int) -> Optional[Dict[str, object]]:
     }
 
 
-def extract_commands(exe_path: Path, retail_path: Optional[Path]) -> Dict[str, object]:
+def extract_from_binary(
+    exe_path: Path,
+    profile: Dict[str, object],
+) -> Tuple[Dict[str, Dict[str, object]], Set[str]]:
+    """Decode all registered console classes and MethodDescriptor constructors from one PE."""
     pe = PEBinary(exe_path)
-    retail_bytes = retail_path.read_bytes() if (retail_path and retail_path.is_file()) else None
+    text_start_va, _ = pe.text_bounds()
 
-    start_off = pe.va_to_off(CRT_INIT_START_VA)
-    end_off = pe.va_to_off(CRT_INIT_END_VA)
+    set_class_va = int(profile["set_class_va"])  # type: ignore[arg-type]
+    class_dat_va = int(profile["class_name_dat_va"])  # type: ignore[arg-type]
+    crt_start_va = int(profile["crt_start_va"])  # type: ignore[arg-type]
+    crt_end_va = int(profile["crt_end_va"])  # type: ignore[arg-type]
+
+    start_off = pe.va_to_off(crt_start_va)
+    end_off = pe.va_to_off(crt_end_va)
     if start_off is None or end_off is None:
         raise ValueError(f"Could not locate CRT initializer range in {exe_path}.")
 
     current_class: Optional[str] = None
-    classes_seen = set()
+    classes_seen: Set[str] = set()
     commands: Dict[str, Dict[str, object]] = {}
 
     off = start_off
     while off < end_off - 5:
         if pe.data[off] == 0xE8:
-            cur_va = CRT_INIT_START_VA + (off - start_off)
+            cur_va = crt_start_va + (off - start_off)
             rel = struct.unpack_from("<i", pe.data, off + 1)[0]
             resolved = pe.follow_thunk((cur_va + 5 + rel) & 0xFFFFFFFF)
-            if resolved == SET_CLASS_VA:
+            if resolved == set_class_va:
                 for back in range(5, 25):
                     if pe.data[off - back] == 0x68:
                         cand = struct.unpack_from("<I", pe.data, off - back + 1)[0]
@@ -373,8 +411,8 @@ def extract_commands(exe_path: Path, retail_path: Optional[Path]) -> Dict[str, o
                             break
                 off += 5
                 continue
-            if current_class and 0x00401000 <= resolved < 0x00A9B000:
-                parsed = parse_method_ctor(pe, resolved)
+            if current_class and text_start_va <= resolved < crt_start_va:
+                parsed = parse_method_ctor(pe, resolved, class_name_dat_va=class_dat_va)
                 if parsed:
                     raw_method = str(parsed["rawMethod"])
                     if "." in raw_method:
@@ -397,9 +435,6 @@ def extract_commands(exe_path: Path, retail_path: Optional[Path]) -> Dict[str, o
                         entry["optArgs"] = parsed["optArgs"]
                     if parsed["ret"]:
                         entry["ret"] = parsed["ret"]
-                    if retail_bytes is not None:
-                        needle = b"\x00" + raw_method.encode("ascii") + b"\x00"
-                        entry["inRetail"] = needle in retail_bytes
 
                     # If overloaded/duplicate method name in the same class, keep the richer signature
                     prev = commands.get(key)
@@ -412,19 +447,52 @@ def extract_commands(exe_path: Path, retail_path: Optional[Path]) -> Dict[str, o
                     continue
         off += 1
 
-    sorted_commands = dict(sorted(commands.items()))
-    retail_count = sum(1 for v in sorted_commands.values() if v.get("inRetail") is True)
-    debug_only_count = sum(1 for v in sorted_commands.values() if v.get("inRetail") is False)
+    return commands, classes_seen
+
+
+def extract_commands(exe_path: Path, retail_path: Optional[Path]) -> Dict[str, object]:
+    debug_cmds, debug_classes = extract_from_binary(exe_path, DEBUG_PROFILE)
+
+    retail_cmds: Optional[Dict[str, Dict[str, object]]] = None
+    retail_classes: Set[str] = set()
+    retail_check_method = "none"
+    if retail_path and retail_path.is_file():
+        retail_cmds, retail_classes = extract_from_binary(retail_path, RETAIL_PROFILE)
+        retail_check_method = "constructor_decode"
+
+    merged: Dict[str, Dict[str, object]] = {}
+    all_keys = sorted(set(debug_cmds.keys()) | (set(retail_cmds.keys()) if retail_cmds else set()))
+    for key in all_keys:
+        in_debug = key in debug_cmds
+        in_retail = (key in retail_cmds) if retail_cmds is not None else None
+        base = dict(debug_cmds[key] if in_debug else retail_cmds[key])  # type: ignore[index]
+        # If retail decoded more complete argument types than debug (e.g. -O2 vs -Od), prefer the richer sig
+        if in_debug and retail_cmds and key in retail_cmds:
+            r_entry = retail_cmds[key]
+            d_argc = len(base.get("reqArgs", [])) + len(base.get("optArgs", []))  # type: ignore[arg-type]
+            r_argc = len(r_entry.get("reqArgs", [])) + len(r_entry.get("optArgs", []))  # type: ignore[arg-type]
+            if r_argc > d_argc:
+                base = dict(r_entry)
+        base["inDebug"] = in_debug
+        if in_retail is not None:
+            base["inRetail"] = in_retail
+        merged[key] = base
+
+    retail_count = sum(1 for v in merged.values() if v.get("inRetail") is True)
+    debug_only_count = sum(1 for v in merged.values() if v.get("inRetail") is False)
+    retail_only_count = sum(1 for v in merged.values() if v.get("inDebug") is False and v.get("inRetail") is True)
     return {
         "meta": {
             "sourceBinary": exe_path.name,
-            "retailChecked": retail_bytes is not None,
-            "classCount": len(classes_seen),
-            "commandCount": len(sorted_commands),
+            "retailBinary": retail_path.name if (retail_path and retail_path.is_file()) else None,
+            "retailCheckMethod": retail_check_method,
+            "classCount": len(debug_classes | retail_classes),
+            "commandCount": len(merged),
             "inRetailCount": retail_count,
             "debugOnlyCount": debug_only_count,
+            "retailOnlyDecodedCount": retail_only_count,
         },
-        "commands": sorted_commands,
+        "commands": merged,
     }
 
 
@@ -454,9 +522,11 @@ def resolve_exes(cli_exe: Optional[str], cli_retail: Optional[str]) -> Tuple[Pat
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Extract Refractor 1 console commands from BF1942_r.exe.")
+    parser = argparse.ArgumentParser(
+        description="Extract Refractor 1 console commands from BF1942_r.exe and retail BF1942.exe."
+    )
     parser.add_argument("--exe", help="Path to BF1942_r.exe")
-    parser.add_argument("--retail-exe", help="Optional path to retail BF1942.exe for retail verification")
+    parser.add_argument("--retail-exe", help="Optional path to retail BF1942.exe for constructor-level verification")
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="Output JSON path")
     args = parser.parse_args()
 
@@ -470,7 +540,8 @@ def main() -> None:
     meta = payload["meta"]
     print(
         f"Wrote {out_path}: {meta['commandCount']} commands across {meta['classCount']} classes "
-        f"(retail-verified: {meta['inRetailCount']}, debug-only: {meta['debugOnlyCount']})."
+        f"(retail constructor-verified: {meta['inRetailCount']}, debug-only: {meta['debugOnlyCount']}, "
+        f"retail-only decoded: {meta['retailOnlyDecodedCount']})."
     )
 
 
