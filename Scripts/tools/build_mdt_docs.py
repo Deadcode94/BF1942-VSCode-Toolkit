@@ -660,6 +660,52 @@ def merge_engine_commands_into_properties(
                 alt_entry["sig"] = ecmd["sig"]
 
 
+def merge_extracted_binary_commands(
+    properties: Dict[str, Dict[str, object]],
+    cmd_dir: Path,
+) -> int:
+    """Strictly additive merge of commands extracted directly from BF1942_r.exe.
+
+    Never overwrites or modifies any existing entry from MDT HTML, allCMD.html,
+    or the ObjectTemplate/GeometryTemplate matrices. Only inserts commands that
+    are completely absent from `properties`, tagging them with `source: "bf1942_r"`.
+    """
+    extracted_path = cmd_dir / "bf1942_r_extracted.json"
+    if not extracted_path.is_file():
+        return 0
+    raw = json.loads(extracted_path.read_text(encoding="utf-8"))
+    extracted_cmds: Dict[str, Dict[str, object]] = raw.get("commands", {})
+    added = 0
+    for key, ecmd in extracted_cmds.items():
+        if key in properties:
+            continue
+        cls_name = str(ecmd["class"])
+        fn_name = str(ecmd["name"])
+        req_args = list(ecmd.get("reqArgs", []))  # type: ignore[arg-type]
+        opt_args = list(ecmd.get("optArgs", []))  # type: ignore[arg-type]
+        arg_parts = req_args + [f"[{a}]" for a in opt_args]
+        usage = f"{cls_name}.{fn_name}" + ((" " + " ".join(arg_parts)) if arg_parts else "")
+        entry: Dict[str, object] = {
+            "class": cls_name,
+            "name": fn_name,
+            "usage": usage,
+            "sig": ecmd["sig"],
+            "engine": True,
+            "source": "bf1942_r",
+        }
+        if req_args:
+            entry["reqArgs"] = req_args
+        if opt_args:
+            entry["optArgs"] = opt_args
+        if ecmd.get("ret"):
+            entry["ret"] = ecmd["ret"]
+        if ecmd.get("inRetail") is False:
+            entry["debugOnly"] = True
+        properties[key] = entry
+        added += 1
+    return added
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build data/mdt-docs.json from BF1942 MDT HTML backup + engine dumps.")
     parser.add_argument("--mdt-dir", help="Path to MDTDOC/Confiles directory")
@@ -758,11 +804,14 @@ def main() -> None:
         if k in properties and not properties[k].get("description"):
             properties[k]["description"] = desc
 
+    binary_added = merge_extracted_binary_commands(properties, Path(args.cmd_list_dir))
+
     payload = {
         "meta": {
             "source": "BF1942 MDT Documentation + BF1942_r.exe Command Matrix + reference/constants.txt",
             "propertyCount": len(properties),
-            "engineCommandCount": len(engine_data["commands"]),  # type: ignore[arg-type]
+            "engineCommandCount": len(engine_data["commands"]) + binary_added,  # type: ignore[arg-type]
+            "binaryExtractedAddedCount": binary_added,
             "typeCount": len(types),
             "objectTypeMatrixCount": len(engine_data["objectTypes"]),  # type: ignore[arg-type]
             "geometryTypeMatrixCount": len(engine_data["geometryTypes"]),  # type: ignore[arg-type]
@@ -789,7 +838,8 @@ def main() -> None:
     size_kb = out_path.stat().st_size / 1024
     print(
         f"Wrote {out_path} ({size_kb:.1f} KB): "
-        f"{len(properties)} properties ({len(engine_data['commands'])} engine-verified), "
+        f"{len(properties)} properties ({len(engine_data['commands']) + binary_added} engine-verified, "
+        f"+{binary_added} additive from BF1942_r.exe), "
         f"{len(types)} types, {len(enums)} enums/constants."
     )
 

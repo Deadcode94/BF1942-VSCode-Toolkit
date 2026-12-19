@@ -201,6 +201,24 @@ class TestBf42DocUnit(unittest.TestCase):
         code_bf2_const, _ = run_cli("const", "c_ETNewCar2")
         self.assertEqual(code_bf2_const, 1)
 
+    def test_binary_extracted_additive_commands(self) -> None:
+        # Commands extracted directly from BF1942_r.exe (missing from allCMD.html / MDT)
+        for full_name, expected_sig in (
+            ("AI.createSAI", "-> void"),
+            ("AI.deactivateBot", "int -> bool"),
+            ("weaponTemplate.soundSphereRadius", "[float] -> float"),
+            ("objectiveManager.attackerLoseTicketsOnDeath", "[bool] -> bool"),
+            ("Object.geometry.applySway", "-> void"),
+        ):
+            code, out = run_cli("doc", full_name, "--json")
+            self.assertEqual(code, 0, f"Expected {full_name} to resolve in mdt-docs.json")
+            payload = json.loads(out)
+            key = full_name.lower()
+            self.assertIn(key, payload)
+            self.assertEqual(payload[key].get("sig"), expected_sig)
+            self.assertTrue(payload[key].get("engine"))
+            self.assertEqual(payload[key].get("source"), "bf1942_r")
+
 
 class TestBf42DocVanillaCorpus(unittest.TestCase):
     """Optional cross-check against real vanilla BF1942 `.rfa` scripts.

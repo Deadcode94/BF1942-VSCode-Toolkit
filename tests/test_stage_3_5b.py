@@ -660,6 +660,7 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
                     "textureManager.alternativePath bf1942/levels/SevMap/MissingTex",
                     "ObjectTemplate.create Hook BadBfvHook",
                     "ai.createSAI",
+                    "ai.definitelyFakeMethodXYZ",
                 ]) + "\n",
                 encoding="utf-8",
             )
@@ -682,7 +683,9 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertEqual(len(by_code["ORPHAN_FILE"]), 2)  # Leftover.con + unused ENVMAP_G_.rcm
             self.assertEqual(by_code["UNWIRED_LEVEL_OBJECT"][0].severity, "WARN")
             self.assertEqual(by_code["BFV_ONLY_TYPE"][0].severity, "ERROR")
+            self.assertEqual(len(by_code["UNKNOWN_MDT_PROPERTY"]), 1)
             self.assertEqual(by_code["UNKNOWN_MDT_PROPERTY"][0].severity, "WARN")
+            self.assertIn("definitelyFakeMethodXYZ", by_code["UNKNOWN_MDT_PROPERTY"][0].message)
 
 
 if __name__ == "__main__":
