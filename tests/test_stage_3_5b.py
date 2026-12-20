@@ -672,7 +672,7 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             (lvl / "Textures" / "ENVMAP_G_.rcm").write_text("[CubeMap]\n", encoding="utf-8")
 
             vfs = bf42_tool.VFSIndex(level_dir=lvl)
-            analyzer = bf42_tool.BF42Analyzer(vfs)  # strict_mdt enabled by default
+            analyzer = bf42_tool.BF42Analyzer(vfs)  # check_class_methods enabled by default
             analyzer.load_level()
             analyzer.validate_references()
 
@@ -686,11 +686,11 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertEqual(len(by_code["ORPHAN_FILE"]), 2)  # Leftover.con + unused ENVMAP_G_.rcm
             self.assertEqual(by_code["UNWIRED_LEVEL_OBJECT"][0].severity, "WARN")
             self.assertEqual(by_code["BFV_ONLY_TYPE"][0].severity, "ERROR")
-            # ObjectTemplate.fakePropXYZ must emit ONLY UNKNOWN_ENGINE_PROPERTY (no duplicate UNKNOWN_MDT_PROPERTY)
+            # ObjectTemplate.fakePropXYZ must emit ONLY UNKNOWN_ENGINE_PROPERTY (no duplicate UNKNOWN_CLASS_METHOD)
             self.assertEqual(len(by_code["UNKNOWN_ENGINE_PROPERTY"]), 1)
-            self.assertEqual(len(by_code["UNKNOWN_MDT_PROPERTY"]), 1)
-            self.assertEqual(by_code["UNKNOWN_MDT_PROPERTY"][0].severity, "WARN")
-            self.assertIn("definitelyFakeMethodXYZ", by_code["UNKNOWN_MDT_PROPERTY"][0].message)
+            self.assertEqual(len(by_code["UNKNOWN_CLASS_METHOD"]), 1)
+            self.assertEqual(by_code["UNKNOWN_CLASS_METHOD"][0].severity, "WARN")
+            self.assertIn("definitelyFakeMethodXYZ", by_code["UNKNOWN_CLASS_METHOD"][0].message)
 
 
 if __name__ == "__main__":

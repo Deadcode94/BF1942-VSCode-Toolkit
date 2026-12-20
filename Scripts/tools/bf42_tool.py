@@ -1202,12 +1202,12 @@ class BF42Analyzer:
         self,
         vfs: VFSIndex,
         ref: Optional[ReferenceData] = None,
-        strict_mdt: bool = True,
+        check_class_methods: bool = True,
         base_snapshot: Optional["BF42Analyzer"] = None,
     ) -> None:
         self.vfs = vfs
         self.ref = ref or (base_snapshot.ref if base_snapshot else ReferenceData())
-        self.strict_mdt = strict_mdt
+        self.check_class_methods = check_class_methods
 
         if base_snapshot is not None:
             self.object_templates: Dict[str, TemplateRecord] = dict(base_snapshot.object_templates)
@@ -1639,7 +1639,7 @@ class BF42Analyzer:
                         )
                     )
 
-            if record_syntax_warnings and self.strict_mdt and self.ref.loaded_mdt:
+            if record_syntax_warnings and self.check_class_methods and self.ref.loaded_mdt:
                 handled_by_matrix = (
                     (cls_name == "objecttemplate" and current_obj is not None and bool(current_obj.template_type) and method_name not in ("create", "active"))
                     or (cls_name == "geometrytemplate" and current_geom is not None and bool(current_geom.template_type) and method_name not in ("create", "active", "setactive"))
@@ -1647,7 +1647,7 @@ class BF42Analyzer:
                 if not handled_by_matrix and cls_name in self.ref.mdt_classes and not self.ref.is_known_mdt_property(cls_name, method_name):
                     self.diagnostics.append(
                         Diagnostic(
-                            "UNKNOWN_MDT_PROPERTY",
+                            "UNKNOWN_CLASS_METHOD",
                             "WARN",
                             disp,
                             line_no,
@@ -2906,7 +2906,7 @@ def run_audit_levels(
     game_dir: Optional[Path] = None,
     mod_name: Optional[str] = None,
     levels_dir: Optional[Path] = None,
-    strict_mdt: bool = True,
+    check_class_methods: bool = True,
     only_levels: Optional[List[str]] = None,
     single_level_dir: Optional[Path] = None,
     single_level_rfas: Optional[List[Path]] = None,
@@ -2996,7 +2996,7 @@ def run_audit_levels(
             base_vfs = VFSIndex(rfa_layers=rfa_layers, rfa_bridge=bridge, cache_mgr=cache_mgr, game_dir=game_dir, mod_name=active_mod)
         if base_vfs is not None:
             ref_data = ReferenceData()
-            base_analyzer = BF42Analyzer(base_vfs, ref=ref_data, strict_mdt=strict_mdt)
+            base_analyzer = BF42Analyzer(base_vfs, ref=ref_data, check_class_methods=check_class_methods)
             if base_vfs.base_files:
                 base_analyzer.load_base_objects()
 
@@ -3114,7 +3114,7 @@ def run_audit_levels(
                 )
                 if not lvl_vfs.level_name:
                     lvl_vfs.level_name = lvl_name
-                lvl_analyzer = BF42Analyzer(lvl_vfs, ref=ref_data, strict_mdt=strict_mdt, base_snapshot=base_analyzer)
+                lvl_analyzer = BF42Analyzer(lvl_vfs, ref=ref_data, check_class_methods=check_class_methods, base_snapshot=base_analyzer)
                 if lvl_vfs.level_files:
                     lvl_analyzer.load_level()
                     lvl_analyzer.validate_references()
@@ -3225,7 +3225,7 @@ def run_audit_mod(
     game_dir: Optional[Path] = None,
     mod_name: Optional[str] = None,
     mod_root: Optional[Path] = None,
-    strict_mdt: bool = True,
+    check_class_methods: bool = True,
     include_levels: bool = False,
 ) -> Dict[str, Any]:
     """
@@ -3289,7 +3289,7 @@ def run_audit_mod(
     )
 
     ref_data = ReferenceData()
-    analyzer = BF42Analyzer(vfs, ref=ref_data, strict_mdt=strict_mdt)
+    analyzer = BF42Analyzer(vfs, ref=ref_data, check_class_methods=check_class_methods)
 
     # 1. Hydrate lower baseline layers (BF1942 / parent mods) from cache, collect target mod scripts
     target_scripts: List[VFSEntry] = []
@@ -3503,7 +3503,7 @@ def run_audit_mod(
                 )
                 if not lvl_vfs.level_name:
                     lvl_vfs.level_name = lvl_name
-                lvl_analyzer = BF42Analyzer(lvl_vfs, ref=ref_data, strict_mdt=strict_mdt, base_snapshot=analyzer)
+                lvl_analyzer = BF42Analyzer(lvl_vfs, ref=ref_data, check_class_methods=check_class_methods, base_snapshot=analyzer)
                 if lvl_vfs.level_files:
                     lvl_analyzer.load_level()
                     lvl_analyzer.validate_references()
@@ -3683,8 +3683,7 @@ def main() -> int:
     parser.add_argument("--rfa-python", type=str, default=None, help="Python interpreter with python-lzo for .rfa subprocesses.")
     parser.add_argument("--cache-dir", type=Path, default=None, help="Directory for per-layer .rfa symbol caches (default: <repo>/.cache).")
     parser.add_argument("--no-cache", action="store_true", help="Disable reading/writing the .rfa symbol cache.")
-    parser.add_argument("--strict-mdt", action="store_true", default=True, help="Warn on Class.property commands not found in data/mdt-docs.json (enabled by default).")
-    parser.add_argument("--no-strict-mdt", action="store_false", dest="strict_mdt", help="Disable unknown-command warnings for non-template BF1942 classes.")
+    parser.add_argument("--no-class-method-check", action="store_false", dest="check_class_methods", default=True, help="Disable unknown-command warnings for non-template BF1942 classes.")
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -4098,7 +4097,7 @@ def main() -> int:
                 game_dir=gdir,
                 mod_name=args.mod,
                 levels_dir=args.levels_dir,
-                strict_mdt=args.strict_mdt,
+                check_class_methods=args.check_class_methods,
                 only_levels=args.only_level,
                 single_level_dir=args.level,
                 single_level_rfas=args.level_rfa,
@@ -4145,7 +4144,7 @@ def main() -> int:
                 game_dir=gdir,
                 mod_name=args.mod,
                 mod_root=args.mod_root,
-                strict_mdt=args.strict_mdt,
+                check_class_methods=args.check_class_methods,
                 include_levels=args.include_levels,
             )
         except (RfaBridgeError, ValueError) as exc:
@@ -4279,7 +4278,7 @@ def main() -> int:
         return 0
 
     ref = ReferenceData()
-    analyzer = BF42Analyzer(vfs, ref=ref, strict_mdt=args.strict_mdt)
+    analyzer = BF42Analyzer(vfs, ref=ref, check_class_methods=args.check_class_methods)
     if vfs.base_files:
         analyzer.load_base_objects()
     if vfs.level_files:
