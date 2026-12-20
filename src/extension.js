@@ -448,6 +448,139 @@ function resolveConHover(docs, lineText, charIndex, activeTemplateCtx) {
     return null;
 }
 
+// Dead internal-editor/dev classes excluded from fresh-line Ctrl+Space suggestions
+// (still complete if a user explicitly types `<Class>.` to inspect legacy scripts).
+const HIDDEN_FRESH_LINE_CLASSES = new Set([
+    "objecteditor",
+    "terraineditor",
+    "editor",
+    "editor2",
+    "wpart",
+    "toolhandler",
+    "consoleprofiler",
+    "bitstream",
+    "inputdevices",
+    "objectassembler",
+    "toolbenchmark",
+    "filechangemanager"
+]);
+
+const CORE_CLASS_META = {
+    objecttemplate: { label: "ObjectTemplate", category: "template", tier: "0" },
+    geometrytemplate: { label: "GeometryTemplate", category: "template", tier: "0" },
+    lodselectortemplate: { label: "LodSelectorTemplate", category: "template", tier: "0" },
+    networkableinfo: { label: "NetworkableInfo", category: "mod/objects", tier: "0" },
+    object: { label: "Object", category: "map/level", tier: "0" },
+    game: { label: "Game", category: "game/level", tier: "0" },
+    texturemanager: { label: "TextureManager", category: "map/level", tier: "0" },
+    terrain: { label: "Terrain", category: "map/level", tier: "0" },
+    water: { label: "Water", category: "map/level", tier: "0" },
+    sky: { label: "Sky", category: "map/level", tier: "0" },
+    cloud: { label: "Cloud", category: "map/level", tier: "0" },
+    weather: { label: "Weather", category: "map/level", tier: "0" },
+    sound: { label: "Sound", category: "audio", tier: "0" },
+    environmentsound: { label: "EnvironmentSound", category: "audio", tier: "0" },
+    soldiersound: { label: "SoldierSound", category: "audio", tier: "0" },
+    spawnpointmanager: { label: "SpawnPointManager", category: "map/level", tier: "0" },
+    objectivemanager: { label: "ObjectiveManager", category: "map/level", tier: "0" },
+    shadermanager: { label: "ShaderManager", category: "rendering", tier: "0" },
+    materialmanager: { label: "MaterialManager", category: "mod/objects", tier: "0" },
+    animationstatemachine: { label: "AnimationStateMachine", category: "animations", tier: "0" },
+    renderer: { label: "Renderer", category: "rendering", tier: "0" },
+    shadow: { label: "Shadow", category: "rendering", tier: "0" },
+    weapontemplate: { label: "WeaponTemplate", category: "ai/weapons", tier: "0" },
+    kittemplate: { label: "KitTemplate", category: "ai/kits", tier: "0" },
+    ai: { label: "AI", category: "ai", tier: "0" },
+    aisettings: { label: "aiSettings", category: "ai", tier: "0" },
+    aistrategy: { label: "aiStrategy", category: "ai", tier: "0" },
+    aistrategicarea: { label: "AIStrategicArea", category: "ai", tier: "0" },
+    aitemplate: { label: "AITemplate", category: "ai", tier: "0" },
+    aitemplateplugin: { label: "AITemplatePlugIn", category: "ai", tier: "0" },
+    aibotmanager: { label: "AIBotManager", category: "ai", tier: "0" },
+    ailandingzone: { label: "AILandingZone", category: "ai", tier: "0" },
+    menu: { label: "Menu", category: "menu/hud", tier: "1" },
+    hud: { label: "Hud", category: "menu/hud", tier: "1" },
+    controlmap: { label: "ControlMap", category: "controls", tier: "1" },
+    admin: { label: "Admin", category: "server", tier: "1" },
+    chat: { label: "Chat", category: "server", tier: "1" },
+    player: { label: "Player", category: "gameplay", tier: "1" },
+    playerstats: { label: "playerStats", category: "gameplay", tier: "1" },
+    scoremanager: { label: "ScoreManager", category: "gameplay", tier: "1" },
+    vars: { label: "Vars", category: "config", tier: "1" },
+    lensflare: { label: "LensFlare", category: "rendering", tier: "1" },
+    standardmesh: { label: "StandardMesh", category: "rendering", tier: "1" },
+    treerenderer: { label: "TreeRenderer", category: "rendering", tier: "1" },
+    skidmark: { label: "SkidMark", category: "rendering", tier: "1" },
+    particlesystem: { label: "ParticleSystem", category: "rendering", tier: "1" },
+    physics: { label: "Physics", category: "physics", tier: "1" },
+    airadio: { label: "AiRadio", category: "ai", tier: "1" },
+    aicheats: { label: "aiCheats", category: "ai", tier: "1" },
+    aitools: { label: "aITools", category: "ai", tier: "1" },
+    soldier: { label: "Soldier", category: "gameplay", tier: "1" },
+    musicmanager: { label: "MusicManager", category: "audio", tier: "1" },
+    filemanager: { label: "FileManager", category: "engine", tier: "1" },
+    resourcemanager: { label: "ResourceManager", category: "engine", tier: "1" },
+    objectgrid: { label: "ObjectGrid", category: "engine", tier: "1" },
+    raytracer: { label: "RayTracer", category: "lightmaps", tier: "1" },
+    console: { label: "Console", category: "dev/debug", tier: "3" },
+    debug: { label: "Debug", category: "dev/debug", tier: "3" },
+    portal: { label: "Portal", category: "dev/debug", tier: "3" },
+    texturelist: { label: "textureList", category: "dev/debug", tier: "3" },
+    memory: { label: "Memory", category: "dev/debug", tier: "3" },
+    profiler: { label: "Profiler", category: "dev/debug", tier: "3" }
+};
+
+const _baseClassCatalogCache = new WeakMap();
+
+/**
+ * Build a deduplicated, categorized list of top-level BF1942 console classes
+ * from mdt-docs.json for fresh-line Ctrl+Space suggestions.
+ */
+function getBaseClassCatalog(docs) {
+    if (!docs || !docs.properties) {
+        return [];
+    }
+    const cached = _baseClassCatalogCache.get(docs);
+    if (cached) {
+        return cached;
+    }
+    const byLower = new Map();
+    for (const key of Object.keys(docs.properties)) {
+        const pdoc = docs.properties[key];
+        const rawCls = String((pdoc && pdoc.class) || key.split(".")[0] || "").split(".")[0];
+        if (!rawCls) {
+            continue;
+        }
+        const clsLow = rawCls.toLowerCase();
+        if (HIDDEN_FRESH_LINE_CLASSES.has(clsLow)) {
+            continue;
+        }
+        let rec = byLower.get(clsLow);
+        if (!rec) {
+            const meta = CORE_CLASS_META[clsLow];
+            const isDev = Boolean((meta && meta.tier === "3") || DEV_DEBUG_CLASSES.has(clsLow));
+            rec = {
+                clsLow,
+                label: meta ? meta.label : rawCls,
+                category: meta ? meta.category : (isDev ? "dev/debug" : "engine"),
+                tier: meta ? meta.tier : (isDev ? "3" : "1"),
+                isDev,
+                count: 0
+            };
+            byLower.set(clsLow, rec);
+        }
+        rec.count += 1;
+    }
+    const list = Array.from(byLower.values()).sort((a, b) => {
+        if (a.tier !== b.tier) {
+            return a.tier.localeCompare(b.tier);
+        }
+        return a.clsLow.localeCompare(b.clsLow);
+    });
+    _baseClassCatalogCache.set(docs, list);
+    return list;
+}
+
 /**
  * Resolve MDT + engine-matrix-driven completion items for a .con/.inc line prefix.
  * activeTemplateCtx can be { kind: "objectTemplate"|"geometryTemplate", type: string } or a string (legacy ObjectTemplate type).
@@ -461,25 +594,48 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx, conSnippets)
         ? { kind: "objectTemplate", type: activeTemplateCtx }
         : (activeTemplateCtx || null);
 
-    // 0. Fresh line (no dot, no completed command yet) -> serve bf-* snippets cleanly
+    // 0. Fresh line (no dot, no completed command yet) -> suggest base BF1942 classes + bf-* snippets
     const freshLineMatch = /^\s*([A-Za-z0-9_-]*)$/.exec(linePrefix);
-    if (freshLineMatch && Array.isArray(conSnippets) && conSnippets.length > 0) {
+    if (freshLineMatch) {
         const typedLower = freshLineMatch[1].toLowerCase();
         const items = [];
-        for (const s of conSnippets) {
-            if (typedLower && !s.prefix.toLowerCase().includes(typedLower)) {
+        const baseClasses = getBaseClassCatalog(docs);
+        for (const cls of baseClasses) {
+            if (typedLower && !cls.clsLow.includes(typedLower)) {
                 continue;
             }
+            const startsBonus = typedLower && cls.clsLow.startsWith(typedLower) ? "0" : "1";
             items.push({
-                label: s.prefix,
-                labelDescription: s.title,
-                insertText: s.body,
-                isSnippet: true,
-                kind: "Snippet",
-                detail: s.title,
-                documentation: s.description,
-                sortText: `1_snip_${s.prefix.toLowerCase()}`
+                label: cls.label,
+                labelDescription: cls.category,
+                insertText: `${cls.label}.`,
+                isSnippet: false,
+                kind: cls.isDev ? "Event" : "Class",
+                detail: `${cls.label}.* (${cls.count} commands)`,
+                documentation: cls.isDev
+                    ? `Engine dev/debug class \`${cls.label}\` (${cls.count} commands — console/debugging tool).`
+                    : `BF1942 class \`${cls.label}\` (${cls.count} commands). Press Enter to insert \`${cls.label}.\` and browse its methods.`,
+                sortText: `${cls.tier}_${startsBonus}_cls_${cls.clsLow}`,
+                retriggerSuggest: true
             });
+        }
+        if (Array.isArray(conSnippets)) {
+            const snipTier = typedLower.startsWith("bf") ? "0" : "2";
+            for (const s of conSnippets) {
+                if (typedLower && !s.prefix.toLowerCase().includes(typedLower)) {
+                    continue;
+                }
+                items.push({
+                    label: s.prefix,
+                    labelDescription: s.title,
+                    insertText: s.body,
+                    isSnippet: true,
+                    kind: "Snippet",
+                    detail: s.title,
+                    documentation: s.description,
+                    sortText: `${snipTier}_snip_${s.prefix.toLowerCase()}`
+                });
+            }
         }
         return items;
     }

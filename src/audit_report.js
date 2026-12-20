@@ -108,14 +108,26 @@ function buildAuditReportHtml(report) {
 <title>BF1942 Audit Report — ${escapeHtml(viewData.mod)}</title>
 <style nonce="${nonce}">
     :root { color-scheme: light dark; }
+    html, body {
+        height: 100%;
+        overflow: hidden;
+        margin: 0;
+        padding: 0;
+    }
     body {
         font-family: var(--vscode-font-family, system-ui, sans-serif);
         font-size: var(--vscode-font-size, 13px);
         color: var(--vscode-foreground);
         background: var(--vscode-editor-background);
-        margin: 0;
-        padding: 16px 20px 32px;
         line-height: 1.45;
+        display: flex;
+        flex-direction: column;
+    }
+    #report-scroll {
+        flex: 1 1 auto;
+        overflow-y: auto;
+        padding: 16px 20px 32px;
+        box-sizing: border-box;
     }
     .header {
         display: flex;
@@ -222,6 +234,17 @@ function buildAuditReportHtml(report) {
         font-weight: 600;
     }
     .missing-tag { color: var(--vscode-errorForeground, #f14c4c); font-weight: 600; }
+    details.dep-card {
+        margin-bottom: 14px;
+    }
+    details.dep-card .dep-body {
+        border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.2));
+        background: var(--vscode-editor-background);
+        overflow-x: auto;
+    }
+    details.dep-card table {
+        margin-bottom: 0;
+    }
     details.level-card {
         border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.24));
         border-radius: 4px;
@@ -326,6 +349,7 @@ function buildAuditReportHtml(report) {
 </style>
 </head>
 <body>
+<div id="report-scroll">
     <div class="header">
         <div>
             <h1>${headingTitle} — <code>${escapeHtml(viewData.mod)}</code></h1>
@@ -359,15 +383,111 @@ function buildAuditReportHtml(report) {
     </div>
 
     <div id="results-root"></div>
+</div>
 
 <script nonce="${nonce}">
 (function () {
     const vscode = acquireVsCodeApi();
     const DATA = ${safeJson};
+    const scrollWrap = document.getElementById("report-scroll");
+    let savedScrollY = 0;
+    let scrollSaveTimer = null;
+    let isPanelHidden = false;
+    let scrollLockUntil = 0;
+    let lastUserScrollAt = 0;
+    let depsOpenState = null;
+
+    function saveUiState() {
+        try {
+            const prev = vscode.getState() || {};
+            vscode.setState(Object.assign({}, prev, {
+                scrollY: savedScrollY,
+                depsOpen: depsOpenState
+            }));
+        } catch (_e) {}
+    }
+
+    function restoreScroll() {
+        if (savedScrollY > 0 && scrollWrap) {
+            scrollLockUntil = Date.now() + 260;
+            scrollWrap.scrollTop = savedScrollY;
+            requestAnimationFrame(() => {
+                scrollWrap.scrollTop = savedScrollY;
+                setTimeout(() => { scrollWrap.scrollTop = savedScrollY; }, 50);
+                setTimeout(() => { scrollWrap.scrollTop = savedScrollY; }, 140);
+            });
+        }
+    }
+
+    try {
+        const prev = vscode.getState();
+        if (prev) {
+            if (typeof prev.scrollY === "number" && prev.scrollY > 0) {
+                savedScrollY = prev.scrollY;
+            }
+            if (typeof prev.depsOpen === "boolean") {
+                depsOpenState = prev.depsOpen;
+            }
+        }
+    } catch (_e) {}
+
+    const markUserScroll = () => { lastUserScrollAt = Date.now(); };
+    if (scrollWrap) {
+        scrollWrap.addEventListener("wheel", markUserScroll, { passive: true });
+        scrollWrap.addEventListener("pointerdown", markUserScroll, { passive: true });
+        scrollWrap.addEventListener("touchmove", markUserScroll, { passive: true });
+        window.addEventListener("keydown", (ev) => {
+            if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(ev.key)) {
+                markUserScroll();
+            }
+        }, { passive: true });
+        scrollWrap.addEventListener("scroll", () => {
+            if (isPanelHidden || document.visibilityState === "hidden" || scrollWrap.clientHeight === 0) return;
+            const cur = scrollWrap.scrollTop || 0;
+            if (Date.now() < scrollLockUntil) {
+                if (cur === 0 && savedScrollY > 0) scrollWrap.scrollTop = savedScrollY;
+                return;
+            }
+            if (cur === 0 && savedScrollY > 0 && (Date.now() - lastUserScrollAt) > 350) {
+                scrollWrap.scrollTop = savedScrollY;
+                return;
+            }
+            savedScrollY = cur;
+            if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
+            scrollSaveTimer = setTimeout(saveUiState, 120);
+        }, { passive: true });
+    }
+
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") {
+            isPanelHidden = true;
+            saveUiState();
+        } else if (document.visibilityState === "visible") {
+            isPanelHidden = false;
+            restoreScroll();
+        }
+    });
+
     window.addEventListener("message", (ev) => {
         const m = ev.data;
-        if (m && m.type === "persistState" && m.state) {
-            try { vscode.setState(m.state); } catch (_e) {}
+        if (!m || typeof m !== "object") return;
+        if (m.type === "persistState" && m.state) {
+            try {
+                const prev = vscode.getState() || {};
+                vscode.setState(Object.assign({}, prev, m.state, {
+                    scrollY: savedScrollY,
+                    depsOpen: depsOpenState
+                }));
+            } catch (_e) {}
+        } else if (m.type === "panelHidden") {
+            if (scrollWrap && scrollWrap.scrollTop > 0) {
+                savedScrollY = scrollWrap.scrollTop;
+            }
+            isPanelHidden = true;
+            saveUiState();
+        } else if (m.type === "restoreScroll") {
+            isPanelHidden = false;
+            restoreScroll();
         }
     });
     vscode.postMessage({ type: "ready" });
@@ -391,13 +511,42 @@ function buildAuditReportHtml(report) {
             return;
         }
         let rows = "";
+        let linkCount = 0;
+        let missingCount = 0;
         for (const item of DATA.depGraph) {
             for (const dep of item.depends_on || []) {
+                linkCount++;
+                if (!dep.installed) missingCount++;
                 const st = dep.installed ? "Installed" : '<span class="missing-tag">MISSING</span>';
                 rows += "<tr><td><code>" + esc(item.level) + "</code></td><td><code>" + esc(dep.target) + "</code></td><td>" + st + "</td><td>" + esc(dep.count) + "</td></tr>";
             }
         }
-        host.innerHTML = "<h2>Cross-Level Dependency Matrix</h2><table><thead><tr><th>Level</th><th>Depends On</th><th>Status</th><th>Refs</th></tr></thead><tbody>" + rows + "</tbody></table>";
+        if (depsOpenState === null) {
+            depsOpenState = linkCount <= 6;
+        }
+        const openAttr = depsOpenState ? " open" : "";
+        const missingBadge = missingCount > 0
+            ? '<span class="badge-err">' + missingCount + ' missing</span>'
+            : '';
+        host.innerHTML =
+            '<details class="level-card dep-card" id="dep-details"' + openAttr + '>' +
+                '<summary>' +
+                    '<span class="lvl-arrow">&#9654;</span>' +
+                    '<span class="lvl-name">Cross-Level Dependency Matrix</span>' +
+                    '<span class="lvl-arch">' + linkCount + ' link(s) across ' + DATA.depGraph.length + ' level(s)</span>' +
+                    '<span class="lvl-counts">' + missingBadge + '</span>' +
+                '</summary>' +
+                '<div class="dep-body">' +
+                    '<table><thead><tr><th>Level</th><th>Depends On</th><th>Status</th><th>Refs</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+                '</div>' +
+            '</details>';
+        const det = document.getElementById("dep-details");
+        if (det) {
+            det.addEventListener("toggle", () => {
+                depsOpenState = det.open;
+                saveUiState();
+            });
+        }
     }
 
     function matchesFilter(lvl, d) {
@@ -481,6 +630,11 @@ function buildAuditReportHtml(report) {
         const link = ev.target.closest(".loc-link");
         if (link) {
             ev.preventDefault();
+            if (scrollWrap) {
+                savedScrollY = scrollWrap.scrollTop || savedScrollY;
+                scrollLockUntil = Date.now() + 700;
+                saveUiState();
+            }
             const li = Number(link.getAttribute("data-li"));
             const di = Number(link.getAttribute("data-di"));
             const lvl = DATA.levels[li];
@@ -532,10 +686,10 @@ function buildAuditReportHtml(report) {
         vscode.postMessage({ type: "clearAuditProblems" });
     });
     document.getElementById("btn-expand").addEventListener("click", () => {
-        for (const el of document.querySelectorAll("details.level-card")) el.open = true;
+        for (const el of document.querySelectorAll("#results-root details.level-card")) el.open = true;
     });
     document.getElementById("btn-collapse").addEventListener("click", () => {
-        for (const el of document.querySelectorAll("details.level-card")) el.open = false;
+        for (const el of document.querySelectorAll("#results-root details.level-card")) el.open = false;
     });
     document.getElementById("btn-md").addEventListener("click", () => {
         vscode.postMessage({ type: "exportMarkdown" });
@@ -543,6 +697,7 @@ function buildAuditReportHtml(report) {
 
     renderDeps();
     renderResults();
+    restoreScroll();
 })();
 </script>
 </body>
@@ -573,6 +728,13 @@ function attachAuditReportPanel(vscode, panel, report, callbacks) {
             await callbacks.clearAuditProblems();
         } else if (msg.type === "exportMarkdown" && callbacks && typeof callbacks.exportMarkdown === "function") {
             await callbacks.exportMarkdown();
+        }
+    });
+    panel.onDidChangeViewState((e) => {
+        if (!e.webviewPanel.visible) {
+            panel.webview.postMessage({ type: "panelHidden" });
+        } else {
+            panel.webview.postMessage({ type: "restoreScroll" });
         }
     });
     return panel;
