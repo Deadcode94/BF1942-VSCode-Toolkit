@@ -61,13 +61,18 @@ function prepareDiffViewData(meta, diffPayload) {
     }));
 
     const baseRfas = Array.isArray(diffPayload && diffPayload.base_rfas) ? diffPayload.base_rfas : (meta.baseRfas || []);
+    const baseRfaNames = baseRfas.map((p) => path.basename(p));
+    const latestName = baseRfaNames.length >= 2 ? baseRfaNames[baseRfaNames.length - 1] : "";
+    const canUpdateLatestPatch = Boolean(latestName && /_\d{1,4}\.rfa$/i.test(latestName));
     return {
         levelName: String(meta.levelName || path.basename(meta.sourceDir || "")),
         modName: String(meta.modName || "bf1942"),
         sourceDir: String(meta.sourceDir || ""),
         vfsPrefix,
         suggestedPatchName: String((diffPayload && diffPayload.suggested_patch_name) || `${meta.levelName || "level"}_001.rfa`),
-        baseRfaNames: baseRfas.map((p) => path.basename(p)),
+        latestPatchName: canUpdateLatestPatch ? latestName : "",
+        canUpdateLatestPatch,
+        baseRfaNames,
         baseRfaDir: baseRfas.length > 0 ? path.dirname(baseRfas[0]) : "",
         addedCount: added.length,
         modifiedCount: modified.length,
@@ -296,6 +301,7 @@ function buildLevelDiffHtml(nonce) {
         </div>
         <div class="actions">
             <button class="primary" id="btnPack" data-action="packDelta">Pack Delta Patch...</button>
+            <button id="btnUpdateLatest" data-action="updateLatestPatch" class="hidden" title="Rebuild the existing latest _00x.rfa patch cumulatively against lower base layers (ideal for dev iteration)">Update Latest Patch...</button>
             <button data-action="refresh">Refresh Diff</button>
         </div>
     </header>
@@ -425,6 +431,16 @@ function buildLevelDiffHtml(nonce) {
             : "No Changes to Pack";
         btnPack.disabled = data.deltaCount === 0;
 
+        const btnUpdate = document.getElementById("btnUpdateLatest");
+        if (btnUpdate) {
+            if (data.canUpdateLatestPatch && data.latestPatchName) {
+                btnUpdate.textContent = "Update " + data.latestPatchName + "...";
+                btnUpdate.classList.remove("hidden");
+            } else {
+                btnUpdate.classList.add("hidden");
+            }
+        }
+
         document.getElementById("stMod").textContent = String(data.modifiedCount);
         document.getElementById("stAdd").textContent = String(data.addedCount);
         document.getElementById("stUnch").textContent = String(data.unchangedCount);
@@ -532,6 +548,16 @@ function attachLevelDiffPanel(vscode, panel, meta, diffPayload, callbacks) {
                 }
             } else if (msg.type === "packDelta" && callbacks && typeof callbacks.onPackDelta === "function") {
                 const packed = await callbacks.onPackDelta(currentMeta, currentDiff);
+                if (packed && callbacks.onRefresh) {
+                    const refreshed = await callbacks.onRefresh();
+                    if (refreshed && refreshed.diffPayload) {
+                        currentMeta = refreshed.meta || currentMeta;
+                        currentDiff = refreshed.diffPayload;
+                        pushData();
+                    }
+                }
+            } else if (msg.type === "updateLatestPatch" && callbacks && typeof callbacks.onUpdateLatestPatch === "function") {
+                const packed = await callbacks.onUpdateLatestPatch(currentMeta);
                 if (packed && callbacks.onRefresh) {
                     const refreshed = await callbacks.onRefresh();
                     if (refreshed && refreshed.diffPayload) {

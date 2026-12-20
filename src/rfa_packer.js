@@ -38,28 +38,135 @@ function getStorageSettings(vscode) {
     };
 }
 
+function parsePatchSuffix(filePath) {
+    const baseName = path.basename(String(filePath || ""));
+    const stem = baseName.toLowerCase().endsWith(".rfa") ? baseName.slice(0, -4) : baseName;
+    const m = /^(.*?)_(\d{1,4})$/.exec(stem);
+    if (m && m[1]) {
+        return { baseStem: m[1], patchNum: parseInt(m[2], 10), isPatch: true, filename: baseName };
+    }
+    return { baseStem: stem, patchNum: -1, isPatch: false, filename: baseName };
+}
+
 /**
- * Find all base + _NNN.rfa files matching a base stem in targetDir (e.g. El_Alamein.rfa, El_Alamein_001.rfa).
+ * Find all base + _NNN.rfa files matching a base stem in targetDir (e.g. El_Alamein.rfa, El_Alamein_001.rfa),
+ * sorted strictly from base (-1) -> _001 (1) -> _002 (2) -> ... -> _010 (10).
  */
 function findMatchingArchiveStack(targetDir, baseStem) {
     if (!targetDir || !fs.existsSync(targetDir) || !baseStem) return [];
     const want = baseStem.toLowerCase();
-    const rePatch = /^(.*?)(?:_(\d{1,4}))?$/;
     const found = [];
     try {
         for (const e of fs.readdirSync(targetDir, { withFileTypes: true })) {
             if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
-            const stem = e.name.slice(0, -4);
-            const m = rePatch.exec(stem);
-            const base = (m && m[2] !== undefined && m[1]) ? m[1] : stem;
-            if (base.toLowerCase() === want) {
-                found.push(path.join(targetDir, e.name));
+            const info = parsePatchSuffix(e.name);
+            if (info.baseStem.toLowerCase() === want) {
+                found.push({ fullPath: path.join(targetDir, e.name), patchNum: info.patchNum, name: e.name });
             }
         }
     } catch (_err) {
         return [];
     }
-    return found.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    found.sort((a, b) => {
+        if (a.patchNum !== b.patchNum) return a.patchNum - b.patchNum;
+        return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+    });
+    return found.map((x) => x.fullPath);
+}
+
+/**
+ * Compute delta-patch target options for a sorted base + _NNN.rfa archive stack.
+ *
+ * When one or more _NNN.rfa patches already exist above a lower layer, offers:
+ *   1. Update / Rebuild Latest Patch (_00k.rfa): diffs ONLY against layers strictly below _00k
+ *      so previous edits inside _00k are preserved cumulatively (ideal for dev iteration).
+ *   2. Create New Next Patch (_00k+1.rfa): diffs against the entire stack (for shipping a new patch).
+ *   3. (If multiple patches exist) Rebuild Earlier Patch (_00j.rfa): diffs against layers below _00j.
+ */
+function computeDeltaPatchTargets(baseRfas) {
+    const stack = Array.isArray(baseRfas) ? baseRfas.slice() : [];
+    const parsed = stack.map((p) => Object.assign({ fullPath: p }, parsePatchSuffix(p)));
+    parsed.sort((a, b) => {
+        if (a.patchNum !== b.patchNum) return a.patchNum - b.patchNum;
+        return a.filename.toLowerCase().localeCompare(b.filename.toLowerCase());
+    });
+    const sortedPaths = parsed.map((x) => x.fullPath);
+    const baseStem = parsed.length > 0 ? parsed[0].baseStem : "patch";
+    let maxPatch = 0;
+    for (const item of parsed) {
+        if (item.isPatch && item.patchNum > maxPatch) maxPatch = item.patchNum;
+    }
+    const nextNum = maxPatch + 1;
+    const nextPatchName = `${baseStem}_${String(nextNum).padStart(3, "0")}.rfa`;
+
+    const patchIndices = [];
+    for (let i = 0; i < parsed.length; i++) {
+        if (parsed[i].isPatch && i > 0) {
+            patchIndices.push(i);
+        }
+    }
+
+    const options = [];
+    let latestPatch = null;
+
+    if (patchIndices.length > 0) {
+        const latestIdx = patchIndices[patchIndices.length - 1];
+        const latest = parsed[latestIdx];
+        const lowerPaths = sortedPaths.slice(0, latestIdx);
+        latestPatch = {
+            targetFilename: latest.filename,
+            existingTargetPath: latest.fullPath,
+            diffBaseRfas: lowerPaths,
+            patchNum: latest.patchNum
+        };
+        options.push({
+            mode: "update",
+            targetFilename: latest.filename,
+            existingTargetPath: latest.fullPath,
+            diffBaseRfas: lowerPaths,
+            label: `$(sync) Update Existing Patch: ${latest.filename}`,
+            description: "Recommended for dev iteration — keeps all changes in one patch",
+            detail: `Diffs strictly against [${lowerPaths.map((p) => path.basename(p)).join(" -> ")}] and overwrites ${latest.filename} (backup check)`
+        });
+    }
+
+    options.push({
+        mode: "new",
+        targetFilename: nextPatchName,
+        existingTargetPath: null,
+        diffBaseRfas: sortedPaths,
+        label: `$(add) Create New Patch: ${nextPatchName}`,
+        description: patchIndices.length > 0
+            ? "Incremental release patch on top of existing patches"
+            : "First delta patch for this base archive",
+        detail: `Diffs against full stack [${sortedPaths.map((p) => path.basename(p)).join(" -> ")}]`
+    });
+
+    // If 2+ patch layers exist (e.g. _001 and _002), also allow rebuilding an earlier patch layer
+    if (patchIndices.length > 1) {
+        for (let k = patchIndices.length - 2; k >= 0; k--) {
+            const idx = patchIndices[k];
+            const item = parsed[idx];
+            const lowerPaths = sortedPaths.slice(0, idx);
+            options.push({
+                mode: "update",
+                targetFilename: item.filename,
+                existingTargetPath: item.fullPath,
+                diffBaseRfas: lowerPaths,
+                label: `$(history) Rebuild Earlier Patch: ${item.filename}`,
+                description: "Replaces this specific patch layer",
+                detail: `Diffs strictly against [${lowerPaths.map((p) => path.basename(p)).join(" -> ")}] and overwrites ${item.filename}`
+            });
+        }
+    }
+
+    return {
+        baseStem,
+        sortedPaths,
+        nextPatchName,
+        latestPatch,
+        options
+    };
 }
 
 function registerRfaPacker(vscode, context, vfsCtrl) {
@@ -717,8 +824,24 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
             return;
         }
 
-        // Compute SHA-256 delta diff
-        const diffPayload = await runRfaDiff(cfg, sourceDir, vfsPrefix, baseRfas);
+        // Choose whether to update an existing _00x.rfa patch (excluding it from the diff base stack)
+        // or create the next incremental _00x+1.rfa patch on top of the full stack.
+        const targetPlan = computeDeltaPatchTargets(baseRfas);
+        let chosenTarget = targetPlan.options[0];
+        if (targetPlan.options.length > 1) {
+            const targetPick = await vscode.window.showQuickPick(targetPlan.options, {
+                title: `BF1942: Pack Delta Patch — Choose Target Patch (${targetPlan.baseStem})`,
+                placeHolder: "Update the existing latest patch (dev iteration) or create a brand-new _00x patch"
+            });
+            if (!targetPick) return;
+            chosenTarget = targetPick;
+        }
+
+        const effectiveBaseRfas = chosenTarget.diffBaseRfas;
+        const targetPatchName = chosenTarget.targetFilename;
+
+        // Compute SHA-256 delta diff against the selected base stack
+        const diffPayload = await runRfaDiff(cfg, sourceDir, vfsPrefix, effectiveBaseRfas);
         if (!diffPayload || diffPayload.ok === false) {
             vscode.window.showErrorMessage(`BF1942 Delta Diff failed: ${(diffPayload && diffPayload.error) || "Unknown error"}`);
             return;
@@ -729,20 +852,21 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         const deltaCount = addedCount + modCount;
         if (deltaCount === 0) {
             vscode.window.showInformationMessage(
-                `No changed or added files found (${diffPayload.unchanged_count || 0} file(s) match the base .rfa stack byte-for-byte). Nothing to patch!`
+                `No changed or added files found (${diffPayload.unchanged_count || 0} file(s) match [${effectiveBaseRfas.map((p) => path.basename(p)).join(" -> ")}] byte-for-byte). Nothing to patch!`
             );
             return;
         }
 
         // Confirmation preview Quick Pick listing changed/added files
-        const suggestedName = diffPayload.suggested_patch_name || `${path.basename(sourceDir)}_001.rfa`;
+        const suggestedName = targetPatchName || diffPayload.suggested_patch_name || `${path.basename(sourceDir)}_001.rfa`;
+        const actionVerb = chosenTarget.mode === "update" ? "Update" : "Pack";
         const previewItems = [
             {
-                label: `$(check) Pack ${deltaCount} Changed/Added File(s) into ${suggestedName}`,
+                label: `$(check) ${actionVerb} ${deltaCount} Changed/Added File(s) into ${suggestedName}`,
                 description: `${addedCount} added · ${modCount} modified · ${diffPayload.unchanged_count || 0} unchanged skipped`,
                 detail: diffPayload.missing_from_disk_count > 0
-                    ? `Note: ${diffPayload.missing_from_disk_count} base file(s) are absent on disk (_00x.rfa patches overlay files and cannot delete base files)`
-                    : `Internal VFS prefix: ${vfsPrefix || "(root)"}/`,
+                    ? `Base: [${effectiveBaseRfas.map((p) => path.basename(p)).join(" -> ")}] · Note: ${diffPayload.missing_from_disk_count} base file(s) absent on disk (_00x.rfa cannot delete base files)`
+                    : `Base: [${effectiveBaseRfas.map((p) => path.basename(p)).join(" -> ")}] · Prefix: ${vfsPrefix || "(root)"}/`,
                 confirm: true
             },
             { label: "Cancel", confirm: false },
@@ -756,7 +880,7 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         }
 
         const confirmPick = await vscode.window.showQuickPick(previewItems, {
-            title: `BF1942 Delta Patch Preview — ${suggestedName}`,
+            title: `BF1942 Delta Patch Preview — ${actionVerb} ${suggestedName}`,
             placeHolder: "Review added/modified files and select the top item to proceed"
         });
         if (!confirmPick || !confirmPick.confirm) return;
@@ -766,7 +890,7 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
             sourceDir,
             modName,
             vfsPrefix,
-            baseRfas,
+            baseRfas: effectiveBaseRfas,
             gameSubdirParts,
             suggestedName,
             curModRoot
@@ -1021,6 +1145,53 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
                     baseRfas: curMeta.baseRfas,
                     gameSubdirParts: ["bf1942", "levels"],
                     suggestedName,
+                    curModRoot: curMeta.curModRoot || vfsCtrl.getCurrentModRoot()
+                });
+            },
+            async onUpdateLatestPatch(curMeta) {
+                const freshCfg = vfsCtrl.getEffectiveConfig();
+                const targetPlan = computeDeltaPatchTargets(curMeta.baseRfas);
+                if (!targetPlan.latestPatch) {
+                    vscode.window.showInformationMessage("No existing _00x.rfa patch layer found to update — use Pack Delta Patch to create _001.rfa.");
+                    return false;
+                }
+                const { targetFilename, diffBaseRfas } = targetPlan.latestPatch;
+                const cumDiff = await runRfaDiff(freshCfg, curMeta.sourceDir, curMeta.vfsPrefix, diffBaseRfas);
+                if (!cumDiff || cumDiff.ok === false) {
+                    vscode.window.showErrorMessage(`BF1942 cumulative diff failed: ${(cumDiff && cumDiff.error) || "Unknown error"}`);
+                    return false;
+                }
+                const addedCount = (cumDiff.added || []).length;
+                const modCount = (cumDiff.modified || []).length;
+                const deltaCount = addedCount + modCount;
+                if (deltaCount === 0) {
+                    vscode.window.showInformationMessage(
+                        `Unpacked level matches [${diffBaseRfas.map((p) => path.basename(p)).join(" -> ")}] byte-for-byte — nothing to pack into ${targetFilename}.`
+                    );
+                    return false;
+                }
+                const confirm = await vscode.window.showQuickPick([
+                    {
+                        label: `$(sync) Update ${targetFilename} with ${deltaCount} Cumulative File(s)`,
+                        description: `${addedCount} added · ${modCount} modified vs [${diffBaseRfas.map((p) => path.basename(p)).join(" -> ")}]`,
+                        detail: `Excludes ${targetFilename} from the diff base so all cumulative edits stay in ${targetFilename}`,
+                        confirm: true
+                    },
+                    { label: "Cancel", confirm: false }
+                ], {
+                    title: `BF1942: Update Existing Patch — ${targetFilename}`,
+                    placeHolder: "Confirm updating the existing patch archive"
+                });
+                if (!confirm || !confirm.confirm) return false;
+
+                return executeDeltaPatchPack({
+                    cfg: freshCfg,
+                    sourceDir: curMeta.sourceDir,
+                    modName: curMeta.modName,
+                    vfsPrefix: curMeta.vfsPrefix,
+                    baseRfas: diffBaseRfas,
+                    gameSubdirParts: ["bf1942", "levels"],
+                    suggestedName: targetFilename,
                     curModRoot: curMeta.curModRoot || vfsCtrl.getCurrentModRoot()
                 });
             }
@@ -1712,6 +1883,8 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
 
 module.exports = {
     resolveProjectRoot,
+    parsePatchSuffix,
     findMatchingArchiveStack,
+    computeDeltaPatchTargets,
     registerRfaPacker
 };
