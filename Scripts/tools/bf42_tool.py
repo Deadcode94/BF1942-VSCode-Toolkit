@@ -329,17 +329,16 @@ class ReferenceData:
         return token.lower() in self.constants
 
     def is_known_mdt_property(self, cls_lower: str, method_lower: str) -> bool:
-        """Checks Class.method against MDT/engine docs with Refractor 1 set-prefix equivalence."""
+        """Checks Class.method against MDT/engine docs with Refractor 1 set/get-prefix equivalence."""
         if not self.mdt_properties:
             return True
         if f"{cls_lower}.{method_lower}" in self.mdt_properties:
             return True
-        if method_lower.startswith("set") and len(method_lower) > 3:
+        if method_lower.startswith(("set", "get")) and len(method_lower) > 3:
             if f"{cls_lower}.{method_lower[3:]}" in self.mdt_properties:
                 return True
-        else:
-            if f"{cls_lower}.set{method_lower}" in self.mdt_properties:
-                return True
+        elif f"{cls_lower}.set{method_lower}" in self.mdt_properties:
+            return True
         return False
 
 
@@ -1203,7 +1202,7 @@ class BF42Analyzer:
         self,
         vfs: VFSIndex,
         ref: Optional[ReferenceData] = None,
-        strict_mdt: bool = False,
+        strict_mdt: bool = True,
         base_snapshot: Optional["BF42Analyzer"] = None,
     ) -> None:
         self.vfs = vfs
@@ -1641,14 +1640,18 @@ class BF42Analyzer:
                     )
 
             if record_syntax_warnings and self.strict_mdt and self.ref.loaded_mdt:
-                if cls_name in self.ref.mdt_classes and not self.ref.is_known_mdt_property(cls_name, method_name):
+                handled_by_matrix = (
+                    (cls_name == "objecttemplate" and current_obj is not None and bool(current_obj.template_type) and method_name not in ("create", "active"))
+                    or (cls_name == "geometrytemplate" and current_geom is not None and bool(current_geom.template_type) and method_name not in ("create", "active", "setactive"))
+                )
+                if not handled_by_matrix and cls_name in self.ref.mdt_classes and not self.ref.is_known_mdt_property(cls_name, method_name):
                     self.diagnostics.append(
                         Diagnostic(
                             "UNKNOWN_MDT_PROPERTY",
                             "WARN",
                             disp,
                             line_no,
-                            f"Property '{cls_orig}.{method_orig}' is not listed in MDT/engine documentation.",
+                            f"Unknown command '{cls_orig}.{method_orig}' is not registered in BF1942.exe / BF1942_r.exe (typo or removed command).",
                             abs_str,
                             rfa_str,
                             rfa_mem,
@@ -2903,7 +2906,7 @@ def run_audit_levels(
     game_dir: Optional[Path] = None,
     mod_name: Optional[str] = None,
     levels_dir: Optional[Path] = None,
-    strict_mdt: bool = False,
+    strict_mdt: bool = True,
     only_levels: Optional[List[str]] = None,
     single_level_dir: Optional[Path] = None,
     single_level_rfas: Optional[List[Path]] = None,
@@ -3222,7 +3225,7 @@ def run_audit_mod(
     game_dir: Optional[Path] = None,
     mod_name: Optional[str] = None,
     mod_root: Optional[Path] = None,
-    strict_mdt: bool = False,
+    strict_mdt: bool = True,
     include_levels: bool = False,
 ) -> Dict[str, Any]:
     """
@@ -3680,7 +3683,8 @@ def main() -> int:
     parser.add_argument("--rfa-python", type=str, default=None, help="Python interpreter with python-lzo for .rfa subprocesses.")
     parser.add_argument("--cache-dir", type=Path, default=None, help="Directory for per-layer .rfa symbol caches (default: <repo>/.cache).")
     parser.add_argument("--no-cache", action="store_true", help="Disable reading/writing the .rfa symbol cache.")
-    parser.add_argument("--strict-mdt", action="store_true", help="Warn on Class.property commands not found in data/mdt-docs.json.")
+    parser.add_argument("--strict-mdt", action="store_true", default=True, help="Warn on Class.property commands not found in data/mdt-docs.json (enabled by default).")
+    parser.add_argument("--no-strict-mdt", action="store_false", dest="strict_mdt", help="Disable unknown-command warnings for non-template BF1942 classes.")
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
