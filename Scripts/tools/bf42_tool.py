@@ -91,6 +91,57 @@ BFV_ONLY_OBJECT_TYPES: Set[str] = {
     "wirelink",
 }
 
+# Official 21 shipped vanilla Battlefield 1942 maps (always present in every base BF1942 install)
+VANILLA_BF1942_LEVELS: Set[str] = {
+    "aberdeen",
+    "battle_of_britain",
+    "battle_of_the_bulge",
+    "battleaxe",
+    "berlin",
+    "bocage",
+    "coral_sea",
+    "el_alamein",
+    "gazala",
+    "guadalcanal",
+    "invasion_of_the_philippines",
+    "iwo_jima",
+    "kharkov",
+    "kursk",
+    "liberation_of_caen",
+    "market_garden",
+    "midway",
+    "omaha_beach",
+    "stalingrad",
+    "tobruk",
+    "wake",
+}
+
+# Pre-release lens-flare commands copied into vanilla & Battlecraft SkyAndSun.con files
+# (removed before BF1942 shipped; ignored harmlessly by BF1942.exe)
+OBSOLETE_VANILLA_FLARE_PROPERTIES: Set[str] = {
+    "setbackflarecount",
+    "setvisibilityangledeg",
+    "setflaresrcblend",
+    "setflaredestblend",
+    "setflarescale",
+    "setflaredistfadescale",
+    "setcoronasrcblend",
+    "setcoronadestblend",
+    "setcoronascale",
+    "setflarefadeall",
+    "setcoronafadeall",
+}
+
+
+def _is_vanilla_texture_cross_dep(ref_level: str, raw_path: str) -> bool:
+    """Return True when a cross-level path points to a texture/envmap in one of the 21 vanilla BF1942 levels."""
+    if not ref_level or ref_level.strip().lower() not in VANILLA_BF1942_LEVELS:
+        return False
+    norm = raw_path.strip().strip('"').replace("\\", "/").lower()
+    if "/textures/" in norm or "/texture/" in norm or norm.endswith(("/textures", "/texture")):
+        return True
+    return norm.endswith((".dds", ".tga", ".rcm", ".bmp"))
+
 # Verified BF1942 (Refractor 1) ObjectTemplate types (BF1942_r.exe + MDT + vanilla/mod corpus)
 VALID_BF1942_OBJECT_TYPES: Set[str] = {
     "activekitpart",
@@ -1573,13 +1624,20 @@ class BF42Analyzer:
                     raw_ref_path = m_cl.group(1)
                     ref_lvl_name = m_cl.group(2)
                     if ref_lvl_name.lower() != cur_lvl_lower:
+                        is_vanilla_tex = _is_vanilla_texture_cross_dep(ref_lvl_name, raw_ref_path)
+                        cl_sev = "INFO" if is_vanilla_tex else "WARN"
+                        cl_msg = (
+                            f"Cross-level reference to vanilla BF1942 texture in '{ref_lvl_name}': path '{raw_ref_path}' (always present in base BF1942)."
+                            if is_vanilla_tex
+                            else f"Cross-level dependency on '{ref_lvl_name}': path '{raw_ref_path}' points to another level's archive and will fail if '{ref_lvl_name}.rfa' is not installed."
+                        )
                         self.diagnostics.append(
                             Diagnostic(
                                 "CROSS_LEVEL_DEPENDENCY",
-                                "WARN",
+                                cl_sev,
                                 disp,
                                 line_no,
-                                f"Cross-level dependency on '{ref_lvl_name}': path '{raw_ref_path}' points to another level's archive and will fail if '{ref_lvl_name}.rfa' is not installed.",
+                                cl_msg,
                                 abs_str,
                                 rfa_str,
                                 rfa_mem,
@@ -1728,13 +1786,18 @@ class BF42Analyzer:
                                 )
                             )
                         elif prop_status == "unknown":
+                            is_obsolete_flare = method_name in OBSOLETE_VANILLA_FLARE_PROPERTIES
                             self.diagnostics.append(
                                 Diagnostic(
                                     "UNKNOWN_ENGINE_PROPERTY",
-                                    "WARN",
+                                    "INFO" if is_obsolete_flare else "WARN",
                                     disp,
                                     line_no,
-                                    f"Unknown property 'ObjectTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command — logs 'Unknown object or method!').",
+                                    (
+                                        f"Obsolete pre-release lens-flare property 'ObjectTemplate.{method_orig}' (copied by Battlecraft/vanilla SkyAndSun.con templates; ignored by BF1942.exe)."
+                                        if is_obsolete_flare
+                                        else f"Unknown property 'ObjectTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command — logs 'Unknown object or method!')."
+                                    ),
                                     abs_str,
                                     rfa_str,
                                     rfa_mem,
@@ -2466,13 +2529,19 @@ class BF42Analyzer:
                 else:
                     m_x = RE_CROSS_LEVEL_REF.search(face_norm)
                     if m_x and self.vfs.level_name and m_x.group(2).lower() != self.vfs.level_name.lower():
+                        ref_lvl = m_x.group(2)
+                        is_vanilla_tex = _is_vanilla_texture_cross_dep(ref_lvl, face_norm)
                         self.diagnostics.append(
                             Diagnostic(
                                 "CROSS_LEVEL_DEPENDENCY",
-                                "WARN",
+                                "INFO" if is_vanilla_tex else "WARN",
                                 rcm_disp,
                                 r_ln,
-                                f"CubeMap face depends on another level '{m_x.group(2)}': '{face_path}' (loads at runtime if '{m_x.group(2)}' is installed in the mod, breaks standalone).",
+                                (
+                                    f"CubeMap face uses vanilla BF1942 texture from '{ref_lvl}': '{face_path}' (always present in base BF1942)."
+                                    if is_vanilla_tex
+                                    else f"CubeMap face depends on another level '{ref_lvl}': '{face_path}' (loads at runtime if '{ref_lvl}' is installed in the mod, breaks standalone)."
+                                ),
                                 rcm_abs,
                                 rcm_rfa,
                                 rcm_mem,
@@ -3064,10 +3133,11 @@ def run_audit_levels(
                                 cross_dep_counts[rl_key] += 1
                                 cross_dep_names.setdefault(rl_key, ref_lvl)
                                 inst = rl_key in installed_levels
-                                status_txt = "installed in mod" if inst else "NOT installed in mod!"
+                                is_vanilla_tex = _is_vanilla_texture_cross_dep(ref_lvl, raw_p)
+                                status_txt = "vanilla BF1942 texture" if is_vanilla_tex else ("installed in mod" if inst else "NOT installed in mod!")
                                 diags_dicts.append({
                                     "code": "CROSS_LEVEL_DEPENDENCY",
-                                    "severity": "WARN",
+                                    "severity": "INFO" if is_vanilla_tex else "WARN",
                                     "file": f"[LEVEL]/{rel}",
                                     "line": ln,
                                     "message": f"Depends on level '{ref_lvl}' ({status_txt}): '{raw_p}'",
@@ -3088,10 +3158,11 @@ def run_audit_levels(
                             cross_dep_counts[rl_key] += 1
                             cross_dep_names.setdefault(rl_key, ref_lvl)
                             inst = rl_key in installed_levels
-                            status_txt = "installed in mod" if inst else "NOT installed in mod!"
+                            is_vanilla_tex = _is_vanilla_texture_cross_dep(ref_lvl, raw_p)
+                            status_txt = "vanilla BF1942 texture" if is_vanilla_tex else ("installed in mod" if inst else "NOT installed in mod!")
                             diags_dicts.append({
                                 "code": "CROSS_LEVEL_DEPENDENCY",
-                                "severity": "WARN",
+                                "severity": "INFO" if is_vanilla_tex else "WARN",
                                 "file": f"[LEVEL:{rfa_p.name}]/{rel}",
                                 "line": ln,
                                 "message": f"Depends on level '{ref_lvl}' ({status_txt}): '{raw_p}'",
@@ -3127,7 +3198,7 @@ def run_audit_levels(
                             rl_key = ref_lvl.lower()
                             cross_dep_counts[rl_key] += 1
                             cross_dep_names.setdefault(rl_key, ref_lvl)
-                    if mode == "errors" and d.severity != "ERROR" and d.code != "CROSS_LEVEL_DEPENDENCY":
+                    if mode == "errors" and d.severity != "ERROR" and not (d.code == "CROSS_LEVEL_DEPENDENCY" and d.severity != "INFO"):
                         continue
                     dd = d.to_dict()
                     if d.code == "CROSS_LEVEL_DEPENDENCY":
@@ -3519,7 +3590,7 @@ def run_audit_mod(
                             rl_key = ref_lvl.lower()
                             cross_dep_counts[rl_key] += 1
                             cross_dep_names.setdefault(rl_key, ref_lvl)
-                    if mode == "errors" and d.severity != "ERROR" and d.code != "CROSS_LEVEL_DEPENDENCY":
+                    if mode == "errors" and d.severity != "ERROR" and not (d.code == "CROSS_LEVEL_DEPENDENCY" and d.severity != "INFO"):
                         continue
                     dd = d.to_dict()
                     if d.code == "CROSS_LEVEL_DEPENDENCY":

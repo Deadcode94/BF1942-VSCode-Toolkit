@@ -659,6 +659,13 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
                     "water.deepColor 0.3",
                     "water.getDeepColor",
                     "textureManager.alternativePath bf1942/levels/SevMap/MissingTex",
+                    "ShaderManager.setTextureParam envmap bf1942/levels/El_Alamein/Textures/ENVMAP_G_.rcm",
+                    "ShaderManager.setTextureParam envmap bf1942/levels/CustomMapX/Textures/ENVMAP_G_.rcm",
+                    "GeometryTemplate.create StandardMesh TestMeshX",
+                    "GeometryTemplate.file ../bf1942/levels/El_Alamein/StandardMesh/foo",
+                    "ObjectTemplate.create LensFlare SunFlare",
+                    "ObjectTemplate.setFlareScale 0.5",
+                    "ObjectTemplate.setCoronaScale 1.0",
                     "ObjectTemplate.create Hook BadBfvHook",
                     "ObjectTemplate.create SimpleObject SevTestObj",
                     "ObjectTemplate.fakePropXYZ 1",
@@ -686,8 +693,23 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertEqual(len(by_code["ORPHAN_FILE"]), 2)  # Leftover.con + unused ENVMAP_G_.rcm
             self.assertEqual(by_code["UNWIRED_LEVEL_OBJECT"][0].severity, "WARN")
             self.assertEqual(by_code["BFV_ONLY_TYPE"][0].severity, "ERROR")
-            # ObjectTemplate.fakePropXYZ must emit ONLY UNKNOWN_ENGINE_PROPERTY (no duplicate UNKNOWN_CLASS_METHOD)
-            self.assertEqual(len(by_code["UNKNOWN_ENGINE_PROPERTY"]), 1)
+            # Cross-level deps: vanilla texture -> INFO; custom map texture & vanilla mesh -> WARN
+            cl_diags = by_code["CROSS_LEVEL_DEPENDENCY"]
+            cl_by_hint = {
+                "vanilla_tex": [d for d in cl_diags if "El_Alamein/Textures" in d.message],
+                "custom_tex": [d for d in cl_diags if "CustomMapX" in d.message],
+                "vanilla_mesh": [d for d in cl_diags if "El_Alamein/StandardMesh" in d.message],
+            }
+            self.assertEqual(cl_by_hint["vanilla_tex"][0].severity, "INFO")
+            self.assertEqual(cl_by_hint["custom_tex"][0].severity, "WARN")
+            self.assertEqual(cl_by_hint["vanilla_mesh"][0].severity, "WARN")
+            # Obsolete SkyAndSun flare props -> INFO; real typo ObjectTemplate.fakePropXYZ -> WARN (no duplicate UNKNOWN_CLASS_METHOD)
+            unk_eng = by_code["UNKNOWN_ENGINE_PROPERTY"]
+            flare_info = [d for d in unk_eng if d.severity == "INFO"]
+            real_warn = [d for d in unk_eng if d.severity == "WARN"]
+            self.assertEqual(len(flare_info), 2)
+            self.assertEqual(len(real_warn), 1)
+            self.assertIn("fakePropXYZ", real_warn[0].message)
             self.assertEqual(len(by_code["UNKNOWN_CLASS_METHOD"]), 1)
             self.assertEqual(by_code["UNKNOWN_CLASS_METHOD"][0].severity, "WARN")
             self.assertIn("definitelyFakeMethodXYZ", by_code["UNKNOWN_CLASS_METHOD"][0].message)
