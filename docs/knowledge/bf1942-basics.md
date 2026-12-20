@@ -157,3 +157,37 @@ BF1942 merges archives into a single Virtual File System (VFS) where **later/hig
 - **Hidden cross-level dependencies (`../bf1942/levels/<OtherMap>/...`):** BF1942 mounts all `.rfa` archives inside the mod's `Archives/bf1942/levels/` folder into the shared VFS, so a path like `GeometryTemplate.file ../bf1942/levels/other_map/StandardMesh/foo` works silently on the author's PC (or server) where `other_map.rfa` is installed — but breaks for any client without `other_map.rfa`. In multiplayer, if the server has `other_map.rfa` and the client does not, the server still runs collision physics while the client renders nothing (creating invisible solid/moving obstacles). Always ship custom meshes/textures inside your own level (or reference the mod's shared `StandardMesh` directly without a `levels/<OtherMap>/` prefix).
 - **`textureManager.alternativePath` is locked outside `Init.con` (and all 3 variants append):** Verified directly in `BF1942_r.exe`: `textureManager.alternativePath`, `setAlternativePath`, and `addAlternativePath` are functionally identical aliases — all three append (`push_back`) to the same alternative-path list without overwriting earlier entries (so calling `textureManager.alternativePath` multiple times in `Init.con` stacks paths, just as official DICE maps like `Battle_of_Britain` and `Liberation_of_Caen` do). However, the engine locks that list immediately after the level's `Init.con` finishes, so calling any of these commands from the live in-game console (or after map init) silently does nothing with no error message.
 - **Bink (`.bik`) video textures bypass `.rfa` VFS & require game-root paths:** Verified directly in `BF1942_r.exe` (`TextureHandlerBink` / `dice.ref2.rend.TextureHandler.Bink`): Refractor 1 registers `.bik` as a built-in `TextureManager` handler alongside `.dds`, `.tga`, `.rcm`, `.bmp`, and `.rtx`, so `.bik` videos can be used in `.rs` shaders (`texture "Mods/<Mod>/movies/neons";` — extension optional) and animated loading screens (`game.setLoadPicture ../../mods/<Mod>/movies/load.bik`). Because `TextureHandlerBink` calls `BinkOpen(path, 0)` directly on the OS filesystem rather than through `FileManager`, `.bik` textures **must remain loose files on disk** (never packed into `.rfa`) and must be written relative to the BF1942 install root (`Mods/<Mod>/...`). Additionally, `TextureHandlerBink` treats any path containing `music/` as audio-only and skips creating a D3D render texture, so never store video textures under a `music/` folder.
+
+---
+
+## 5. Compact Engine Class & Template Reference Tables
+
+> For low-level disassembly details (VFS mount/open precedence, `.con` parser limits, `queryInterface` dispatch, and retail `BF1942.exe` vs `BF1942_r.exe` addresses), see [`refractor1-engine-internals.md`](refractor1-engine-internals.md).
+
+### A. Standard Template Classes & Types (`*.create <Type> <Name>`)
+
+| Template Class | Role Group | Engine-Verified Types |
+| :--- | :--- | :--- |
+| **`ObjectTemplate`** | Core & Hierarchy | `SimpleObject`, `Bundle`, `AnimatedBundle`, `RotationalBundle`, `LodObject`, `DummyObject` |
+| **`ObjectTemplate`** | Vehicles & Physics | `PlayerControlObject`, `Engine`, `Spring`, `Wing`, `LandingGear`, `FloatingBundle`, `SeatObject`, `EntryPoint`, `Camera`, `FreeCamera`, `SonarObject` |
+| **`ObjectTemplate`** | Weapons, Kits & Infantry | `BFSoldier`, `Kit`, `KitPart`, `ActiveKitPart`, `Item`, `FireArms`, `HandFireArms`, `FireArmsBundle`, `Projectile` |
+| **`ObjectTemplate`** | Effects & Lighting | `EffectBundle`, `Emitter`, `Particle`, `SpriteParticle`, `Light`, `LensFlare` |
+| **`ObjectTemplate`** | Level & Gameplay | `ControlPoint`, `SpawnPoint`, `ObjectSpawner`, `SupplyDepot`, `Flag`, `FlagBase`, `AreaObject`, `Obstacle` |
+| **`ObjectTemplate`** | Objective Mode | `DestroyTargetObjective` *(alias `DestroyTargetObjectiveTemplate`)*, `ANDCompositeObjective` *(alias `ANDCompositeObjectiveTemplate`)*, `TimerObjective` *(alias `TimerObjectiveTemplate`)* |
+| **`GeometryTemplate`** | Meshes & Terrain (7) | `StandardMesh`, `AnimatedMesh`, `TreeMesh`, `SkeletonCollisionMesh`, `SimpleGeom`, `PatchTerrain`, `ParticleSystemTemplate` |
+| **`LodSelectorTemplate`** | LOD Switching | `DistCompareSelector2`, `DistCompareSelector`, `DistanceSelector`, `CompareSelector` |
+| **`NetworkableInfo`** | MP Sync | `createNewInfo` (`PMLinear`, `PMNone`, `PMUsePhysics`) |
+| **`AITemplate` / `AITemplatePlugIn`** | Bot AI Definitions | `Armament`, `ControlInfo`, `ControlInfo3d`, `Cover`, `Mobile`, `Physical`, `Unit` |
+
+### B. All 69 Non-Template Console Classes (Grouped by Typical Usage)
+
+*(Class names are case-insensitive in `.con` scripts; excluding `ObjectTemplate` and `GeometryTemplate`.)*
+
+| Typical Context | Classes |
+| :--- | :--- |
+| **Map / Level Setup** (`Init.con`, `SkyAndSun.con`, `Terrain.con`, `Water.con`, `StaticObjects.con`, `Sounds/Environment.con`) | `Game`, `Object`, `Object.geometry`, `Terrain`, `Water`, `Sky`, `Cloud`, `weather`, `lensFlare`, `TextureManager`, `EnvironmentSound`, `Sound`, `Musicmanager`, `SpawnPointManager`, `ObjectiveManager`, `ShaderManager`, `StandardMesh`, `TreeRenderer`, `Renderer`, `Shadow`, `skidMark`, `ParticleSystem`, `physics` |
+| **Mod / Object / Weapon / Kit / Animation Scripts** (`Objects.rfa`, `Animations.rfa`, `Init.con`) | `WeaponTemplate`, `KitTemplate`, `LodSelectorTemplate`, `NetworkableInfo`, `MaterialManager`, `AnimationStateMachine`, `Soldier`, `SoldierSound`, `ObjectAssembler`, `ObjectGrid` |
+| **AI / Singleplayer / Coop** (`AI/`, `ai.con`, `SinglePlayer/`, `Coop/`) | `AI`, `AIBotManager`, `aiCheats`, `AILandingZone`, `AiRadio`, `AiSettings`, `AIStrategicArea`, `aiStrategy`, `AITemplate`, `AITemplatePlugIn`, `aITools` |
+| **Menu, HUD, Controls, Server & Multiplayer** (`Menu/`, `Settings/`, `ServerSettings.con`, console) | `Menu`, `hud`, `controlMap`, `Admin`, `chat`, `Player`, `playerStats`, `ScoreManager`, `Vars`, `fileManager`, `resourceManager` |
+| **Live Dev / Debug / Lightmaps** (in-game console, `LightMapGeneration.con`, dev scripts) | `Console`, `Debug`, `Portal`, `profiler`, `rayTracer`, `rayTracer.light`, `textureList`, `Memory`, `Utils` |
+| **Dead Internal-Editor / Stripped Dev Tools** *(registered in binary, unusable in shipping game; hidden from fresh-line autocomplete)* | `Editor`, `ObjectEditor`, `TerrainEditor`, `WPart`, `ToolHandler`, `ConsoleProfiler`, `toolBenchmark`, `BitStream`, `InputDevices`, `fileChangeManager` |

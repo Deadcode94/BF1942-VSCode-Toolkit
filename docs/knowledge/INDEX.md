@@ -30,7 +30,8 @@
 ### Core Engine Reference (Vanilla BF1942)
 | File | Scope |
 |---|---|
-| [bf1942-basics.md](./bf1942-basics.md) | `.con` mental model (`create`/`active`/`addTemplate`), blueprint trees, coordinate/unit rules, common pitfalls |
+| [bf1942-basics.md](./bf1942-basics.md) | `.con` mental model (`create`/`active`/`addTemplate`), blueprint trees, compact template-type & 69 non-template class tables, coordinate/unit rules, common pitfalls |
+| [refractor1-engine-internals.md](./refractor1-engine-internals.md) | Verified retail `BF1942.exe` & `BF1942_r.exe` disassembly: console registration (`1,899` cmds), `MethodDescriptor` no-op audit, `.rfa` VFS mount/open precedence, `.con` parser limits, `queryInterface` inheritance & one-way `set`/`get` dispatch |
 | [01-architecture-and-archives.md](./vanilla-bf1942/01-architecture-and-archives.md) | Mod cascade, `.rfa` load order, `Init.con`, archive layout |
 | [02-objects-and-archetypes.md](./vanilla-bf1942/02-objects-and-archetypes.md) | Land/Air/Sea vehicle trees, weapons, infantry `BFSoldier`, kits, `KitPart`s |
 | [03-materials-and-damage.md](./vanilla-bf1942/03-materials-and-damage.md) | `MaterialManager`, terrain physics (`0`–`15`), directional armor (`39`–`76`), `.sm` collision materials, weapon attack groups (`199`–`257`) |
