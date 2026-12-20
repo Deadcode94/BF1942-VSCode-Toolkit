@@ -97,7 +97,9 @@ function buildAuditReportHtml(report) {
         <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
         <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
         <div class="stat-card"><div class="stat-label">Cross-Level Deps</div><div class="stat-val">${viewData.levelsWithCrossDeps}</div></div>`);
-    const crossChipHtml = isModOnly ? "" : `<button class="chip" data-filter="CROSS">Cross-Deps</button>`;
+    const crossChipHtml = isModOnly
+        ? ""
+        : `<span class="chip-sep" aria-hidden="true"></span><button class="chip chip-flag" id="chip-cross" data-flag="CROSS" title="Filter to cross-level dependencies only (combines with active severity toggles)">Cross-Deps <span class="chip-cnt" id="cnt-cross">0</span></button>`;
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -204,14 +206,48 @@ function buildAuditReportHtml(report) {
         border-radius: 12px;
         font-size: 12px;
         cursor: pointer;
-        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3));
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35));
         background: transparent;
-        color: var(--vscode-foreground);
+        color: var(--vscode-descriptionForeground);
+        opacity: 0.72;
+        transition: opacity 0.1s ease, background 0.1s ease;
     }
+    .chip:hover { opacity: 1; }
     .chip.active {
+        opacity: 1;
+        color: var(--vscode-foreground);
+        font-weight: 600;
+    }
+    .chip[data-sev="ERROR"].active {
+        background: rgba(241, 76, 76, 0.18);
+        border-color: var(--vscode-errorForeground, #f14c4c);
+        color: var(--vscode-errorForeground, #f14c4c);
+    }
+    .chip[data-sev="WARN"].active {
+        background: rgba(204, 167, 0, 0.18);
+        border-color: var(--vscode-editorWarning-foreground, #cca700);
+        color: var(--vscode-editorWarning-foreground, #cca700);
+    }
+    .chip[data-sev="INFO"].active {
+        background: rgba(55, 148, 255, 0.18);
+        border-color: var(--vscode-editorInfo-foreground, #3794ff);
+        color: var(--vscode-editorInfo-foreground, #3794ff);
+    }
+    .chip-flag.active {
         background: var(--vscode-button-background);
         color: var(--vscode-button-foreground);
         border-color: var(--vscode-button-background);
+    }
+    .chip-cnt {
+        font-size: 11px;
+        opacity: 0.85;
+        margin-left: 2px;
+    }
+    .chip-sep {
+        width: 1px;
+        height: 18px;
+        background: var(--vscode-panel-border, rgba(128,128,128,0.35));
+        margin: 0 2px;
     }
     h2 {
         font-size: 15px;
@@ -375,10 +411,9 @@ function buildAuditReportHtml(report) {
 
     <div class="toolbar">
         <input id="search" type="search" placeholder="${escapeHtml(searchPlaceholder)}" />
-        <button class="chip active" data-filter="all">All</button>
-        <button class="chip" data-filter="ERROR">Errors</button>
-        <button class="chip" data-filter="WARN">Warnings</button>
-        <button class="chip" data-filter="INFO">Info</button>
+        <button class="chip" id="chip-err" data-sev="ERROR" title="Click to toggle Errors, double-click to solo">Errors <span class="chip-cnt" id="cnt-err">0</span></button>
+        <button class="chip" id="chip-warn" data-sev="WARN" title="Click to toggle Warnings, double-click to solo">Warnings <span class="chip-cnt" id="cnt-warn">0</span></button>
+        <button class="chip" id="chip-info" data-sev="INFO" title="Click to toggle Info, double-click to solo">Info <span class="chip-cnt" id="cnt-info">0</span></button>
         ${crossChipHtml}
     </div>
 
@@ -397,12 +432,28 @@ function buildAuditReportHtml(report) {
     let lastUserScrollAt = 0;
     let depsOpenState = null;
 
+    // Count totals per severity & cross-deps to power chip badges + smart defaults
+    const totalCounts = { ERROR: 0, WARN: 0, INFO: 0, CROSS: 0 };
+    for (const lvl of DATA.levels || []) {
+        for (const d of lvl.diagnostics || []) {
+            if (d.severity === "ERROR") totalCounts.ERROR++;
+            else if (d.severity === "WARN") totalCounts.WARN++;
+            else totalCounts.INFO++;
+            if (d.code === "CROSS_LEVEL_DEPENDENCY") totalCounts.CROSS++;
+        }
+    }
+    const defaultShowInfo = (totalCounts.ERROR === 0 && totalCounts.WARN === 0 && totalCounts.INFO > 0);
+    let enabledSevs = { ERROR: true, WARN: true, INFO: defaultShowInfo };
+    let onlyCrossDeps = false;
+
     function saveUiState() {
         try {
             const prev = vscode.getState() || {};
             vscode.setState(Object.assign({}, prev, {
                 scrollY: savedScrollY,
-                depsOpen: depsOpenState
+                depsOpen: depsOpenState,
+                enabledSevs: enabledSevs,
+                onlyCrossDeps: onlyCrossDeps
             }));
         } catch (_e) {}
     }
@@ -427,6 +478,16 @@ function buildAuditReportHtml(report) {
             }
             if (typeof prev.depsOpen === "boolean") {
                 depsOpenState = prev.depsOpen;
+            }
+            if (prev.enabledSevs && typeof prev.enabledSevs === "object") {
+                enabledSevs = {
+                    ERROR: Boolean(prev.enabledSevs.ERROR),
+                    WARN: Boolean(prev.enabledSevs.WARN),
+                    INFO: Boolean(prev.enabledSevs.INFO)
+                };
+            }
+            if (typeof prev.onlyCrossDeps === "boolean") {
+                onlyCrossDeps = prev.onlyCrossDeps;
             }
         }
     } catch (_e) {}
@@ -476,7 +537,9 @@ function buildAuditReportHtml(report) {
                 const prev = vscode.getState() || {};
                 vscode.setState(Object.assign({}, prev, m.state, {
                     scrollY: savedScrollY,
-                    depsOpen: depsOpenState
+                    depsOpen: depsOpenState,
+                    enabledSevs: enabledSevs,
+                    onlyCrossDeps: onlyCrossDeps
                 }));
             } catch (_e) {}
         } else if (m.type === "panelHidden") {
@@ -491,10 +554,31 @@ function buildAuditReportHtml(report) {
         }
     });
     vscode.postMessage({ type: "ready" });
-    let activeFilter = "all";
     let searchTerm = "";
     const expandedLimits = Object.create(null);
     const INITIAL_PER_LEVEL = 80;
+
+    function syncFilterChips() {
+        const elErr = document.getElementById("cnt-err");
+        const elWarn = document.getElementById("cnt-warn");
+        const elInfo = document.getElementById("cnt-info");
+        const elCross = document.getElementById("cnt-cross");
+        if (elErr) elErr.textContent = "(" + totalCounts.ERROR + ")";
+        if (elWarn) elWarn.textContent = "(" + totalCounts.WARN + ")";
+        if (elInfo) elInfo.textContent = "(" + totalCounts.INFO + ")";
+        if (elCross) elCross.textContent = "(" + totalCounts.CROSS + ")";
+        for (const c of document.querySelectorAll(".chip[data-sev]")) {
+            const sev = c.getAttribute("data-sev");
+            const on = Boolean(enabledSevs[sev]);
+            c.classList.toggle("active", on);
+            c.setAttribute("aria-pressed", on ? "true" : "false");
+        }
+        const crossChip = document.getElementById("chip-cross");
+        if (crossChip) {
+            crossChip.classList.toggle("active", onlyCrossDeps);
+            crossChip.setAttribute("aria-pressed", onlyCrossDeps ? "true" : "false");
+        }
+    }
 
     function esc(s) {
         return String(s || "")
@@ -550,10 +634,9 @@ function buildAuditReportHtml(report) {
     }
 
     function matchesFilter(lvl, d) {
-        if (activeFilter === "ERROR" && d.severity !== "ERROR") return false;
-        if (activeFilter === "WARN" && d.severity !== "WARN") return false;
-        if (activeFilter === "INFO" && d.severity !== "INFO") return false;
-        if (activeFilter === "CROSS" && d.code !== "CROSS_LEVEL_DEPENDENCY") return false;
+        const sevKey = (d.severity === "ERROR" || d.severity === "WARN") ? d.severity : "INFO";
+        if (!enabledSevs[sevKey]) return false;
+        if (onlyCrossDeps && d.code !== "CROSS_LEVEL_DEPENDENCY") return false;
         if (!searchTerm) return true;
         const hay = (lvl.level + " " + d.code + " " + d.shortFile + " " + d.message).toLowerCase();
         return hay.includes(searchTerm);
@@ -579,7 +662,8 @@ function buildAuditReportHtml(report) {
             const infoCount = filtered.filter((x) => x.d.severity === "INFO").length;
             const limit = expandedLimits[li] ? filtered.length : INITIAL_PER_LEVEL;
             const visible = filtered.slice(0, limit);
-            const openAttr = (DATA.levels.length <= 5 || Boolean(searchTerm) || activeFilter !== "all") ? " open" : "";
+            const isNarrowFilter = onlyCrossDeps || (!enabledSevs.ERROR || !enabledSevs.WARN);
+            const openAttr = (DATA.levels.length <= 5 || Boolean(searchTerm) || isNarrowFilter) ? " open" : "";
 
             let diagHtml = "";
             for (const { d, di } of visible) {
@@ -620,7 +704,10 @@ function buildAuditReportHtml(report) {
         }
 
         if (matchedLevels === 0) {
-            root.innerHTML = '<div class="empty-state">No findings match the current filter.</div>';
+            const noneSelected = !enabledSevs.ERROR && !enabledSevs.WARN && !enabledSevs.INFO;
+            root.innerHTML = '<div class="empty-state">' + (noneSelected
+                ? 'No severities selected &mdash; toggle Errors, Warnings, or Info above.'
+                : 'No findings match the current filter.') + '</div>';
         } else {
             root.innerHTML = blocks.join("");
         }
@@ -664,11 +751,34 @@ function buildAuditReportHtml(report) {
         renderResults();
     });
 
-    for (const chip of document.querySelectorAll(".chip")) {
+    for (const chip of document.querySelectorAll(".chip[data-sev]")) {
         chip.addEventListener("click", () => {
-            for (const c of document.querySelectorAll(".chip")) c.classList.remove("active");
-            chip.classList.add("active");
-            activeFilter = chip.getAttribute("data-filter") || "all";
+            const sev = chip.getAttribute("data-sev");
+            enabledSevs[sev] = !enabledSevs[sev];
+            syncFilterChips();
+            saveUiState();
+            renderResults();
+        });
+        chip.addEventListener("dblclick", () => {
+            const sev = chip.getAttribute("data-sev");
+            const alreadySolo = enabledSevs[sev] &&
+                Object.keys(enabledSevs).every((k) => k === sev || !enabledSevs[k]);
+            if (alreadySolo) {
+                enabledSevs = { ERROR: true, WARN: true, INFO: false };
+            } else {
+                enabledSevs = { ERROR: sev === "ERROR", WARN: sev === "WARN", INFO: sev === "INFO" };
+            }
+            syncFilterChips();
+            saveUiState();
+            renderResults();
+        });
+    }
+    const crossChipEl = document.getElementById("chip-cross");
+    if (crossChipEl) {
+        crossChipEl.addEventListener("click", () => {
+            onlyCrossDeps = !onlyCrossDeps;
+            syncFilterChips();
+            saveUiState();
             renderResults();
         });
     }
@@ -695,6 +805,7 @@ function buildAuditReportHtml(report) {
         vscode.postMessage({ type: "exportMarkdown" });
     });
 
+    syncFilterChips();
     renderDeps();
     renderResults();
     restoreScroll();
