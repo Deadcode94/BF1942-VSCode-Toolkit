@@ -2288,19 +2288,29 @@ function createVfsController(vscode, context) {
             }
             const cfg = getEffectiveConfig();
             const fullArgs = [toolPath, ...args];
+            let cancelDisp = null;
             const child = cp.execFile(
                 cfg.pythonPath,
                 fullArgs,
                 { maxBuffer: MAX_BUFFER_BYTES, windowsHide: true },
                 (err, stdout, stderr) => {
+                    if (cancelDisp) {
+                        try { cancelDisp.dispose(); } catch (_e) { /* ignore */ }
+                        cancelDisp = null;
+                    }
                     if (opts.trackChild && state.activeChild === child) {
                         state.activeChild = null;
                     }
                     // bf42_tool.py returns exit code 1 when diagnostics include ERRORs (valid JSON on stdout)
                     const exitCode = err && typeof err.code === "number" ? err.code : (err ? -1 : 0);
-                    resolve({ exitCode, stdout: stdout || "", stderr: stderr || "", err });
+                    resolve({ exitCode, stdout: stdout || "", stderr: stderr || "", err, cancelled: Boolean(opts.token && opts.token.isCancellationRequested) });
                 }
             );
+            if (opts.token && typeof opts.token.onCancellationRequested === "function") {
+                cancelDisp = opts.token.onCancellationRequested(() => {
+                    try { child.kill(); } catch (_e) { /* ignore */ }
+                });
+            }
             if (opts.trackChild) {
                 if (state.activeChild) {
                     try { state.activeChild.kill(); } catch (_e) { /* ignore */ }
@@ -2343,10 +2353,10 @@ function createVfsController(vscode, context) {
             const absPath = d.abs_path || d.absPath || "";
             const rfaPath = d.rfa_path || d.rfaPath || "";
             const rfaMember = d.rfa_member || d.rfaMember || "";
-            if (absPath) {
+            if (rfaPath && rfaMember) {
+                fileUri = vscode.Uri.from(buildRfaUriComponents(rfaPath, rfaMember, d.layer || "LEVEL"));
+            } else if (absPath) {
                 fileUri = vscode.Uri.file(absPath);
-            } else if (rfaPath && rfaMember) {
-                fileUri = vscode.Uri.from(buildRfaUriComponents(rfaPath, rfaMember, "LEVEL"));
             }
             if (!fileUri) continue;
 
@@ -2365,6 +2375,19 @@ function createVfsController(vscode, context) {
             byUri.get(key).list.push(diag);
         }
         return byUri;
+    }
+
+    function hasDiagnosticsForUri(collection, uri) {
+        if (!collection || !uri) return false;
+        if (collection.has(uri)) return true;
+        const target = uri.toString().toLowerCase();
+        let found = false;
+        collection.forEach((u, list) => {
+            if (!found && Array.isArray(list) && list.length > 0 && u.toString().toLowerCase() === target) {
+                found = true;
+            }
+        });
+        return found;
     }
 
     function applyDiagnosticList(diags) {
@@ -2525,10 +2548,28 @@ function createVfsController(vscode, context) {
             args.push("symbols", "--json");
         }
 
+        const checkTargetLabel = explicitLevelName
+            ? `Level '${explicitLevelName}'`
+            : (explicitLevelRfa
+                ? `Level '${path.basename(explicitLevelRfa, path.extname(explicitLevelRfa))}'`
+                : (levelInfo
+                    ? `Level '${levelInfo.levelName}'`
+                    : (standaloneFile ? path.basename(standaloneFile) : `${modName} symbols`)));
+
         const runPromise = (async () => {
         try {
             fs.mkdirSync(cacheDir, { recursive: true });
-            const res = await execTool(args, { trackChild: true });
+            const res = silent
+                ? await execTool(args, { trackChild: true })
+                : await vscode.window.withProgress(
+                    {
+                        location: vscode.ProgressLocation.Notification,
+                        title: `BF1942 (${modName}): Checking ${checkTargetLabel}...`,
+                        cancellable: true
+                    },
+                    async (_progress, token) => execTool(args, { trackChild: true, token })
+                );
+            if (res.cancelled) return null;
             if (seq !== state.runSeq) return null; // superseded by newer save/switch
 
             let payload = null;
@@ -2595,6 +2636,22 @@ function createVfsController(vscode, context) {
                         : (levelInfo ? `Level '${levelInfo.levelName}'` : path.basename(standaloneFile || "script"));
                     vscode.window.showInformationMessage(
                         `BF1942 (${modName}): ${label} — ${payload.summary.errors} error(s), ${payload.summary.warnings} warning(s).`
+                    );
+                }
+            } else if (!silent && payload.symbols) {
+                const tplCount = Object.keys(payload.symbols.object_templates || {}).length;
+                const isPackedNonLevelRfa = Boolean(doc && doc.uri.scheme === RFA_URI_SCHEME && !explicitLevelRfa && !explicitLevelName);
+                if (isPackedNonLevelRfa) {
+                    const pick = await vscode.window.showInformationMessage(
+                        `BF1942 (${modName}): Indexed ${tplCount} template(s). Single-file check isn't available for packed mod .rfa scripts — run Mod Audit to validate Objects/Menu archives.`,
+                        "Audit Mod..."
+                    );
+                    if (pick === "Audit Mod...") {
+                        await auditModLevelsCommand();
+                    }
+                } else {
+                    vscode.window.showInformationMessage(
+                        `BF1942 (${modName}): Indexed ${tplCount} template(s). Open a .con script or level file to run validation.`
                     );
                 }
             }
@@ -3646,6 +3703,13 @@ function createVfsController(vscode, context) {
         updateStatusBar();
         if (!doc) return;
 
+        // Preserve diagnostics already populated for this exact document (e.g. just clicked from
+        // the Audit Report webview) so the first-open symbol/check refresh never blanks squigglies
+        // while Python runs (or wipes diagnostics on packed non-level .rfa scripts).
+        const preserveExistingForDoc =
+            hasDiagnosticsForUri(diagnosticCollection, doc.uri) ||
+            hasDiagnosticsForUri(auditDiagnosticCollection, doc.uri);
+
         // When viewing a read-only member inside an .rfa archive (bf1942-rfa://), switch the
         // active symbol stack to that archive's own mod/level so stale workspace/bfdev folders
         // never pollute definitions or hovers.
@@ -3668,7 +3732,7 @@ function createVfsController(vscode, context) {
                     state.currentLevelName = baseLevelName;
                     state.currentLevelRfa = resolvedRfa;
                     state.lastSummary = null;
-                    diagnosticCollection.clear();
+                    if (!preserveExistingForDoc) diagnosticCollection.clear();
                     updateStatusBar();
                     runCheck(null, {
                         silent: true,
@@ -3691,7 +3755,7 @@ function createVfsController(vscode, context) {
                     state.currentLevelName = null;
                     state.currentLevelRfa = null;
                     state.lastSummary = null;
-                    diagnosticCollection.clear();
+                    if (!preserveExistingForDoc) diagnosticCollection.clear();
                     updateStatusBar();
                     runCheck(null, { silent: true, forceSymbolsMod: rfaInfo.modName });
                 }
@@ -3699,12 +3763,15 @@ function createVfsController(vscode, context) {
             return;
         }
 
-        if (doc.uri.scheme !== "file" || doc.languageId !== "bf1942") return;
+        if (doc.uri.scheme !== "file" || !isBfDocument(doc)) return;
 
         const devCtx = resolveDevContextForDoc(doc);
         const modRootInfo = devCtx.modRootInfo;
         const levelInfo = devCtx.levelInfo;
         const cfg = getEffectiveConfig();
+
+        // Non-.con BF1942 files (.ssc/.rs) only trigger a check when inside a detected level folder
+        if (!levelInfo && doc.languageId !== "bf1942") return;
 
         // Option A (2): Gentle one-time setup prompt on first open of an unpacked level if game path isn't configured
         if (!cfg.gameInstallPath && !modRootInfo) {
@@ -3735,7 +3802,7 @@ function createVfsController(vscode, context) {
 
             // If this file is already pinned in Audit Problems and the mod root symbols are
             // already loaded, skip re-running bf42_tool.py on tab click (0ms switching, preserves Problems!).
-            if (sameModRootAlreadyIndexed && state.hasAuditProblems && auditDiagnosticCollection.has(doc.uri)) {
+            if (sameModRootAlreadyIndexed && state.hasAuditProblems && hasDiagnosticsForUri(auditDiagnosticCollection, doc.uri)) {
                 return;
             }
 
@@ -3745,7 +3812,7 @@ function createVfsController(vscode, context) {
                 : `${rootTag}::FILE::${doc.uri.fsPath}`;
             if (state.symbolsKey !== wantedKey) {
                 state.lastSummary = null;
-                diagnosticCollection.clear();
+                if (!preserveExistingForDoc) diagnosticCollection.clear();
                 runCheck(doc, { silent: true });
             }
             return;
@@ -3782,7 +3849,7 @@ function createVfsController(vscode, context) {
             const wantedKey = `${state.activeMod}::${levelInfo.levelDir}`;
             if (state.symbolsKey !== wantedKey) {
                 state.lastSummary = null;
-                diagnosticCollection.clear();
+                if (!preserveExistingForDoc) diagnosticCollection.clear();
                 runCheck(doc, { silent: true });
             }
         } else {
@@ -3791,7 +3858,7 @@ function createVfsController(vscode, context) {
                 state.currentLevelDir = null;
                 state.currentLevelName = null;
                 state.lastSummary = null;
-                diagnosticCollection.clear();
+                if (!preserveExistingForDoc) diagnosticCollection.clear();
                 runCheck(doc, { silent: true });
             }
         }
@@ -3800,7 +3867,7 @@ function createVfsController(vscode, context) {
     function makeAuditReportCallbacks(payload) {
         return {
             openLocation: async (loc) => {
-                if (!state.hasAuditProblems && Array.isArray(loc.levelDiagnostics) && loc.levelDiagnostics.length > 0) {
+                if (Array.isArray(loc.levelDiagnostics) && loc.levelDiagnostics.length > 0) {
                     applyDiagnosticList(loc.levelDiagnostics);
                 }
                 await openAuditLocation(loc, vscode.ViewColumn.Active);

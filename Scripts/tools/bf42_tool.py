@@ -1296,10 +1296,22 @@ class BF42Analyzer:
         self.checked_standalone_files: List[Path] = []
         self.overrides: Dict[str, List[str]] = defaultdict(list)
 
-    def load_base_objects(self) -> None:
-        """Loads all winning base/mod .con/.inc scripts (hydrating cached RFA summaries instantly)."""
+    def load_base_objects(self, skip_disk_paths: Optional[Set[str]] = None) -> None:
+        """Loads all winning base/mod .con/.inc scripts (hydrating cached RFA summaries instantly).
+
+        When ``skip_disk_paths`` is provided (lowercase resolved disk paths for ``--file`` targets),
+        those disk entries are skipped here so ``load_standalone_files`` parses them once under the
+        ``FILE`` layer with full validation instead of self-colliding against ``MOD``.
+        """
         for rel, entry in sorted(self.vfs.base_files.items()):
             if not _is_base_script_rel(rel):
+                continue
+            if (
+                skip_disk_paths
+                and entry.source_kind == "disk"
+                and entry.disk_path is not None
+                and str(entry.disk_path.resolve()).lower() in skip_disk_paths
+            ):
                 continue
             if entry.source_kind == "rfa":
                 summary = self.vfs.cached_parsed.get((entry.layer, rel))
@@ -4350,8 +4362,9 @@ def main() -> int:
 
     ref = ReferenceData()
     analyzer = BF42Analyzer(vfs, ref=ref, check_class_methods=args.check_class_methods)
+    standalone_disk_paths = {str(p.resolve()).lower() for p in args.file} if args.file else None
     if vfs.base_files:
-        analyzer.load_base_objects()
+        analyzer.load_base_objects(skip_disk_paths=standalone_disk_paths)
     if vfs.level_files:
         analyzer.load_level()
     if args.file:

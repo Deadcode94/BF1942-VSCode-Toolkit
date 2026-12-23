@@ -714,6 +714,63 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertEqual(by_code["UNKNOWN_CLASS_METHOD"][0].severity, "WARN")
             self.assertIn("definitelyFakeMethodXYZ", by_code["UNKNOWN_CLASS_METHOD"][0].message)
 
+    def test_mod_root_standalone_file_no_self_collision(self) -> None:
+        """Checking a standalone --file inside --mod-root must not self-collide with MOD or duplicate MISSING_TEMPLATE."""
+        import json
+        import subprocess
+
+        tool_script = REPO_ROOT / "Scripts" / "tools" / "bf42_tool.py"
+        with tempfile.TemporaryDirectory() as td:
+            mod_root = Path(td) / "TestMod"
+            (mod_root / "Objects" / "Effects" / "MyFx").mkdir(parents=True)
+            (mod_root / "Objects" / "Effects" / "OtherFx").mkdir(parents=True)
+            (mod_root / "Init.con").write_text("rem mod init\n", encoding="utf-8")
+
+            other_fx = mod_root / "Objects" / "Effects" / "OtherFx" / "Effects.con"
+            other_fx.write_text(
+                "\n".join([
+                    "ObjectTemplate.create Emitter SharedDupEmitter",
+                    "ObjectTemplate.create SimpleObject ValidSibling",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            target_fx = mod_root / "Objects" / "Effects" / "MyFx" / "Effects.con"
+            target_fx.write_text(
+                "\n".join([
+                    "ObjectTemplate.create EffectBundle MyUniqueFx",
+                    "ObjectTemplate.addTemplate ValidSibling",
+                    "ObjectTemplate.addTemplate MissingChildTemplate",
+                    "ObjectTemplate.create Emitter SharedDupEmitter",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            cp = subprocess.run(
+                [
+                    sys.executable,
+                    str(tool_script),
+                    "--mod-root", str(mod_root),
+                    "--file", str(target_fx),
+                    "check", "--json",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            payload = json.loads(cp.stdout)
+            diags = payload["diagnostics"]
+            dup_diags = [d for d in diags if d["code"] == "DUPLICATE_TEMPLATE_CREATE"]
+            miss_diags = [d for d in diags if d["code"] == "MISSING_TEMPLATE"]
+
+            # MyUniqueFx must NOT self-collide with itself, while SharedDupEmitter MUST still collide with OtherFx
+            self.assertEqual(len(dup_diags), 1)
+            self.assertIn("SharedDupEmitter", dup_diags[0]["message"])
+            self.assertNotIn("MyUniqueFx", dup_diags[0]["message"])
+
+            # MissingChildTemplate must be reported exactly once (not duplicated across MOD + FILE)
+            self.assertEqual(len(miss_diags), 1)
+            self.assertIn("missingchildtemplate", miss_diags[0]["message"].lower())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
