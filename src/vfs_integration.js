@@ -1385,6 +1385,9 @@ function findRsTextureAsset(symbols, lineText, charIndex, currentLevelName = "",
         if (!b.startsWith("texture/")) {
             candidates.push(`texture/${b}`, `texture/${noExt}.dds`, `texture/${noExt}.tga`);
         }
+        if (!b.startsWith("textures/")) {
+            candidates.push(`textures/${b}`, `textures/${noExt}.dds`, `textures/${noExt}.tga`);
+        }
     }
 
     for (const cand of candidates) {
@@ -5075,22 +5078,34 @@ function createVfsController(vscode, context) {
 
     async function resolveTextureForRs(texPath, meshPayload) {
         if (!texPath) return null;
+        const curLvlName = (meshPayload && meshPayload.levelName) || state.currentLevelName || "";
         // 1. Try indexed VFS first (covers level Textures/, Texture.rfa, mod overlays, etc.)
-        const hit = findRsTextureAsset(state.symbols, `texture "${texPath}"`, 10);
-        if (hit && (hit.absPath || (hit.rfaPath && hit.rfaMember))) {
-            const buf = await readAssetBinaryBytes(hit);
+        const hit = findRsTextureAsset(state.symbols, `texture "${texPath}"`, 10, curLvlName);
+        const hitAsset = hit && !hit.isBinkVideo ? hit.asset : null;
+        if (hitAsset && (hitAsset.absPath || (hitAsset.rfaPath && hitAsset.rfaMember))) {
+            const buf = await readAssetBinaryBytes(hitAsset);
             if (buf && buf.length > 0) {
-                return { buf, name: hit.rfaMember || hit.absPath || texPath };
+                return { buf, name: hitAsset.rfaMember || hitAsset.absPath || texPath };
             }
         }
-        // 2. Disk fallback relative to unpacked level/mod root (works even before symbols finish indexing)
+
         const clean = String(texPath).replace(/\\/g, "/").replace(/^\/+/, "");
         const noExt = clean.replace(/\.(?:dds|tga|bmp|png)$/i, "");
         const stripped = noExt.replace(/^(?:\.\.\/)*bf1942\/levels\/[^/]+\//i, "");
+        const baseStem = path.posix.basename(stripped);
         const relExts = [];
-        for (const stem of new Set([stripped, noExt, `texture/${stripped}`, `textures/${stripped}`, `texture/${path.posix.basename(stripped)}`, `textures/${path.posix.basename(stripped)}`])) {
+        for (const stem of new Set([
+            stripped,
+            noExt,
+            `texture/${stripped}`,
+            `textures/${stripped}`,
+            `texture/${baseStem}`,
+            `textures/${baseStem}`
+        ])) {
             relExts.push(`${stem}.dds`, `${stem}.tga`);
         }
+
+        // 2. Disk fallback relative to unpacked level/mod root (works even before symbols finish indexing)
         const searchRoots = [];
         if (meshPayload && meshPayload.absPath) {
             const lvl = detectLevelRoot(meshPayload.absPath);
@@ -5116,6 +5131,71 @@ function createVfsController(vscode, context) {
                         const buf = await fs.promises.readFile(cur);
                         if (buf && buf.length > 0) return { buf, name: cur };
                     } catch (_e) { /* continue */ }
+                }
+            }
+        }
+
+        // 3. Direct .rfa archive fallback (when previewing a .sm from a packed .rfa whose mod/level isn't in state.symbols)
+        const cfg = getEffectiveConfig();
+        const candidateRfas = [];
+        const addRfaIfExists = (p) => {
+            if (p && fs.existsSync(p)) {
+                const norm = path.resolve(p);
+                if (!candidateRfas.some((x) => x.toLowerCase() === norm.toLowerCase())) {
+                    candidateRfas.push(norm);
+                }
+            }
+        };
+        const collectTextureRfasInDir = (archDir) => {
+            if (!archDir || !fs.existsSync(archDir)) return;
+            try {
+                const texRfas = fs.readdirSync(archDir, { withFileTypes: true })
+                    .filter((e) => e.isFile() && /^texture(?:_\d{1,4})?\.rfa$/i.test(e.name))
+                    .map((e) => path.join(archDir, e.name))
+                    .sort((a, b) => b.toLowerCase().localeCompare(a.toLowerCase())); // highest _00x patch first
+                for (const p of texRfas) addRfaIfExists(p);
+            } catch (_e) { /* ignore */ }
+        };
+
+        if (meshPayload && meshPayload.rfaPath) {
+            const rfaInfo = detectModFromRfaPath(meshPayload.rfaPath);
+            if (rfaInfo && rfaInfo.isLevelRfa) {
+                addRfaIfExists(meshPayload.rfaPath);
+            }
+            if (cfg.gameInstallPath && rfaInfo && rfaInfo.modName) {
+                collectTextureRfasInDir(path.join(cfg.gameInstallPath, "Mods", rfaInfo.modName, "Archives"));
+            }
+        }
+        if (cfg.gameInstallPath) {
+            if (state.activeMod && state.activeMod.toLowerCase() !== "bf1942") {
+                collectTextureRfasInDir(path.join(cfg.gameInstallPath, "Mods", state.activeMod, "Archives"));
+            }
+            collectTextureRfasInDir(path.join(cfg.gameInstallPath, "Mods", "bf1942", "Archives"));
+        }
+
+        const rfaMemberCands = [];
+        if (meshPayload && meshPayload.rfaPath && curLvlName) {
+            rfaMemberCands.push(`bf1942/levels/${curLvlName}/${stripped}.dds`);
+            rfaMemberCands.push(`bf1942/levels/${curLvlName}/${stripped}.tga`);
+            if (!stripped.startsWith("textures/")) {
+                rfaMemberCands.push(`bf1942/levels/${curLvlName}/textures/${baseStem}.dds`);
+            }
+        }
+        rfaMemberCands.push(...relExts);
+
+        const uniqMembers = Array.from(new Set(rfaMemberCands.map((c) => c.toLowerCase())));
+        for (const rfaPath of candidateRfas) {
+            // Try the most likely member names first (texture/<name>.dds, <name>.dds) to minimize spawns
+            const isTexArchive = /^texture(?:_\d{1,4})?\.rfa$/i.test(path.basename(rfaPath));
+            const probeList = isTexArchive
+                ? uniqMembers.filter((m) => m.startsWith("texture/") && m.endsWith(".dds")).concat(
+                    uniqMembers.filter((m) => !m.startsWith("bf1942/levels/") && !(m.startsWith("texture/") && m.endsWith(".dds")))
+                )
+                : uniqMembers.filter((m) => m.startsWith("bf1942/levels/"));
+            for (const mem of probeList.slice(0, 6)) {
+                const buf = await readAssetBinaryBytes({ rfaPath, rfaMember: mem });
+                if (buf && buf.length > 0) {
+                    return { buf, name: mem };
                 }
             }
         }

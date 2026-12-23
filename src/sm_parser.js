@@ -381,8 +381,9 @@ function parseRsMaterials(rsText) {
         braceDepth -= (line.match(/\}/g) || []).length;
 
         let m;
-        if ((m = /^texture\s+"([^"]+)"/i.exec(line))) {
-            if (!current.texture) current.texture = m[1].trim();
+        if ((m = /^texture\s+(?:"([^"]+)"|([^\s;]+))/i.exec(line))) {
+            const tVal = (m[1] || m[2] || "").trim();
+            if (!current.texture && tVal) current.texture = tVal;
         } else if ((m = /^materialDiffuse\s+([\d.+-]+)\s+([\d.+-]+)\s+([\d.+-]+)/i.exec(line))) {
             current.diffuse = [
                 Math.max(0, Math.min(1, parseFloat(m[1]) || 0)),
