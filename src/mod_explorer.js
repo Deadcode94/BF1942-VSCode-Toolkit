@@ -291,6 +291,19 @@ function registerModExplorer(vscode, context, vfsCtrl) {
         },
 
         getTreeItem(node) {
+            if (node.kind === "modHeader") {
+                const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
+                item.id = node.id;
+                item.description = node.description || "";
+                item.tooltip = node.tooltip || "Click to switch active BF1942 mod or unpacked dev environment";
+                item.iconPath = new vscode.ThemeIcon("layers");
+                item.contextValue = "modHeader";
+                item.command = {
+                    command: "bf1942.selectMod",
+                    title: "Switch Active Mod"
+                };
+                return item;
+            }
             if (node.kind === "section") {
                 const item = new vscode.TreeItem(
                     node.label,
@@ -428,6 +441,14 @@ function registerModExplorer(vscode, context, vfsCtrl) {
             if (!element) {
                 const roots = [];
                 if (modRoot && fs.existsSync(modRoot)) {
+                    roots.push({
+                        id: `hdr::unpacked::${modName.toLowerCase()}::${modRoot.toLowerCase()}`,
+                        kind: "modHeader",
+                        label: `Mod: ${modName}`,
+                        description: "Unpacked · click to switch",
+                        tooltip: `Active unpacked mod '${modName}'\n${modRoot}\nClick to switch mod or dev environment`
+                    });
+
                     const bfDir = findDirCaseInsensitive(modRoot, "bf1942");
                     const lvlsDir = bfDir ? findDirCaseInsensitive(bfDir, "levels") : null;
                     const unpackedLvls = lvlsDir ? listUnpackedLevelsFast(lvlsDir) : [];
@@ -436,7 +457,7 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                         id: `sec::unpackedFolders::${modRoot.toLowerCase()}`,
                         kind: "section",
                         sectionType: "unpackedFolders",
-                        label: `Unpacked Mod (${modName})`,
+                        label: "Mod Folders",
                         description: path.basename(modRoot),
                         icon: "folder-library",
                         expanded: true,
@@ -482,6 +503,14 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                         }
                     }
                 } else if (cfg.gameInstallPath) {
+                    const modDirPath = path.join(cfg.gameInstallPath, "Mods", modName);
+                    roots.push({
+                        id: `hdr::installed::${modName.toLowerCase()}`,
+                        kind: "modHeader",
+                        label: `Mod: ${modName}`,
+                        description: "Installed · click to switch",
+                        tooltip: `Active installed mod '${modName}'\n${modDirPath}\nClick to switch mod or dev environment`
+                    });
                     const archs = listModRootArchives(cfg.gameInstallPath, modName);
                     const lvls = listLevelsInModFast(cfg.gameInstallPath, modName);
                     if (archs.length > 0) {
@@ -643,10 +672,13 @@ function registerModExplorer(vscode, context, vfsCtrl) {
     function syncHeaderDescription() {
         const { modName, modRoot, cfg } = getDisplayMeta();
         if (modRoot) {
-            treeView.description = `${modName} (Unpacked)`;
+            treeView.title = `Mod Explorer — ${modName}`;
+            treeView.description = "Unpacked";
         } else if (cfg.gameInstallPath) {
-            treeView.description = `${modName} (Installed)`;
+            treeView.title = `Mod Explorer — ${modName}`;
+            treeView.description = "Installed";
         } else {
+            treeView.title = "Mod Explorer";
             treeView.description = "Not configured";
         }
     }
