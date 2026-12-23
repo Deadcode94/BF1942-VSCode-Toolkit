@@ -97,9 +97,7 @@ function buildAuditReportHtml(report) {
         <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
         <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
         <div class="stat-card"><div class="stat-label">Cross-Level Deps</div><div class="stat-val">${viewData.levelsWithCrossDeps}</div></div>`);
-    const crossChipHtml = isModOnly
-        ? ""
-        : `<span class="chip-sep" aria-hidden="true"></span><button class="chip chip-flag" id="chip-cross" data-flag="CROSS" title="Filter to cross-level dependencies only (combines with active severity toggles)">Cross-Deps <span class="chip-cnt" id="cnt-cross">0</span></button>`;
+    const viewGroupLabel = isModOnly ? "By Category" : (isFullMod ? "By Area / Level" : "By Level");
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -249,6 +247,100 @@ function buildAuditReportHtml(report) {
         background: var(--vscode-panel-border, rgba(128,128,128,0.35));
         margin: 0 2px;
     }
+    .view-toggle {
+        display: inline-flex;
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35));
+        border-radius: 4px;
+        overflow: hidden;
+    }
+    .view-btn {
+        border: none;
+        border-radius: 0;
+        padding: 4px 9px;
+        font-size: 11px;
+        background: transparent;
+        color: var(--vscode-descriptionForeground);
+    }
+    .view-btn + .view-btn {
+        border-left: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35));
+    }
+    .view-btn.active {
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+        font-weight: 600;
+    }
+    .code-bar-card {
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.22));
+        border-radius: 4px;
+        margin-bottom: 14px;
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.04));
+    }
+    .code-bar-card > summary {
+        cursor: pointer;
+        padding: 6px 10px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        list-style: none;
+        user-select: none;
+        font-size: 12px;
+    }
+    .code-bar-card > summary::-webkit-details-marker { display: none; }
+    .code-bar-title { font-weight: 600; }
+    .code-bar-meta { font-size: 11px; color: var(--vscode-descriptionForeground); }
+    .code-bar-clear {
+        margin-left: auto;
+        padding: 2px 8px;
+        font-size: 11px;
+        border-radius: 3px;
+    }
+    .code-chips-wrap {
+        border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.16));
+        padding: 8px 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        background: var(--vscode-editor-background);
+    }
+    .code-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 11px;
+        font-size: 11px;
+        font-family: var(--vscode-editor-font-family, monospace);
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.32));
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.06));
+        color: var(--vscode-foreground);
+        cursor: pointer;
+    }
+    .code-chip:hover {
+        background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.16));
+    }
+    .code-chip.dimmed { opacity: 0.48; }
+    .code-chip.dimmed:hover { opacity: 0.9; }
+    .code-chip.active {
+        opacity: 1;
+        border-color: var(--vscode-focusBorder, #007fd4);
+        background: rgba(55, 148, 255, 0.16);
+        font-weight: 600;
+    }
+    .sev-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex: 0 0 auto;
+    }
+    .sev-dot-ERROR { background: var(--vscode-errorForeground, #f14c4c); }
+    .sev-dot-WARN { background: var(--vscode-editorWarning-foreground, #cca700); }
+    .sev-dot-INFO { background: var(--vscode-editorInfo-foreground, #3794ff); }
+    .code-chip-cnt {
+        font-family: var(--vscode-font-family, system-ui, sans-serif);
+        font-size: 10px;
+        opacity: 0.8;
+    }
     h2 {
         font-size: 15px;
         margin: 18px 0 8px;
@@ -298,8 +390,8 @@ function buildAuditReportHtml(report) {
         user-select: none;
     }
     details.level-card summary::-webkit-details-marker { display: none; }
-    .lvl-arrow { font-size: 10px; width: 12px; display: inline-block; color: var(--vscode-descriptionForeground); }
-    details[open] .lvl-arrow { transform: rotate(90deg); }
+    .lvl-arrow { font-size: 10px; width: 12px; display: inline-block; color: var(--vscode-descriptionForeground); transition: transform 0.08s ease; }
+    details[open] > summary > .lvl-arrow { transform: rotate(90deg); }
     .lvl-name { font-weight: 600; font-family: var(--vscode-editor-font-family, monospace); font-size: 13px; }
     .lvl-arch { font-size: 11px; color: var(--vscode-descriptionForeground); }
     .lvl-counts { margin-left: auto; display: flex; gap: 8px; font-size: 12px; }
@@ -309,6 +401,39 @@ function buildAuditReportHtml(report) {
     .diag-list {
         border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.2));
         background: var(--vscode-editor-background);
+    }
+    details.code-subgroup {
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.16));
+    }
+    details.code-subgroup:last-child { border-bottom: none; }
+    details.code-subgroup > summary {
+        cursor: pointer;
+        padding: 5px 12px 5px 18px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        list-style: none;
+        user-select: none;
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.05));
+        font-size: 12px;
+    }
+    details.code-subgroup > summary::-webkit-details-marker { display: none; }
+    details.code-subgroup > summary:hover {
+        background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.1));
+    }
+    .sub-name {
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-weight: 600;
+        font-size: 12px;
+    }
+    .sub-cnt {
+        font-size: 11px;
+        color: var(--vscode-descriptionForeground);
+    }
+    .sub-rows {
+        border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.12));
+        padding-left: 14px;
     }
     .diag-row {
         display: flex;
@@ -414,8 +539,14 @@ function buildAuditReportHtml(report) {
         <button class="chip" id="chip-err" data-sev="ERROR" title="Click to toggle Errors, double-click to solo">Errors <span class="chip-cnt" id="cnt-err">0</span></button>
         <button class="chip" id="chip-warn" data-sev="WARN" title="Click to toggle Warnings, double-click to solo">Warnings <span class="chip-cnt" id="cnt-warn">0</span></button>
         <button class="chip" id="chip-info" data-sev="INFO" title="Click to toggle Info, double-click to solo">Info <span class="chip-cnt" id="cnt-info">0</span></button>
-        ${crossChipHtml}
+        <span class="chip-sep" aria-hidden="true"></span>
+        <div class="view-toggle" role="group" aria-label="Group results by">
+            <button class="view-btn" id="view-level" data-view="level" title="Group findings by level / archive with collapsible issue-type subgroups">${escapeHtml(viewGroupLabel)}</button>
+            <button class="view-btn" id="view-code" data-view="code" title="Group findings across the whole report by diagnostic issue type">By Issue Type</button>
+        </div>
     </div>
+
+    <div id="code-filter-section"></div>
 
     <div id="results-root"></div>
 </div>
@@ -431,20 +562,21 @@ function buildAuditReportHtml(report) {
     let scrollLockUntil = 0;
     let lastUserScrollAt = 0;
     let depsOpenState = null;
+    let codeBarOpenState = true;
+    let viewMode = "level"; // "level" | "code"
 
-    // Count totals per severity & cross-deps to power chip badges + smart defaults
-    const totalCounts = { ERROR: 0, WARN: 0, INFO: 0, CROSS: 0 };
+    // Count totals per severity to power chip badges + smart defaults
+    const totalCounts = { ERROR: 0, WARN: 0, INFO: 0 };
     for (const lvl of DATA.levels || []) {
         for (const d of lvl.diagnostics || []) {
             if (d.severity === "ERROR") totalCounts.ERROR++;
             else if (d.severity === "WARN") totalCounts.WARN++;
             else totalCounts.INFO++;
-            if (d.code === "CROSS_LEVEL_DEPENDENCY") totalCounts.CROSS++;
         }
     }
     const defaultShowInfo = (totalCounts.ERROR === 0 && totalCounts.WARN === 0 && totalCounts.INFO > 0);
     let enabledSevs = { ERROR: true, WARN: true, INFO: defaultShowInfo };
-    let onlyCrossDeps = false;
+    let selectedCodes = new Set();
 
     function saveUiState() {
         try {
@@ -452,8 +584,10 @@ function buildAuditReportHtml(report) {
             vscode.setState(Object.assign({}, prev, {
                 scrollY: savedScrollY,
                 depsOpen: depsOpenState,
+                codeBarOpen: codeBarOpenState,
+                viewMode: viewMode,
                 enabledSevs: enabledSevs,
-                onlyCrossDeps: onlyCrossDeps
+                selectedCodes: Array.from(selectedCodes)
             }));
         } catch (_e) {}
     }
@@ -479,6 +613,12 @@ function buildAuditReportHtml(report) {
             if (typeof prev.depsOpen === "boolean") {
                 depsOpenState = prev.depsOpen;
             }
+            if (typeof prev.codeBarOpen === "boolean") {
+                codeBarOpenState = prev.codeBarOpen;
+            }
+            if (prev.viewMode === "level" || prev.viewMode === "code") {
+                viewMode = prev.viewMode;
+            }
             if (prev.enabledSevs && typeof prev.enabledSevs === "object") {
                 enabledSevs = {
                     ERROR: Boolean(prev.enabledSevs.ERROR),
@@ -486,8 +626,8 @@ function buildAuditReportHtml(report) {
                     INFO: Boolean(prev.enabledSevs.INFO)
                 };
             }
-            if (typeof prev.onlyCrossDeps === "boolean") {
-                onlyCrossDeps = prev.onlyCrossDeps;
+            if (Array.isArray(prev.selectedCodes)) {
+                selectedCodes = new Set(prev.selectedCodes.map((c) => String(c || "")).filter(Boolean));
             }
         }
     } catch (_e) {}
@@ -538,8 +678,10 @@ function buildAuditReportHtml(report) {
                 vscode.setState(Object.assign({}, prev, m.state, {
                     scrollY: savedScrollY,
                     depsOpen: depsOpenState,
+                    codeBarOpen: codeBarOpenState,
+                    viewMode: viewMode,
                     enabledSevs: enabledSevs,
-                    onlyCrossDeps: onlyCrossDeps
+                    selectedCodes: Array.from(selectedCodes)
                 }));
             } catch (_e) {}
         } else if (m.type === "panelHidden") {
@@ -556,27 +698,35 @@ function buildAuditReportHtml(report) {
     vscode.postMessage({ type: "ready" });
     let searchTerm = "";
     const expandedLimits = Object.create(null);
-    const INITIAL_PER_LEVEL = 80;
+    const INITIAL_PER_GROUP = 60;
+
+    function sevRank(sev) {
+        if (sev === "ERROR") return 0;
+        if (sev === "WARN") return 1;
+        return 2;
+    }
+
+    function sevKeyOf(d) {
+        return (d.severity === "ERROR" || d.severity === "WARN") ? d.severity : "INFO";
+    }
 
     function syncFilterChips() {
         const elErr = document.getElementById("cnt-err");
         const elWarn = document.getElementById("cnt-warn");
         const elInfo = document.getElementById("cnt-info");
-        const elCross = document.getElementById("cnt-cross");
         if (elErr) elErr.textContent = "(" + totalCounts.ERROR + ")";
         if (elWarn) elWarn.textContent = "(" + totalCounts.WARN + ")";
         if (elInfo) elInfo.textContent = "(" + totalCounts.INFO + ")";
-        if (elCross) elCross.textContent = "(" + totalCounts.CROSS + ")";
         for (const c of document.querySelectorAll(".chip[data-sev]")) {
             const sev = c.getAttribute("data-sev");
             const on = Boolean(enabledSevs[sev]);
             c.classList.toggle("active", on);
             c.setAttribute("aria-pressed", on ? "true" : "false");
         }
-        const crossChip = document.getElementById("chip-cross");
-        if (crossChip) {
-            crossChip.classList.toggle("active", onlyCrossDeps);
-            crossChip.setAttribute("aria-pressed", onlyCrossDeps ? "true" : "false");
+        for (const vb of document.querySelectorAll(".view-btn[data-view]")) {
+            const active = vb.getAttribute("data-view") === viewMode;
+            vb.classList.toggle("active", active);
+            vb.setAttribute("aria-pressed", active ? "true" : "false");
         }
     }
 
@@ -586,6 +736,125 @@ function buildAuditReportHtml(report) {
             .replace(/</g, "&lt;")
             .replace(/>/g, "&gt;")
             .replace(/"/g, "&quot;");
+    }
+
+    function renderCodeFilterBar() {
+        const host = document.getElementById("code-filter-section");
+        if (!host) return;
+
+        // Gather issue codes present under the currently active severity toggles
+        const byCode = new Map();
+        let totalVisible = 0;
+        for (const lvl of DATA.levels || []) {
+            for (const d of lvl.diagnostics || []) {
+                const sk = sevKeyOf(d);
+                if (!enabledSevs[sk]) continue;
+                totalVisible++;
+                let rec = byCode.get(d.code);
+                if (!rec) {
+                    rec = { code: d.code, count: 0, topSev: sk, errors: 0, warnings: 0, infos: 0 };
+                    byCode.set(d.code, rec);
+                }
+                rec.count++;
+                if (sk === "ERROR") rec.errors++;
+                else if (sk === "WARN") rec.warnings++;
+                else rec.infos++;
+                if (sevRank(sk) < sevRank(rec.topSev)) rec.topSev = sk;
+            }
+        }
+
+        // Drop stale selected codes that no longer exist under active severities
+        for (const c of Array.from(selectedCodes)) {
+            if (!byCode.has(c)) selectedCodes.delete(c);
+        }
+
+        if (byCode.size === 0) {
+            host.innerHTML = "";
+            return;
+        }
+
+        const sorted = Array.from(byCode.values()).sort((a, b) => {
+            const sr = sevRank(a.topSev) - sevRank(b.topSev);
+            if (sr !== 0) return sr;
+            if (b.count !== a.count) return b.count - a.count;
+            return a.code.localeCompare(b.code);
+        });
+
+        const hasSel = selectedCodes.size > 0;
+        let chipsHtml = "";
+        for (const rec of sorted) {
+            const isActive = selectedCodes.has(rec.code);
+            const cls = "code-chip" + (isActive ? " active" : (hasSel ? " dimmed" : ""));
+            const tipParts = [];
+            if (rec.errors) tipParts.push(rec.errors + " error(s)");
+            if (rec.warnings) tipParts.push(rec.warnings + " warning(s)");
+            if (rec.infos) tipParts.push(rec.infos + " info");
+            chipsHtml +=
+                '<button class="' + cls + '" data-code="' + esc(rec.code) + '" title="' + esc(rec.code + ": " + tipParts.join(", ") + " — click to toggle, double-click to solo") + '">' +
+                    '<span class="sev-dot sev-dot-' + esc(rec.topSev) + '"></span>' +
+                    '<span>' + esc(rec.code) + '</span>' +
+                    '<span class="code-chip-cnt">(' + rec.count + ')</span>' +
+                '</button>';
+        }
+
+        const metaText = hasSel
+            ? ("Filtering " + selectedCodes.size + " of " + sorted.length + " type(s)")
+            : (sorted.length + " type(s) · " + totalVisible + " finding(s) — click to filter, double-click to solo");
+        const clearBtnHtml = hasSel
+            ? '<button class="code-bar-clear" id="btn-clear-codes" title="Show all issue types">Clear filter</button>'
+            : "";
+        const openAttr = codeBarOpenState ? " open" : "";
+
+        host.innerHTML =
+            '<details class="code-bar-card" id="code-bar-details"' + openAttr + '>' +
+                '<summary>' +
+                    '<span class="lvl-arrow">&#9654;</span>' +
+                    '<span class="code-bar-title">Issue Types</span>' +
+                    '<span class="code-bar-meta">' + esc(metaText) + '</span>' +
+                    clearBtnHtml +
+                '</summary>' +
+                '<div class="code-chips-wrap">' + chipsHtml + '</div>' +
+            '</details>';
+
+        const det = document.getElementById("code-bar-details");
+        if (det) {
+            det.addEventListener("toggle", () => {
+                codeBarOpenState = det.open;
+                saveUiState();
+            });
+        }
+        const clearBtn = document.getElementById("btn-clear-codes");
+        if (clearBtn) {
+            clearBtn.addEventListener("click", (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                selectedCodes.clear();
+                saveUiState();
+                renderCodeFilterBar();
+                renderResults();
+            });
+        }
+        for (const chip of host.querySelectorAll(".code-chip[data-code]")) {
+            chip.addEventListener("click", () => {
+                const code = chip.getAttribute("data-code");
+                if (selectedCodes.has(code)) selectedCodes.delete(code);
+                else selectedCodes.add(code);
+                saveUiState();
+                renderCodeFilterBar();
+                renderResults();
+            });
+            chip.addEventListener("dblclick", () => {
+                const code = chip.getAttribute("data-code");
+                if (selectedCodes.size === 1 && selectedCodes.has(code)) {
+                    selectedCodes.clear();
+                } else {
+                    selectedCodes = new Set([code]);
+                }
+                saveUiState();
+                renderCodeFilterBar();
+                renderResults();
+            });
+        }
     }
 
     function renderDeps() {
@@ -634,71 +903,126 @@ function buildAuditReportHtml(report) {
     }
 
     function matchesFilter(lvl, d) {
-        const sevKey = (d.severity === "ERROR" || d.severity === "WARN") ? d.severity : "INFO";
+        const sevKey = sevKeyOf(d);
         if (!enabledSevs[sevKey]) return false;
-        if (onlyCrossDeps && d.code !== "CROSS_LEVEL_DEPENDENCY") return false;
+        if (selectedCodes.size > 0 && !selectedCodes.has(d.code)) return false;
         if (!searchTerm) return true;
         const hay = (lvl.level + " " + d.code + " " + d.shortFile + " " + d.message).toLowerCase();
         return hay.includes(searchTerm);
     }
 
-    function renderResults() {
-        const root = document.getElementById("results-root");
+    function renderDiagRowsHtml(items, groupKey, showSevPill, showLevelPrefix) {
+        const limit = expandedLimits[groupKey] ? items.length : INITIAL_PER_GROUP;
+        const visible = items.slice(0, limit);
+        let html = "";
+        for (const item of visible) {
+            const d = item.d;
+            const locText = (showLevelPrefix ? ("[" + esc(item.levelName) + "] ") : "") + esc(d.shortFile) + ":" + esc(d.line);
+            const canOpen = Boolean((d.rfaPath && d.rfaMember) || d.absPath);
+            const locHtml = canOpen
+                ? '<a class="loc-link" href="#" data-li="' + item.li + '" data-di="' + item.di + '" title="Open at line ' + esc(d.line) + ' with squigglies">' + locText + '</a>'
+                : '<span class="loc-plain">' + locText + '</span>';
+            const sevShort = d.severity === "ERROR" ? "ERR" : (d.severity === "WARN" ? "WARN" : "INFO");
+            const pillHtml = showSevPill
+                ? '<span class="sev-pill sev-' + esc(d.severity) + '">' + sevShort + '</span>'
+                : "";
+            html +=
+                '<div class="diag-row">' +
+                    pillHtml +
+                    locHtml +
+                    '<span class="diag-msg">&mdash; ' + esc(d.message) + '</span>' +
+                '</div>';
+        }
+        if (items.length > limit) {
+            html += '<div class="more-bar"><button class="btn-show-more" data-gk="' + esc(groupKey) + '">Show all ' + items.length + ' findings (+' + (items.length - limit) + ' more)</button></div>';
+        }
+        return html;
+    }
+
+    function renderCountsBadges(errCount, warnCount, infoCount) {
+        return (errCount > 0 ? '<span class="badge-err">' + errCount + ' error(s)</span>' : '') +
+            (warnCount > 0 ? '<span class="badge-warn">' + warnCount + ' warning(s)</span>' : '') +
+            (infoCount > 0 ? '<span class="badge-info">' + infoCount + ' info</span>' : '');
+    }
+
+    function renderByLevel(root) {
         const blocks = [];
         let matchedLevels = 0;
+        const isNarrowFilter = selectedCodes.size > 0 || Boolean(searchTerm) || (!enabledSevs.ERROR || !enabledSevs.WARN);
 
         for (let li = 0; li < DATA.levels.length; li++) {
             const lvl = DATA.levels[li];
             const filtered = [];
             for (let di = 0; di < lvl.diagnostics.length; di++) {
                 const d = lvl.diagnostics[di];
-                if (matchesFilter(lvl, d)) filtered.push({ d, di });
+                if (matchesFilter(lvl, d)) filtered.push({ d, di, li, levelName: lvl.level });
             }
             if (filtered.length === 0) continue;
             matchedLevels++;
 
             const errCount = filtered.filter((x) => x.d.severity === "ERROR").length;
             const warnCount = filtered.filter((x) => x.d.severity === "WARN").length;
-            const infoCount = filtered.filter((x) => x.d.severity === "INFO").length;
-            const limit = expandedLimits[li] ? filtered.length : INITIAL_PER_LEVEL;
-            const visible = filtered.slice(0, limit);
-            const isNarrowFilter = onlyCrossDeps || (!enabledSevs.ERROR || !enabledSevs.WARN);
-            const openAttr = (DATA.levels.length <= 5 || Boolean(searchTerm) || isNarrowFilter) ? " open" : "";
+            const infoCount = filtered.filter((x) => sevKeyOf(x.d) === "INFO").length;
+            const openAttr = (DATA.levels.length <= 5 || Boolean(searchTerm) || selectedCodes.size > 0 || isNarrowFilter) ? " open" : "";
 
-            let diagHtml = "";
-            for (const { d, di } of visible) {
-                const locText = esc(d.shortFile) + ":" + esc(d.line);
-                const canOpen = Boolean((d.rfaPath && d.rfaMember) || d.absPath);
-                const locHtml = canOpen
-                    ? '<a class="loc-link" href="#" data-li="' + li + '" data-di="' + di + '" title="Open at line ' + esc(d.line) + ' with squigglies">' + locText + '</a>'
-                    : '<span class="loc-plain">' + locText + '</span>';
-                const sevShort = d.severity === "ERROR" ? "ERR" : (d.severity === "WARN" ? "WARN" : "INFO");
-                diagHtml +=
-                    '<div class="diag-row">' +
-                        '<span class="sev-pill sev-' + esc(d.severity) + '">' + sevShort + '</span>' +
-                        '<span class="diag-code">' + esc(d.code) + '</span>' +
-                        locHtml +
-                        '<span class="diag-msg">&mdash; ' + esc(d.message) + '</span>' +
-                    '</div>';
+            // Group this level's diagnostics into collapsible issue-type subgroups
+            const codeGroupsMap = new Map();
+            for (const item of filtered) {
+                const code = item.d.code;
+                let grp = codeGroupsMap.get(code);
+                if (!grp) {
+                    grp = { code, items: [], topSev: sevKeyOf(item.d), sevs: new Set(), errors: 0, warnings: 0, infos: 0 };
+                    codeGroupsMap.set(code, grp);
+                }
+                const sk = sevKeyOf(item.d);
+                grp.items.push(item);
+                grp.sevs.add(sk);
+                if (sk === "ERROR") grp.errors++;
+                else if (sk === "WARN") grp.warnings++;
+                else grp.infos++;
+                if (sevRank(sk) < sevRank(grp.topSev)) grp.topSev = sk;
+            }
+            const codeGroups = Array.from(codeGroupsMap.values()).sort((a, b) => {
+                const sr = sevRank(a.topSev) - sevRank(b.topSev);
+                if (sr !== 0) return sr;
+                if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+                return a.code.localeCompare(b.code);
+            });
+
+            const autoOpenSub = (filtered.length <= 12 || codeGroups.length === 1 || Boolean(searchTerm) || selectedCodes.size > 0);
+            let subHtml = "";
+            for (const grp of codeGroups) {
+                const gk = "lvl:" + li + ":" + grp.code;
+                const sevShort = grp.topSev === "ERROR" ? "ERR" : (grp.topSev === "WARN" ? "WARN" : "INFO");
+                const mixedSev = grp.sevs.size > 1;
+                const subOpenAttr = autoOpenSub ? " open" : "";
+                const rowsHtml = renderDiagRowsHtml(grp.items, gk, mixedSev, false);
+                subHtml +=
+                    '<details class="code-subgroup"' + subOpenAttr + '>' +
+                        '<summary>' +
+                            '<span class="lvl-arrow">&#9654;</span>' +
+                            '<span class="sev-pill sev-' + esc(grp.topSev) + '">' + sevShort + '</span>' +
+                            '<span class="sub-name">' + esc(grp.code) + '</span>' +
+                            '<span class="sub-cnt">(' + grp.items.length + ')</span>' +
+                            (mixedSev ? '<span class="lvl-counts">' + renderCountsBadges(grp.errors, grp.warnings, grp.infos) + '</span>' : '') +
+                        '</summary>' +
+                        '<div class="sub-rows">' + rowsHtml + '</div>' +
+                    '</details>';
             }
 
-            if (filtered.length > limit) {
-                diagHtml += '<div class="more-bar"><button class="btn-show-more" data-li="' + li + '">Show all ' + filtered.length + ' findings in ' + esc(lvl.level) + ' (+' + (filtered.length - limit) + ' more)</button></div>';
-            }
+            const typeSummary = codeGroups.length + (codeGroups.length === 1 ? " type" : " types");
+            const archText = (lvl.archives || []).join(", ");
+            const metaInfo = archText ? (archText + " · " + typeSummary) : typeSummary;
 
             blocks.push(
                 '<details class="level-card"' + openAttr + '>' +
                     '<summary>' +
                         '<span class="lvl-arrow">&#9654;</span>' +
                         '<span class="lvl-name">' + esc(lvl.level) + '</span>' +
-                        '<span class="lvl-arch">' + esc((lvl.archives || []).join(", ")) + '</span>' +
-                        '<span class="lvl-counts">' +
-                            (errCount > 0 ? '<span class="badge-err">' + errCount + ' error(s)</span>' : '') +
-                            (warnCount > 0 ? '<span class="badge-warn">' + warnCount + ' warning(s)</span>' : '') +
-                            (infoCount > 0 ? '<span class="badge-info">' + infoCount + ' info</span>' : '') +
-                        '</span>' +
+                        '<span class="lvl-arch">' + esc(metaInfo) + '</span>' +
+                        '<span class="lvl-counts">' + renderCountsBadges(errCount, warnCount, infoCount) + '</span>' +
                     '</summary>' +
-                    '<div class="diag-list">' + diagHtml + '</div>' +
+                    '<div class="diag-list">' + subHtml + '</div>' +
                 '</details>'
             );
         }
@@ -710,6 +1034,114 @@ function buildAuditReportHtml(report) {
                 : 'No findings match the current filter.') + '</div>';
         } else {
             root.innerHTML = blocks.join("");
+        }
+    }
+
+    function renderByCode(root) {
+        const byCode = new Map();
+        for (let li = 0; li < DATA.levels.length; li++) {
+            const lvl = DATA.levels[li];
+            for (let di = 0; di < lvl.diagnostics.length; di++) {
+                const d = lvl.diagnostics[di];
+                if (!matchesFilter(lvl, d)) continue;
+                const sk = sevKeyOf(d);
+                let grp = byCode.get(d.code);
+                if (!grp) {
+                    grp = { code: d.code, items: [], byLevel: new Map(), topSev: sk, sevs: new Set(), errors: 0, warnings: 0, infos: 0 };
+                    byCode.set(d.code, grp);
+                }
+                const item = { d, di, li, levelName: lvl.level };
+                grp.items.push(item);
+                grp.sevs.add(sk);
+                if (sk === "ERROR") grp.errors++;
+                else if (sk === "WARN") grp.warnings++;
+                else grp.infos++;
+                if (sevRank(sk) < sevRank(grp.topSev)) grp.topSev = sk;
+
+                let lRec = grp.byLevel.get(li);
+                if (!lRec) {
+                    lRec = { li, levelName: lvl.level, items: [], errors: 0, warnings: 0, infos: 0 };
+                    grp.byLevel.set(li, lRec);
+                }
+                lRec.items.push(item);
+                if (sk === "ERROR") lRec.errors++;
+                else if (sk === "WARN") lRec.warnings++;
+                else lRec.infos++;
+            }
+        }
+
+        if (byCode.size === 0) {
+            const noneSelected = !enabledSevs.ERROR && !enabledSevs.WARN && !enabledSevs.INFO;
+            root.innerHTML = '<div class="empty-state">' + (noneSelected
+                ? 'No severities selected &mdash; toggle Errors, Warnings, or Info above.'
+                : 'No findings match the current filter.') + '</div>';
+            return;
+        }
+
+        const sortedCodes = Array.from(byCode.values()).sort((a, b) => {
+            const sr = sevRank(a.topSev) - sevRank(b.topSev);
+            if (sr !== 0) return sr;
+            if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+            return a.code.localeCompare(b.code);
+        });
+
+        const blocks = [];
+        for (const grp of sortedCodes) {
+            const sevShort = grp.topSev === "ERROR" ? "ERR" : (grp.topSev === "WARN" ? "WARN" : "INFO");
+            const mixedSev = grp.sevs.size > 1;
+            const levelGroups = Array.from(grp.byLevel.values()).sort((a, b) => b.items.length - a.items.length || a.levelName.localeCompare(b.levelName));
+            const outerOpen = (sortedCodes.length <= 4 || Boolean(searchTerm) || selectedCodes.size > 0) ? " open" : "";
+
+            let bodyHtml = "";
+            if (levelGroups.length === 1) {
+                const onlyLvl = levelGroups[0];
+                const gk = "code:" + grp.code + ":" + onlyLvl.li;
+                bodyHtml = renderDiagRowsHtml(onlyLvl.items, gk, mixedSev, false);
+            } else {
+                const autoOpenSub = (grp.items.length <= 12 || levelGroups.length <= 2 || Boolean(searchTerm));
+                for (const lRec of levelGroups) {
+                    const gk = "code:" + grp.code + ":" + lRec.li;
+                    const subOpenAttr = autoOpenSub ? " open" : "";
+                    bodyHtml +=
+                        '<details class="code-subgroup"' + subOpenAttr + '>' +
+                            '<summary>' +
+                                '<span class="lvl-arrow">&#9654;</span>' +
+                                '<span class="sub-name">' + esc(lRec.levelName) + '</span>' +
+                                '<span class="sub-cnt">(' + lRec.items.length + ')</span>' +
+                                '<span class="lvl-counts">' + renderCountsBadges(lRec.errors, lRec.warnings, lRec.infos) + '</span>' +
+                            '</summary>' +
+                            '<div class="sub-rows">' + renderDiagRowsHtml(lRec.items, gk, mixedSev, false) + '</div>' +
+                        '</details>';
+                }
+            }
+
+            const scopeLabel = levelGroups.length === 1
+                ? ("in " + levelGroups[0].levelName)
+                : ("across " + levelGroups.length + " group(s)");
+
+            blocks.push(
+                '<details class="level-card"' + outerOpen + '>' +
+                    '<summary>' +
+                        '<span class="lvl-arrow">&#9654;</span>' +
+                        '<span class="sev-pill sev-' + esc(grp.topSev) + '">' + sevShort + '</span>' +
+                        '<span class="lvl-name">' + esc(grp.code) + '</span>' +
+                        '<span class="lvl-arch">' + esc(scopeLabel) + '</span>' +
+                        '<span class="lvl-counts">' + renderCountsBadges(grp.errors, grp.warnings, grp.infos) + '</span>' +
+                    '</summary>' +
+                    '<div class="diag-list">' + bodyHtml + '</div>' +
+                '</details>'
+            );
+        }
+        root.innerHTML = blocks.join("");
+    }
+
+    function renderResults() {
+        const root = document.getElementById("results-root");
+        if (!root) return;
+        if (viewMode === "code") {
+            renderByCode(root);
+        } else {
+            renderByLevel(root);
         }
     }
 
@@ -740,8 +1172,8 @@ function buildAuditReportHtml(report) {
         }
         const moreBtn = ev.target.closest(".btn-show-more");
         if (moreBtn) {
-            const li = Number(moreBtn.getAttribute("data-li"));
-            expandedLimits[li] = true;
+            const gk = moreBtn.getAttribute("data-gk");
+            if (gk) expandedLimits[gk] = true;
             renderResults();
         }
     });
@@ -757,6 +1189,7 @@ function buildAuditReportHtml(report) {
             enabledSevs[sev] = !enabledSevs[sev];
             syncFilterChips();
             saveUiState();
+            renderCodeFilterBar();
             renderResults();
         });
         chip.addEventListener("dblclick", () => {
@@ -770,16 +1203,19 @@ function buildAuditReportHtml(report) {
             }
             syncFilterChips();
             saveUiState();
+            renderCodeFilterBar();
             renderResults();
         });
     }
-    const crossChipEl = document.getElementById("chip-cross");
-    if (crossChipEl) {
-        crossChipEl.addEventListener("click", () => {
-            onlyCrossDeps = !onlyCrossDeps;
-            syncFilterChips();
-            saveUiState();
-            renderResults();
+    for (const vb of document.querySelectorAll(".view-btn[data-view]")) {
+        vb.addEventListener("click", () => {
+            const next = vb.getAttribute("data-view");
+            if (next === "level" || next === "code") {
+                viewMode = next;
+                syncFilterChips();
+                saveUiState();
+                renderResults();
+            }
         });
     }
 
@@ -796,10 +1232,10 @@ function buildAuditReportHtml(report) {
         vscode.postMessage({ type: "clearAuditProblems" });
     });
     document.getElementById("btn-expand").addEventListener("click", () => {
-        for (const el of document.querySelectorAll("#results-root details.level-card")) el.open = true;
+        for (const el of document.querySelectorAll("#results-root details")) el.open = true;
     });
     document.getElementById("btn-collapse").addEventListener("click", () => {
-        for (const el of document.querySelectorAll("#results-root details.level-card")) el.open = false;
+        for (const el of document.querySelectorAll("#results-root details")) el.open = false;
     });
     document.getElementById("btn-md").addEventListener("click", () => {
         vscode.postMessage({ type: "exportMarkdown" });
@@ -807,6 +1243,7 @@ function buildAuditReportHtml(report) {
 
     syncFilterChips();
     renderDeps();
+    renderCodeFilterBar();
     renderResults();
     restoreScroll();
 })();
