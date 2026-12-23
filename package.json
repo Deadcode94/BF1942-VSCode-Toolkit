@@ -2,7 +2,7 @@
     "name": "bf1942-toolkit",
     "displayName": "Battlefield 1942 Toolkit",
     "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts, sound scripts, and shaders.",
-    "version": "0.7.0",
+    "version": "0.8.0",
     "publisher": "local-dev",
     "license": "MIT",
     "engines": {
@@ -467,6 +467,86 @@
                 "icon": {
                     "light": "./icons/tab-rfa.svg",
                     "dark": "./icons/tab-rfa.svg"
+                }
+            },
+            {
+                "id": "bf1942-sm",
+                "aliases": [
+                    "BF1942 StandardMesh"
+                ],
+                "extensions": [
+                    ".sm"
+                ],
+                "icon": {
+                    "light": "./icons/lang-sm.svg",
+                    "dark": "./icons/lang-sm.svg"
+                }
+            },
+            {
+                "id": "bf1942-tm",
+                "aliases": [
+                    "BF1942 TreeMesh"
+                ],
+                "extensions": [
+                    ".tm"
+                ],
+                "icon": {
+                    "light": "./icons/lang-tm.svg",
+                    "dark": "./icons/lang-tm.svg"
+                }
+            },
+            {
+                "id": "bf1942-rcm",
+                "aliases": [
+                    "BF1942 CubeMap"
+                ],
+                "extensions": [
+                    ".rcm"
+                ],
+                "icon": {
+                    "light": "./icons/lang-rcm.svg",
+                    "dark": "./icons/lang-rcm.svg"
+                }
+            },
+            {
+                "id": "bf1942-anim",
+                "aliases": [
+                    "BF1942 Skeleton / Skin / Animation"
+                ],
+                "extensions": [
+                    ".ske",
+                    ".skn",
+                    ".baf"
+                ],
+                "icon": {
+                    "light": "./icons/lang-anim.svg",
+                    "dark": "./icons/lang-anim.svg"
+                }
+            },
+            {
+                "id": "bf1942-raw",
+                "aliases": [
+                    "BF1942 Heightmap / MaterialMap"
+                ],
+                "extensions": [
+                    ".raw"
+                ],
+                "icon": {
+                    "light": "./icons/lang-raw.svg",
+                    "dark": "./icons/lang-raw.svg"
+                }
+            },
+            {
+                "id": "bf1942-bik",
+                "aliases": [
+                    "BF1942 Bink Media"
+                ],
+                "extensions": [
+                    ".bik"
+                ],
+                "icon": {
+                    "light": "./icons/lang-bik.svg",
+                    "dark": "./icons/lang-bik.svg"
                 }
             }
         ],

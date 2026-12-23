@@ -526,9 +526,11 @@ ${errorBlock}
         const tr = document.createElement("tr");
         const isImg = /\\.(?:dds|tga|bmp|png)$/i.test(it.p);
         const isWav = /\\.wav$/i.test(it.p);
-        const isMedia = !it.t && (isImg || isWav);
+        const isMesh = /\\.sm$/i.test(it.p);
+        const isMedia = !it.t && (isImg || isWav || isMesh);
         tr.className = (it.t || isMedia) ? "clickable" : "dim";
-        if (isImg) tr.title = "Click to preview image (" + it.p + ")";
+        if (isMesh) tr.title = "Click to preview 3D StandardMesh (" + it.p + ")";
+        else if (isImg) tr.title = "Click to preview image (" + it.p + ")";
         else if (isWav) tr.title = "Click to play WAV sound (" + it.p + ")";
         else tr.title = it.p;
 
@@ -563,7 +565,7 @@ ${errorBlock}
                 scrollLockUntil = Date.now() + 700;
                 if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
                 saveUiState();
-                vscode.postMessage({ type: "previewMember", member: it.p, kind: isWav ? "audio" : "image" });
+                vscode.postMessage({ type: "previewMember", member: it.p, kind: isMesh ? "mesh" : (isWav ? "audio" : "image") });
             });
         }
         return tr;
@@ -1414,7 +1416,8 @@ ${errorBlock}
         const tr = document.createElement("tr");
         const isImg = /\\.(?:dds|tga|bmp|png)$/i.test(e.p);
         const isWav = /\\.wav$/i.test(e.p);
-        const isMedia = !e.t && (isImg || isWav);
+        const isMesh = /\\.sm$/i.test(e.p);
+        const isMedia = !e.t && (isImg || isWav || isMesh);
         if (e.t) {
             tr.className = "clickable";
             tr.title = "Open winning VFS version from " + e.wr + " (" + e.p + ")";
@@ -1427,13 +1430,13 @@ ${errorBlock}
             });
         } else if (isMedia) {
             tr.className = "clickable";
-            tr.title = (isWav ? "Play WAV sound from " : "Preview image from ") + e.wr + " (" + e.p + ")";
+            tr.title = (isMesh ? "Preview 3D mesh from " : (isWav ? "Play WAV sound from " : "Preview image from ")) + e.wr + " (" + e.p + ")";
             tr.addEventListener("click", () => {
                 savedScrollY = tableWrap.scrollTop || savedScrollY;
                 scrollLockUntil = Date.now() + 700;
                 if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
                 saveUiState();
-                vscode.postMessage({ type: "previewMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p, kind: isWav ? "audio" : "image" });
+                vscode.postMessage({ type: "previewMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p, kind: isMesh ? "mesh" : (isWav ? "audio" : "image") });
             });
         } else {
             tr.className = "dim";

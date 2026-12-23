@@ -1,5 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <rect x="1.5" y="2" width="13" height="12" rx="2" fill="#a855f7"/>
-  <path fill="#ffffff" d="M8 3.6l4.4 7.8H3.6L8 3.6z"/>
-  <path fill="#e9d5ff" d="M8 3.6l4.4 7.8H8V3.6z"/>
+  <!-- 3D shaded material / shader sphere -->
+  <defs>
+    <radialGradient id="matSphere" cx="35%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#f3e8ff"/>
+      <stop offset="35%" stop-color="#c084fc"/>
+      <stop offset="78%" stop-color="#7e22ce"/>
+      <stop offset="100%" stop-color="#3b0764"/>
+    </radialGradient>
+  </defs>
+  <circle cx="8" cy="8" r="6.5" fill="url(#matSphere)"/>
+  <!-- Subtle latitude/longitude shader grid lines -->
+  <ellipse cx="8" cy="8" rx="6.4" ry="2.2" fill="none" stroke="#ffffff" stroke-opacity="0.32" stroke-width="0.7"/>
+  <ellipse cx="8" cy="8" rx="2.4" ry="6.4" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="0.7"/>
+  <!-- Crisp specular highlight -->
+  <ellipse cx="5.7" cy="5.2" rx="1.6" ry="1.1" transform="rotate(-28 5.7 5.2)" fill="#ffffff" fill-opacity="0.78"/>
 </svg>

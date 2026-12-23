@@ -18,11 +18,37 @@ const EXPLORER_DIAG_SCHEME = "bf1942-explorer-diag";
 const SKIP_DISK_DIRS = new Set([".git", ".vscode", ".cache", "node_modules", "__pycache__", "builds"]);
 
 function isPreviewableMedia(filePath) {
-    return /\.(?:dds|tga|bmp|png|wav)$/i.test(String(filePath || ""));
+    return /\.(?:dds|tga|bmp|png|wav|sm)$/i.test(String(filePath || ""));
 }
 
 function isAudioPath(filePath) {
     return /\.wav$/i.test(String(filePath || ""));
+}
+
+function isMeshPath(filePath) {
+    return /\.sm$/i.test(String(filePath || ""));
+}
+
+function getCustomBfFileIconUri(vscode, filePath) {
+    const ext = path.extname(String(filePath || "")).toLowerCase();
+    const map = {
+        ".con": "lang-con.svg",
+        ".inc": "lang-con.svg",
+        ".ssc": "lang-ssc.svg",
+        ".rs": "lang-rs.svg",
+        ".rfa": "tab-rfa.svg",
+        ".sm": "lang-sm.svg",
+        ".tm": "lang-tm.svg",
+        ".rcm": "lang-rcm.svg",
+        ".ske": "lang-anim.svg",
+        ".skn": "lang-anim.svg",
+        ".baf": "lang-anim.svg",
+        ".raw": "lang-raw.svg",
+        ".bik": "lang-bik.svg"
+    };
+    const file = map[ext];
+    if (!file) return null;
+    return vscode.Uri.file(path.resolve(__dirname, "..", "icons", file));
 }
 
 function findDirCaseInsensitive(parentDir, name) {
@@ -655,12 +681,14 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             item.id = node.id;
             item.label = node.label;
             item.contextValue = "diskFile";
+            const customIcon = getCustomBfFileIconUri(vscode, node.fsPath);
+            if (customIcon) item.iconPath = customIcon;
             if (isPreviewableMedia(node.fsPath)) {
                 item.command = {
                     command: "bf1942.previewAsset",
-                    title: "Preview Media",
+                    title: isMeshPath(node.fsPath) ? "Preview 3D Mesh" : "Preview Media",
                     arguments: [{
-                        kind: isAudioPath(node.fsPath) ? "audio" : "image",
+                        kind: isMeshPath(node.fsPath) ? "mesh" : (isAudioPath(node.fsPath) ? "audio" : "image"),
                         absPath: node.fsPath,
                         rfaPath: "",
                         rfaMember: "",
@@ -691,8 +719,9 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             item.contextValue = "rfaFile";
             const isText = isTextMemberPath(node.rawPath);
             const isMedia = !isText && isPreviewableMedia(node.rawPath);
+            const customIcon = getCustomBfFileIconUri(vscode, node.rawPath);
             if (isText) {
-                item.iconPath = new vscode.ThemeIcon("file-code");
+                item.iconPath = customIcon || new vscode.ThemeIcon("file-code");
                 item.command = {
                     command: "bf1942.openRfaLink",
                     title: "Open Packed File",
@@ -704,12 +733,12 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                     }]
                 };
             } else if (isMedia) {
-                item.iconPath = new vscode.ThemeIcon(isAudioPath(node.rawPath) ? "unmute" : "file-media");
+                item.iconPath = customIcon || new vscode.ThemeIcon(isAudioPath(node.rawPath) ? "unmute" : "file-media");
                 item.command = {
                     command: "bf1942.previewAsset",
-                    title: "Preview Packed Asset",
+                    title: isMeshPath(node.rawPath) ? "Preview 3D Mesh" : "Preview Packed Asset",
                     arguments: [{
-                        kind: isAudioPath(node.rawPath) ? "audio" : "image",
+                        kind: isMeshPath(node.rawPath) ? "mesh" : (isAudioPath(node.rawPath) ? "audio" : "image"),
                         rfaPath: node.rfaPath,
                         rfaMember: node.rawPath,
                         absPath: "",
@@ -721,7 +750,7 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                     }]
                 };
             } else {
-                item.iconPath = new vscode.ThemeIcon("file-binary");
+                item.iconPath = customIcon || new vscode.ThemeIcon("file-binary");
             }
             return item;
         }

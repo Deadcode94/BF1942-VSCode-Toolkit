@@ -4955,7 +4955,111 @@ function createVfsController(vscode, context) {
         return null;
     }
 
-    const mediaPreview = createMediaPreviewController(vscode, readAssetBinaryBytes);
+    async function resolveRsForMesh(payload) {
+        if (!payload || typeof payload !== "object") return null;
+        // 1. Disk sibling .rs
+        if (payload.absPath) {
+            const rsCand = payload.absPath.replace(/\.sm$/i, ".rs");
+            if (rsCand !== payload.absPath && fs.existsSync(rsCand)) {
+                try {
+                    const text = await fs.promises.readFile(rsCand, "utf8");
+                    return { text, rsPayload: { absPath: rsCand, rfaPath: "", rfaMember: "", layer: payload.layer || "DISK", line: 1 } };
+                } catch (_e) { /* ignore */ }
+            }
+        }
+        // 2. Same .rfa archive sibling .rs
+        if (payload.rfaPath && payload.rfaMember) {
+            const rsMember = payload.rfaMember.replace(/\.sm$/i, ".rs");
+            if (rsMember !== payload.rfaMember) {
+                const buf = await readAssetBinaryBytes({ rfaPath: payload.rfaPath, rfaMember: rsMember });
+                if (buf && buf.length > 0) {
+                    return {
+                        text: buf.toString("utf8"),
+                        rsPayload: { absPath: "", rfaPath: payload.rfaPath, rfaMember: rsMember, layer: payload.layer || "LEVEL", line: 1 }
+                    };
+                }
+            }
+        }
+        // 3. Fallback via indexed VFS text files
+        const textFiles = (state.symbols && state.symbols.vfs_files) || {};
+        const rfaTable = (state.symbols && Array.isArray(state.symbols.rfa_table)) ? state.symbols.rfa_table : [];
+        const rel = String(payload.relPath || payload.rfaMember || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+        const stripped = rel.replace(/^bf1942\/levels\/[^/]+\//i, "");
+        const baseName = path.posix.basename(stripped);
+        const rsCands = [
+            stripped.replace(/\.sm$/i, ".rs"),
+            rel.replace(/\.sm$/i, ".rs"),
+            `standardmesh/${baseName.replace(/\.sm$/i, ".rs")}`
+        ];
+        for (const rc of rsCands) {
+            const rec = textFiles[rc];
+            if (!rec || !Array.isArray(rec) || rec.length < 4) continue;
+            const [layer, absPath, rfaIdx, rfaMem] = rec;
+            const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+            const buf = await readAssetBinaryBytes({ absPath, rfaPath, rfaMember: rfaMem });
+            if (buf && buf.length > 0) {
+                return {
+                    text: buf.toString("utf8"),
+                    rsPayload: { absPath: absPath || "", rfaPath, rfaMember: rfaMem || "", layer: layer || "RFA", line: 1 }
+                };
+            }
+        }
+        return null;
+    }
+
+    async function resolveTextureForRs(texPath, meshPayload) {
+        if (!texPath) return null;
+        // 1. Try indexed VFS first (covers level Textures/, Texture.rfa, mod overlays, etc.)
+        const hit = findRsTextureAsset(state.symbols, `texture "${texPath}"`, 10);
+        if (hit && (hit.absPath || (hit.rfaPath && hit.rfaMember))) {
+            const buf = await readAssetBinaryBytes(hit);
+            if (buf && buf.length > 0) {
+                return { buf, name: hit.rfaMember || hit.absPath || texPath };
+            }
+        }
+        // 2. Disk fallback relative to unpacked level/mod root (works even before symbols finish indexing)
+        const clean = String(texPath).replace(/\\/g, "/").replace(/^\/+/, "");
+        const noExt = clean.replace(/\.(?:dds|tga|bmp|png)$/i, "");
+        const stripped = noExt.replace(/^(?:\.\.\/)*bf1942\/levels\/[^/]+\//i, "");
+        const relExts = [];
+        for (const stem of new Set([stripped, noExt, `texture/${stripped}`, `textures/${stripped}`, `texture/${path.posix.basename(stripped)}`, `textures/${path.posix.basename(stripped)}`])) {
+            relExts.push(`${stem}.dds`, `${stem}.tga`);
+        }
+        const searchRoots = [];
+        if (meshPayload && meshPayload.absPath) {
+            const lvl = detectLevelRoot(meshPayload.absPath);
+            if (lvl) searchRoots.push(lvl.levelDir);
+            const mod = detectUnpackedModRoot(meshPayload.absPath);
+            if (mod) searchRoots.push(mod.modRoot);
+        }
+        if (state.currentLevelDir) searchRoots.push(state.currentLevelDir);
+        if (state.currentModRoot) searchRoots.push(state.currentModRoot);
+
+        for (const root of new Set(searchRoots)) {
+            for (const rel of relExts) {
+                const segs = rel.split("/").filter(Boolean);
+                let cur = root;
+                let ok = true;
+                for (let i = 0; i < segs.length; i++) {
+                    const hitPath = findEntryCaseInsensitive(cur, segs[i], i < segs.length - 1);
+                    if (!hitPath) { ok = false; break; }
+                    cur = hitPath;
+                }
+                if (ok && fs.existsSync(cur)) {
+                    try {
+                        const buf = await fs.promises.readFile(cur);
+                        if (buf && buf.length > 0) return { buf, name: cur };
+                    } catch (_e) { /* continue */ }
+                }
+            }
+        }
+        return null;
+    }
+
+    const mediaPreview = createMediaPreviewController(vscode, readAssetBinaryBytes, {
+        resolveRsForMesh,
+        resolveTextureForRs
+    });
     const subCmdPreviewAsset = vscode.commands.registerCommand("bf1942.previewAsset", async (arg) => {
         if (!arg || typeof arg !== "object") return;
         await mediaPreview.openPreview(arg);
@@ -4967,6 +5071,10 @@ function createVfsController(vscode, context) {
 
     function isPreviewableAudioPath(p) {
         return /\.wav$/i.test(String(p || ""));
+    }
+
+    function isPreviewableMeshPath(p) {
+        return /\.sm$/i.test(String(p || ""));
     }
 
     function formatHoverThumbSection(thumb) {
@@ -5238,8 +5346,9 @@ function createVfsController(vscode, context) {
                 const assetPathHint = asset.rfaMember || asset.absPath || asset.relPath || "";
                 const canImg = !asset.isBinkVideo && isPreviewableImagePath(assetPathHint);
                 const canWav = isPreviewableAudioPath(assetPathHint);
+                const canMesh = isPreviewableMeshPath(assetPathHint);
                 const previewPayload = {
-                    kind: canWav ? "audio" : "image",
+                    kind: canMesh ? "mesh" : (canWav ? "audio" : "image"),
                     rfaPath: asset.rfaPath || "",
                     rfaMember: asset.rfaMember || "",
                     absPath: asset.absPath || "",
@@ -5279,6 +5388,7 @@ function createVfsController(vscode, context) {
                             : "\n\n*Streamed directly from disk via `TextureHandlerBink` (must remain loose outside `.rfa`).*";
                     }
                     const actions = [];
+                    if (canMesh) actions.push(`[Preview 3D Mesh (.sm)](command:bf1942.previewAsset?${previewArg})`);
                     if (rs) actions.push(`[Open Shader (.rs)](command:bf1942.openRfaLink?${rsOpenArg})`);
                     if (canImg) actions.push(`[Preview Full Image](command:bf1942.previewAsset?${previewArg})`);
                     else if (canWav) actions.push(`[▶ Play Sound](command:bf1942.previewAsset?${previewArg})`);
@@ -5303,6 +5413,7 @@ function createVfsController(vscode, context) {
                     }));
                     const revealArg = encodeURIComponent(JSON.stringify({ action: "reveal", rfaPath: asset.rfaPath }));
                     const actions = [];
+                    if (canMesh) actions.push(`[Preview 3D Mesh (.sm)](command:bf1942.previewAsset?${previewArg})`);
                     if (rs) actions.push(`[Open Shader (.rs)](command:bf1942.openRfaLink?${rsOpenArg})`);
                     if (canImg) actions.push(`[Preview Full Image](command:bf1942.previewAsset?${previewArg})`);
                     else if (canWav) actions.push(`[▶ Play Sound](command:bf1942.previewAsset?${previewArg})`);
@@ -5755,7 +5866,29 @@ function createVfsController(vscode, context) {
             if (!asset) return null;
             // Text scripts (.con/.inc/.ssc/.rcm/.rs) are opened directly in editor tabs by extractConFileLinks
             if (/\.(?:con|inc|ssc|rcm|rs)$/i.test(asset.relPath || "")) return null;
-            // Mesh with companion .rs shader: Ctrl+Click opens the .rs shader directly in an editor tab
+            const pathHint = asset.rfaMember || asset.absPath || asset.relPath || "";
+            // StandardMesh (.sm): Ctrl+Click opens the interactive 3D preview (which also links to companion .rs)
+            if (isPreviewableMeshPath(pathHint)) {
+                const previewArg = encodeURIComponent(JSON.stringify({
+                    kind: "mesh",
+                    rfaPath: asset.rfaPath || "",
+                    rfaMember: asset.rfaMember || "",
+                    absPath: asset.absPath || "",
+                    relPath: asset.relPath || "",
+                    layer: asset.layer || "",
+                    isLevelFolder: asset.layer === "LEVEL" && Boolean(curLvl),
+                    levelName: curLvl || "",
+                    modName: state.activeMod || "bf1942"
+                }));
+                const meshSrc = asset.rfaPath ? `${path.basename(asset.rfaPath)} :: ${asset.rfaMember}` : asset.absPath;
+                return {
+                    start: asset.start,
+                    end: asset.end,
+                    targetUri: vscode.Uri.parse(`command:bf1942.previewAsset?${previewArg}`),
+                    tooltip: `Preview 3D Mesh (.sm) — [${asset.layer}] ${meshSrc}${asset.companionRs ? " (+ .rs shader)" : ""}`
+                };
+            }
+            // Mesh with companion .rs shader (non-.sm, e.g. .tm): Ctrl+Click opens the .rs shader directly
             if (asset.companionRs) {
                 const rs = asset.companionRs;
                 const rsUri = entryToVsCodeUri(rs);
@@ -5770,7 +5903,6 @@ function createVfsController(vscode, context) {
                     };
                 }
             }
-            const pathHint = asset.rfaMember || asset.absPath || asset.relPath || "";
             if (!asset.isBinkVideo && (isPreviewableImagePath(pathHint) || isPreviewableAudioPath(pathHint))) {
                 const isWav = isPreviewableAudioPath(pathHint);
                 const previewArg = encodeURIComponent(JSON.stringify({

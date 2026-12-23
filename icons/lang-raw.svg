@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- Terrain heightmap / materialmap icon for .raw -->
+  <rect x="1.5" y="2" width="13" height="12" rx="2" fill="#ca8a04"/>
+  <path fill="#fef08a" d="M2.6 12.2l3.1-4.8 2.2 2.7 2.5-4.3 3 6.4z"/>
+  <path fill="none" stroke="#854d0e" stroke-width="0.9" d="M2.6 10.6h10.8M2.6 8.4h10.8" stroke-opacity="0.35"/>
+</svg>
