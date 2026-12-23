@@ -18,6 +18,21 @@ function formatBytes(bytes) {
     return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function packFloat32B64(arr) {
+    const f32 = arr instanceof Float32Array ? arr : new Float32Array(arr || []);
+    return Buffer.from(f32.buffer, f32.byteOffset, f32.byteLength).toString("base64");
+}
+
+function packIndicesB64(arr, maxVert) {
+    const list = arr || [];
+    const use32 = maxVert > 65535 || list.some((v) => v > 65535);
+    const typed = use32 ? new Uint32Array(list) : new Uint16Array(list);
+    return {
+        idxB64: Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength).toString("base64"),
+        idx32: use32 ? 1 : 0
+    };
+}
+
 /**
  * Build a self-contained zero-dependency WebGL 1.0 3D StandardMesh (.sm) preview webview HTML.
  */
@@ -38,10 +53,39 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         ? `<button class="btn" id="btn-reveal" title="Reveal in OS file explorer">Reveal</button>`
         : "";
 
-    const allLods = [
+    const rawLods = [
         ...(meshData.lods || []),
         ...(meshData.shadowLods || [])
     ];
+    const compactLods = rawLods.map((lod) => ({
+        label: lod.label,
+        totalVertices: lod.totalVertices,
+        totalTriangles: lod.totalTriangles,
+        materials: (lod.materials || []).map((m) => {
+            const idxPack = packIndicesB64(m.indices, m.numVertices || 0);
+            return {
+                name: m.name,
+                numVertices: m.numVertices,
+                numTriangles: m.numTriangles,
+                posB64: packFloat32B64(m.positions),
+                normB64: packFloat32B64(m.normals),
+                uvB64: packFloat32B64(m.uvs),
+                idxB64: idxPack.idxB64,
+                idx32: idxPack.idx32
+            };
+        })
+    }));
+    const compactCols = (meshData.collisionMeshes || []).map((c) => {
+        const idxPack = packIndicesB64(c.indices, c.numVertices || 0);
+        return {
+            numVertices: c.numVertices,
+            numTriangles: c.numTriangles,
+            posB64: packFloat32B64(c.positions),
+            idxB64: idxPack.idxB64,
+            idx32: idxPack.idx32
+        };
+    });
+
     const dims = meshData.dimensions || [0, 0, 0];
     const scenePayload = {
         version: meshData.version,
@@ -49,17 +93,17 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         center: meshData.center,
         radius: meshData.radius,
         dimensions: dims,
-        lods: allLods,
-        collisionMeshes: meshData.collisionMeshes || [],
+        lods: compactLods,
+        collisionMeshes: compactCols,
         materials: (rsInfo && rsInfo.materials) || {},
         textures: (rsInfo && rsInfo.textures) || {}
     };
     const safeJson = JSON.stringify(scenePayload).replace(/</g, "\\u003c");
 
-    const lodButtonsHtml = allLods.map((l, idx) =>
+    const lodButtonsHtml = rawLods.map((l, idx) =>
         `<button class="btn btn-sm${idx === 0 ? " active" : ""}" data-lod="${idx}">${escapeHtml(l.label)}</button>`
     ).join("");
-    const colCount = (meshData.collisionMeshes || []).length;
+    const colCount = compactCols.length;
     const colBtnHtml = colCount > 0
         ? `<button class="btn btn-sm" id="btn-col" title="Toggle Collision Mesh overlay (${colCount} mesh${colCount > 1 ? "es" : ""})">COL (${colCount})</button>`
         : "";
@@ -186,7 +230,7 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         <button class="btn" id="btn-bbox" title="Toggle bounding box">BBox</button>
         <button class="btn active" id="btn-grid" title="Toggle ground grid & axes">Grid</button>
         <button class="btn" id="btn-reset" title="Reset orbit camera">Reset</button>
-        ${allLods.length > 1 ? `<span class="sep"></span><span id="lod-group" class="controls">${lodButtonsHtml}</span>` : ""}
+        ${rawLods.length > 1 ? `<span class="sep"></span><span id="lod-group" class="controls">${lodButtonsHtml}</span>` : ""}
         <span class="sep"></span>
         ${rsBtn}${locateBtn}${revealBtn}
     </div>
@@ -356,39 +400,60 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         img.src = dataUri;
     }
 
-    function flipZArray(arr) {
-        const out = new Float32Array(arr.length);
-        for (let i = 0; i < arr.length; i += 3) {
-            out[i] = arr[i];
-            out[i + 1] = arr[i + 1];
-            out[i + 2] = -arr[i + 2];
-        }
+    function b64ToBytes(b64) {
+        if (!b64) return new Uint8Array(0);
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
         return out;
+    }
+    function b64ToFloat32(b64) {
+        const bytes = b64ToBytes(b64);
+        return new Float32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 4));
+    }
+    function b64ToIndices(b64, is32) {
+        const bytes = b64ToBytes(b64);
+        return is32
+            ? new Uint32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 4))
+            : new Uint16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+    }
+
+    function flipZInPlace(f32) {
+        for (let i = 2; i < f32.length; i += 3) f32[i] = -f32[i];
+        return f32;
     }
 
     function buildWireIndices(triIndices) {
         const edgeSet = new Set();
         const out = [];
+        let maxIdx = 0;
+        for (let i = 0; i < triIndices.length; i++) {
+            if (triIndices[i] > maxIdx) maxIdx = triIndices[i];
+        }
+        const stride = maxIdx + 1;
         for (let i = 0; i + 2 < triIndices.length; i += 3) {
             const a = triIndices[i], b = triIndices[i + 1], c = triIndices[i + 2];
-            const pairs = [[a, b], [b, c], [c, a]];
-            for (const [u, v] of pairs) {
-                const k = u < v ? (u + ":" + v) : (v + ":" + u);
-                if (!edgeSet.has(k)) {
-                    edgeSet.add(k);
-                    out.push(u, v);
-                }
-            }
+            const e1 = a < b ? (a * stride + b) : (b * stride + a);
+            if (!edgeSet.has(e1)) { edgeSet.add(e1); out.push(a, b); }
+            const e2 = b < c ? (b * stride + c) : (c * stride + b);
+            if (!edgeSet.has(e2)) { edgeSet.add(e2); out.push(b, c); }
+            const e3 = c < a ? (c * stride + a) : (a * stride + c);
+            if (!edgeSet.has(e3)) { edgeSet.add(e3); out.push(c, a); }
         }
-        return out;
+        return maxIdx > 65535 ? new Uint32Array(out) : new Uint16Array(out);
     }
 
-    function makeIndexBuffer(indices) {
-        const use32 = Boolean(extUint) && indices.some((v) => v > 65535);
+    function makeIndexBuffer(typedOrArr) {
+        const isTyped32 = typedOrArr instanceof Uint32Array;
+        const isTyped16 = typedOrArr instanceof Uint16Array;
+        const use32 = Boolean(extUint) && (isTyped32 || (!isTyped16 && typedOrArr.some((v) => v > 65535)));
+        const data = use32
+            ? (isTyped32 ? typedOrArr : new Uint32Array(typedOrArr))
+            : (isTyped16 ? typedOrArr : new Uint16Array(typedOrArr));
         const buf = gl.createBuffer();
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buf);
-        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, use32 ? new Uint32Array(indices) : new Uint16Array(indices), gl.STATIC_DRAW);
-        return { buf, count: indices.length, type: use32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data, gl.STATIC_DRAW);
+        return { buf, count: data.length, type: use32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
     }
 
     // --- Build GPU buffers for all LODs ---
@@ -396,23 +461,24 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         const mats = (lod.materials || []).map((m) => {
             const posBuf = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-            gl.bufferData(gl.ARRAY_BUFFER, flipZArray(m.positions), gl.STATIC_DRAW);
+            gl.bufferData(gl.ARRAY_BUFFER, flipZInPlace(b64ToFloat32(m.posB64)), gl.STATIC_DRAW);
 
             const normBuf = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
-            gl.bufferData(gl.ARRAY_BUFFER, flipZArray(m.normals), gl.STATIC_DRAW);
+            gl.bufferData(gl.ARRAY_BUFFER, flipZInPlace(b64ToFloat32(m.normB64)), gl.STATIC_DRAW);
 
             const uvBuf = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
-            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(m.uvs), gl.STATIC_DRAW);
+            gl.bufferData(gl.ARRAY_BUFFER, b64ToFloat32(m.uvB64), gl.STATIC_DRAW);
 
-            // Flip triangle winding to match Z negation
-            const flippedIdx = [];
-            for (let i = 0; i + 2 < m.indices.length; i += 3) {
-                flippedIdx.push(m.indices[i], m.indices[i + 2], m.indices[i + 1]);
+            // Flip triangle winding in place to match Z negation
+            const flippedIdx = b64ToIndices(m.idxB64, m.idx32);
+            for (let i = 0; i + 2 < flippedIdx.length; i += 3) {
+                const tmp = flippedIdx[i + 1];
+                flippedIdx[i + 1] = flippedIdx[i + 2];
+                flippedIdx[i + 2] = tmp;
             }
             const triIdx = makeIndexBuffer(flippedIdx);
-            const wireIdx = makeIndexBuffer(buildWireIndices(flippedIdx));
 
             const rsMat = (SCENE.materials && SCENE.materials[String(m.name || "").toLowerCase()]) || null;
             const texKey = rsMat && rsMat.textureKey ? rsMat.textureKey : "";
@@ -421,7 +487,9 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
                 name: m.name,
                 numVertices: m.numVertices,
                 numTriangles: m.numTriangles,
-                posBuf, normBuf, uvBuf, triIdx, wireIdx,
+                posBuf, normBuf, uvBuf, triIdx,
+                _triSrc: flippedIdx,
+                wireIdx: null,
                 rsMat, glTex,
                 diffuse: (rsMat && rsMat.diffuse) || [0.76, 0.78, 0.82],
                 transparent: Boolean(rsMat && rsMat.transparent),
@@ -432,7 +500,7 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         return { label: lod.label, totalVertices: lod.totalVertices, totalTriangles: lod.totalTriangles, materials: mats };
     });
 
-    // --- Collision Mesh Wireframes ---
+    // --- Collision Mesh Wireframes (lazy-built on first COL toggle) ---
     const colColors = [
         [0.15, 0.88, 0.95, 0.9],
         [0.98, 0.72, 0.15, 0.9],
@@ -441,9 +509,8 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
     const gpuCols = (SCENE.collisionMeshes || []).map((c, idx) => {
         const posBuf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, flipZArray(c.positions), gl.STATIC_DRAW);
-        const wireIdx = makeIndexBuffer(buildWireIndices(c.indices));
-        return { posBuf, wireIdx, color: colColors[idx % colColors.length] };
+        gl.bufferData(gl.ARRAY_BUFFER, flipZInPlace(b64ToFloat32(c.posB64)), gl.STATIC_DRAW);
+        return { posBuf, _idxB64: c.idxB64, _idx32: c.idx32, wireIdx: null, color: colColors[idx % colColors.length] };
     });
 
     // --- Bounding Box + Ground Grid Buffers ---
@@ -618,7 +685,11 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
                 gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
                 gl.enable(gl.POLYGON_OFFSET_FILL);
                 for (const m of lod.materials) {
-                    if (m.wireIdx.count === 0) continue;
+                    if (!m.wireIdx && m._triSrc) {
+                        m.wireIdx = makeIndexBuffer(buildWireIndices(m._triSrc));
+                        m._triSrc = null;
+                    }
+                    if (!m.wireIdx || m.wireIdx.count === 0) continue;
                     gl.bindBuffer(gl.ARRAY_BUFFER, m.posBuf);
                     gl.enableVertexAttribArray(lPos);
                     gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
@@ -638,6 +709,11 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             gl.enable(gl.BLEND);
             gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
             for (const c of gpuCols) {
+                if (!c.wireIdx && c._idxB64) {
+                    c.wireIdx = makeIndexBuffer(buildWireIndices(b64ToIndices(c._idxB64, c._idx32)));
+                    c._idxB64 = null;
+                }
+                if (!c.wireIdx || c.wireIdx.count === 0) continue;
                 gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), c.color[0], c.color[1], c.color[2], c.color[3]);
                 gl.bindBuffer(gl.ARRAY_BUFFER, c.posBuf);
                 gl.enableVertexAttribArray(lPos);

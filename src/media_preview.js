@@ -528,12 +528,57 @@ function buildErrorHtml(title, message) {
 <body><h3>${escapeHtml(title)}</h3><div class="err">${escapeHtml(message)}</div></body></html>`;
 }
 
+function buildLoadingHtml(title, subtitle) {
+    return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8" /><title>${escapeHtml(title)}</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: var(--vscode-font-family, sans-serif);
+    color: var(--vscode-foreground, #ccc);
+    background: var(--vscode-editor-background, #1e1e1e);
+    display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 10px;
+  }
+  .spin {
+    width: 24px; height: 24px; border-radius: 50%;
+    border: 2.5px solid rgba(128,128,128,0.28);
+    border-top-color: var(--vscode-progressBar-background, #0e70c0);
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .lbl { font-size: 13px; font-weight: 600; }
+  .sub { font-size: 11.5px; color: var(--vscode-descriptionForeground, #999); }
+</style></head>
+<body>
+  <div class="spin"></div>
+  <div class="lbl">${escapeHtml(title)}</div>
+  <div class="sub">${escapeHtml(subtitle || "Loading asset...")}</div>
+</body></html>`;
+}
+
 function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHooks = null) {
     let previewPanel = null;
+    let panelDisposed = true;
+    let loadSeq = 0;
     let currentPayload = null;
     let currentRsPayload = null;
     const thumbCache = new Map();
     const MAX_THUMB_CACHE = 64;
+
+    function isPanelAlive(panel, seq) {
+        return Boolean(panel && !panelDisposed && panel === previewPanel && seq === loadSeq);
+    }
+
+    function safeSetHtml(panel, seq, html) {
+        if (!isPanelAlive(panel, seq)) return false;
+        try {
+            panel.webview.html = html;
+            return true;
+        } catch (_err) {
+            return false;
+        }
+    }
 
     function getCacheKey(payload) {
         if (!payload) return "";
@@ -603,11 +648,16 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
 
     function ensurePanel(title, iconName = "tab-media.svg") {
         const iconUri = vscode.Uri.file(path.resolve(__dirname, "..", "icons", iconName));
-        if (previewPanel) {
-            previewPanel.title = title;
-            previewPanel.iconPath = iconUri;
-            previewPanel.reveal(vscode.ViewColumn.Beside, true);
-            return previewPanel;
+        if (previewPanel && !panelDisposed) {
+            try {
+                previewPanel.title = title;
+                previewPanel.iconPath = iconUri;
+                previewPanel.reveal(vscode.ViewColumn.Beside, true);
+                return previewPanel;
+            } catch (_err) {
+                previewPanel = null;
+                panelDisposed = true;
+            }
         }
         previewPanel = vscode.window.createWebviewPanel(
             "bf1942.mediaPreview",
@@ -615,11 +665,14 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
             { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
             { enableScripts: true, retainContextWhenHidden: false }
         );
+        panelDisposed = false;
         previewPanel.iconPath = iconUri;
         previewPanel.onDidDispose(() => {
+            panelDisposed = true;
             previewPanel = null;
             currentPayload = null;
             currentRsPayload = null;
+            loadSeq++;
         });
         previewPanel.webview.onDidReceiveMessage(async (msg) => {
             if (!msg || !currentPayload) return;
@@ -649,6 +702,7 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
 
     async function openPreview(payload) {
         if (!payload || typeof payload !== "object") return;
+        const mySeq = ++loadSeq;
         currentPayload = payload;
         currentRsPayload = null;
         const fileName = path.posix.basename(String(payload.rfaMember || payload.relPath || payload.absPath || "Asset").replace(/\\/g, "/"));
@@ -656,81 +710,92 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         const kind = payload.kind || (lowName.endsWith(".sm") ? "mesh" : (lowName.endsWith(".wav") ? "audio" : "image"));
         const isMesh = kind === "mesh" || lowName.endsWith(".sm");
         const panel = ensurePanel(isMesh ? `3D Mesh: ${fileName}` : `Preview: ${fileName}`, isMesh ? "lang-sm.svg" : "tab-media.svg");
+        safeSetHtml(panel, mySeq, buildLoadingHtml(fileName, isMesh ? "Parsing 3D mesh & resolving materials..." : "Loading asset..."));
 
         let raw = null;
         try {
             raw = await readAssetBytesFn(payload);
         } catch (err) {
-            panel.webview.html = buildErrorHtml(fileName, `Failed to read asset: ${err && err.message ? err.message : String(err)}`);
+            safeSetHtml(panel, mySeq, buildErrorHtml(fileName, `Failed to read asset: ${err && err.message ? err.message : String(err)}`));
             return;
         }
+        if (!isPanelAlive(panel, mySeq)) return;
         if (!raw || !Buffer.isBuffer(raw) || raw.length === 0) {
-            panel.webview.html = buildErrorHtml(fileName, "Could not load asset bytes (ensure RFA engine is configured if reading from .rfa).");
+            safeSetHtml(panel, mySeq, buildErrorHtml(fileName, "Could not load asset bytes (ensure RFA engine is configured if reading from .rfa)."));
             return;
         }
 
         if (isMesh) {
             const meshData = parseStandardMesh(raw);
             if (!meshData.ok) {
-                panel.webview.html = buildErrorHtml(fileName, meshData.error || "Unsupported StandardMesh (.sm) format.");
+                safeSetHtml(panel, mySeq, buildErrorHtml(fileName, meshData.error || "Unsupported StandardMesh (.sm) format."));
                 return;
             }
             const rsInfo = { materials: {}, textures: {}, rsPayload: null };
             if (meshCompanionHooks && typeof meshCompanionHooks.resolveRsForMesh === "function") {
                 try {
                     const rsRes = await meshCompanionHooks.resolveRsForMesh(payload);
+                    if (!isPanelAlive(panel, mySeq)) return;
                     if (rsRes && rsRes.text) {
                         rsInfo.rsPayload = rsRes.rsPayload || null;
                         currentRsPayload = rsInfo.rsPayload;
                         const parsedMats = parseRsMaterials(rsRes.text);
                         rsInfo.materials = parsedMats;
                         if (typeof meshCompanionHooks.resolveTextureForRs === "function") {
-                            const seenTex = new Map();
+                            // Deduplicate unique texture paths and resolve with bounded concurrency
+                            const byTexKey = new Map();
                             for (const mat of Object.values(parsedMats)) {
                                 const rawTex = String(mat.texture || "").trim();
                                 if (!rawTex) continue;
                                 const texKey = rawTex.toLowerCase();
-                                if (seenTex.has(texKey)) {
-                                    if (seenTex.get(texKey)) mat.textureKey = texKey;
-                                    continue;
-                                }
-                                seenTex.set(texKey, false);
-                                try {
-                                    const texRes = await meshCompanionHooks.resolveTextureForRs(rawTex, payload);
-                                    if (texRes && Buffer.isBuffer(texRes.buf) && texRes.buf.length > 0 && texRes.buf.length <= 16 * 1024 * 1024) {
-                                        const dec = decodeImageToPng(texRes.buf, texRes.name || rawTex, { maxDim: 512 });
-                                        if (dec && dec.ok && dec.pngBase64) {
-                                            rsInfo.textures[texKey] = `data:image/png;base64,${dec.pngBase64}`;
-                                            mat.textureKey = texKey;
-                                            seenTex.set(texKey, true);
-                                        }
-                                    }
-                                } catch (_texErr) { /* skip broken texture gracefully */ }
+                                if (!byTexKey.has(texKey)) byTexKey.set(texKey, { rawTex, mats: [] });
+                                byTexKey.get(texKey).mats.push(mat);
                             }
+                            const queue = Array.from(byTexKey.entries());
+                            let cursor = 0;
+                            const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+                                while (cursor < queue.length) {
+                                    if (!isPanelAlive(panel, mySeq)) return;
+                                    const [texKey, entry] = queue[cursor++];
+                                    try {
+                                        const texRes = await meshCompanionHooks.resolveTextureForRs(entry.rawTex, payload);
+                                        if (!isPanelAlive(panel, mySeq)) return;
+                                        if (texRes && Buffer.isBuffer(texRes.buf) && texRes.buf.length > 0 && texRes.buf.length <= 16 * 1024 * 1024) {
+                                            const dec = decodeImageToPng(texRes.buf, texRes.name || entry.rawTex, { maxDim: 512 });
+                                            if (dec && dec.ok && dec.pngBase64) {
+                                                rsInfo.textures[texKey] = `data:image/png;base64,${dec.pngBase64}`;
+                                                for (const m of entry.mats) m.textureKey = texKey;
+                                            }
+                                        }
+                                    } catch (_texErr) { /* skip broken texture gracefully */ }
+                                }
+                            });
+                            await Promise.all(workers);
                         }
                     }
                 } catch (_rsErr) { /* render clay fallback cleanly */ }
             }
-            panel.webview.html = buildMeshPreviewHtml(meshData, rsInfo, payload, raw.length);
+            if (!isPanelAlive(panel, mySeq)) return;
+            safeSetHtml(panel, mySeq, buildMeshPreviewHtml(meshData, rsInfo, payload, raw.length));
             return;
         }
 
         if (kind === "audio" || lowName.endsWith(".wav")) {
             const info = parseWavInfo(raw);
             if (!info.ok) {
-                panel.webview.html = buildErrorHtml(fileName, info.error || "Unsupported WAV format.");
+                safeSetHtml(panel, mySeq, buildErrorHtml(fileName, info.error || "Unsupported WAV format."));
                 return;
             }
-            panel.webview.html = buildAudioPreviewHtml(info, raw.toString("base64"), payload);
+            safeSetHtml(panel, mySeq, buildAudioPreviewHtml(info, raw.toString("base64"), payload));
             return;
         }
 
         const decoded = decodeImageToPng(raw, fileName);
         if (!decoded.ok) {
-            panel.webview.html = buildErrorHtml(fileName, decoded.error || "Unsupported image format.");
+            safeSetHtml(panel, mySeq, buildErrorHtml(fileName, decoded.error || "Unsupported image format."));
             return;
         }
-        panel.webview.html = buildImagePreviewHtml(decoded, payload);
+        safeSetHtml(panel, mySeq, buildImagePreviewHtml(decoded, payload));
     }
 
     return {

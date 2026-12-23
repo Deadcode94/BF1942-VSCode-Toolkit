@@ -4934,6 +4934,57 @@ function createVfsController(vscode, context) {
     const rfaBinaryCache = new Map();
     const rfaBinaryInFlight = new Map();
     const MAX_BINARY_CACHE = 32;
+    const rfaMemberIndexCache = new Map();
+    const rfaMemberIndexInFlight = new Map();
+
+    async function getRfaMemberIndex(rfaPath) {
+        if (!rfaPath) return null;
+        const normKey = path.resolve(rfaPath).toLowerCase();
+        let stamp = "";
+        try {
+            const st = await fs.promises.stat(rfaPath);
+            stamp = `${st.mtimeMs}:${st.size}`;
+        } catch (_e) {
+            rfaMemberIndexCache.delete(normKey);
+            return null;
+        }
+        if (rfaMemberIndexCache.has(normKey)) {
+            const cached = rfaMemberIndexCache.get(normKey);
+            if (cached && cached.stamp === stamp) return cached.members;
+            rfaMemberIndexCache.delete(normKey);
+        }
+        const flightKey = `${normKey}::${stamp}`;
+        if (rfaMemberIndexInFlight.has(flightKey)) {
+            return await rfaMemberIndexInFlight.get(flightKey);
+        }
+        const p = (async () => {
+            const cfg = getEffectiveConfig();
+            const args = [];
+            if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
+            if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
+            args.push("rfa-list", rfaPath, "--json");
+            const res = await execTool(args);
+            if (res.exitCode !== 0 || !res.stdout) return null;
+            let payload = null;
+            try { payload = JSON.parse(res.stdout); } catch (_e) { return null; }
+            if (!payload || payload.ok === false || !Array.isArray(payload.entries)) return null;
+            const members = new Map();
+            for (const e of payload.entries) {
+                const raw = typeof e === "string" ? e : (e && (e.path || e.norm));
+                if (!raw) continue;
+                const norm = String(raw).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+                if (!members.has(norm)) members.set(norm, String(raw));
+            }
+            rfaMemberIndexCache.set(normKey, { stamp, members });
+            return members;
+        })();
+        rfaMemberIndexInFlight.set(flightKey, p);
+        try {
+            return await p;
+        } finally {
+            rfaMemberIndexInFlight.delete(flightKey);
+        }
+    }
 
     async function readAssetBinaryBytes(payload) {
         if (!payload || typeof payload !== "object") return null;
@@ -5007,16 +5058,21 @@ function createVfsController(vscode, context) {
                 } catch (_e) { /* ignore */ }
             }
         }
-        // 2. Same .rfa archive sibling .rs
+        // 2. Same .rfa archive sibling .rs (check cached member index first to avoid wasted spawns)
         if (payload.rfaPath && payload.rfaMember) {
             const rsMember = payload.rfaMember.replace(/\.sm$/i, ".rs");
             if (rsMember !== payload.rfaMember) {
-                const buf = await readAssetBinaryBytes({ rfaPath: payload.rfaPath, rfaMember: rsMember });
-                if (buf && buf.length > 0) {
-                    return {
-                        text: buf.toString("utf8"),
-                        rsPayload: { absPath: "", rfaPath: payload.rfaPath, rfaMember: rsMember, layer: payload.layer || "LEVEL", line: 1 }
-                    };
+                const members = await getRfaMemberIndex(payload.rfaPath);
+                const rsNorm = rsMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+                const exactRs = members ? members.get(rsNorm) : rsMember;
+                if (exactRs) {
+                    const buf = await readAssetBinaryBytes({ rfaPath: payload.rfaPath, rfaMember: exactRs });
+                    if (buf && buf.length > 0) {
+                        return {
+                            text: buf.toString("utf8"),
+                            rsPayload: { absPath: "", rfaPath: payload.rfaPath, rfaMember: exactRs, layer: payload.layer || "LEVEL", line: 1 }
+                        };
+                    }
                 }
             }
         }
@@ -5155,18 +5211,24 @@ function createVfsController(vscode, context) {
         rfaMemberCands.push(...relExts);
 
         const uniqMembers = Array.from(new Set(rfaMemberCands.map((c) => c.toLowerCase())));
-        for (const rfaPath of candidateRfas) {
-            // Try the most likely member names first (texture/<name>.dds, <name>.dds) to minimize spawns
+        // Warm cached header-only .rfa member indices concurrently (1 spawn per archive per session, O(1) lookup thereafter)
+        const rfaIndices = await Promise.all(candidateRfas.map((p) => getRfaMemberIndex(p)));
+        for (let i = 0; i < candidateRfas.length; i++) {
+            const rfaPath = candidateRfas[i];
+            const members = rfaIndices[i];
+            if (!members || members.size === 0) continue;
             const isTexArchive = /^texture(?:_\d{1,4})?\.rfa$/i.test(path.basename(rfaPath));
             const probeList = isTexArchive
                 ? uniqMembers.filter((m) => m.startsWith("texture/") && m.endsWith(".dds")).concat(
                     uniqMembers.filter((m) => !m.startsWith("bf1942/levels/") && !(m.startsWith("texture/") && m.endsWith(".dds")))
                 )
                 : uniqMembers.filter((m) => m.startsWith("bf1942/levels/"));
-            for (const mem of probeList.slice(0, 6)) {
-                const buf = await readAssetBinaryBytes({ rfaPath, rfaMember: mem });
+            for (const mem of probeList) {
+                const exactMem = members.get(mem);
+                if (!exactMem) continue;
+                const buf = await readAssetBinaryBytes({ rfaPath, rfaMember: exactMem });
                 if (buf && buf.length > 0) {
-                    return { buf, name: mem };
+                    return { buf, name: exactMem };
                 }
             }
         }
