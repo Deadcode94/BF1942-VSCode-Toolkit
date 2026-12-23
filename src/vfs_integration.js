@@ -396,7 +396,12 @@ function buildRfaUriComponents(rfaPath, rfaMember, layer) {
             ? "LEVEL"
             : (rfaInfo.modName.toLowerCase() === "bf1942" ? "BF1942" : `MOD:${rfaInfo.modName}`);
     }
-    const uriPath = `/${displayLayer}/${rfaBase}/${cleanMember}`;
+    const memberDir = path.posix.dirname(cleanMember);
+    const memberBase = path.posix.basename(cleanMember);
+    const taggedMember = memberDir && memberDir !== "."
+        ? `${memberDir}/📦 ${memberBase}`
+        : `📦 ${memberBase}`;
+    const uriPath = `/${displayLayer}/${rfaBase}/${taggedMember}`;
     const params = new URLSearchParams();
     params.set("rfa", resolvedRfa);
     params.set("member", cleanMember);
@@ -4175,7 +4180,6 @@ function createVfsController(vscode, context) {
             const archiveName = parsed && parsed.rfaPath ? path.basename(parsed.rfaPath) : "archive.rfa";
             const layerLabel = parsed && parsed.layer ? ` (${parsed.layer})` : "";
             return {
-                badge: "📦",
                 color: new vscode.ThemeColor("charts.orange"),
                 tooltip: `Packed read-only file inside ${archiveName}${layerLabel}`
             };

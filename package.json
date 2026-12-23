@@ -200,6 +200,10 @@
                     ".con",
                     ".inc"
                 ],
+                "icon": {
+                    "light": "./icons/lang-con.svg",
+                    "dark": "./icons/lang-con.svg"
+                },
                 "configuration": "./language-configs/bf1942-con.json"
             },
             {
@@ -212,6 +216,10 @@
                 "extensions": [
                     ".ssc"
                 ],
+                "icon": {
+                    "light": "./icons/lang-ssc.svg",
+                    "dark": "./icons/lang-ssc.svg"
+                },
                 "configuration": "./language-configs/bf1942-ssc.json"
             },
             {
@@ -226,7 +234,24 @@
                     "*[wW]ater[sS]hader.rs"
                 ],
                 "firstLine": "^\\s*(?:subshader|shader)\\s+\"",
+                "icon": {
+                    "light": "./icons/lang-rs.svg",
+                    "dark": "./icons/lang-rs.svg"
+                },
                 "configuration": "./language-configs/bf1942-rs.json"
+            },
+            {
+                "id": "bf1942-rfa",
+                "aliases": [
+                    "BF1942 RFA Archive"
+                ],
+                "extensions": [
+                    ".rfa"
+                ],
+                "icon": {
+                    "light": "./icons/tab-rfa.svg",
+                    "dark": "./icons/tab-rfa.svg"
+                }
             }
         ],
         "grammars": [
