@@ -732,7 +732,7 @@ function findExternalAssetLocation(symbols, lineText, charIndex, ctxInfo = {}) {
     const rfaTable = (symbols && Array.isArray(symbols.rfa_table)) ? symbols.rfa_table : [];
 
     const rules = [
-        { re: /^(\s*GeometryTemplate\.file\s+)("[^"]+"|\S+)/i, kind: "mesh" },
+        { re: /^(\s*GeometryTemplate\.(?:set)?file\s+)("[^"]+"|\S+)/i, kind: "mesh" },
         { re: /^(\s*GeometryTemplate\.(?:set)?materialMap\s+)("[^"]+"|\S+)/i, kind: "raw" },
         { re: /^(\s*GeometryTemplate\.setSkin\s+)("[^"]+"|\S+)/i, kind: "skin" },
         { re: /^(\s*ObjectTemplate\.createSkeleton\s+)("[^"]+"|\S+)/i, kind: "skeleton" },
@@ -769,16 +769,25 @@ function findExternalAssetLocation(symbols, lineText, charIndex, ctxInfo = {}) {
         const strippedLevel = cleaned.replace(/^(?:\.\.\/)*bf1942\/levels\/[^/]+\//i, "");
         const candidates = [cleaned, strippedLevel];
         if (rule.kind === "mesh") {
-            const noExt = cleaned.replace(/\.(?:sm|tm|raw)$/i, "");
-            const noExtStripped = strippedLevel.replace(/\.(?:sm|tm|raw)$/i, "");
+            const noExt = cleaned.replace(/\.(?:sm|tm|raw|rs)$/i, "");
+            const noExtStripped = strippedLevel.replace(/\.(?:sm|tm|raw|rs)$/i, "");
             candidates.push(
+                `${noExtStripped}.sm`,
+                `${noExtStripped}.tm`,
+                `standardmesh/${noExtStripped}.sm`,
+                `treemesh/${noExtStripped}.tm`,
+                `aimeshes/${noExtStripped}.sm`,
                 `standardmesh/${noExt}.sm`,
                 `treemesh/${noExt}.tm`,
                 `aimeshes/${noExt}.sm`,
                 `${noExt}.sm`,
                 `${noExt}.tm`,
                 `${noExt}.raw`,
-                `${noExtStripped}.raw`
+                `${noExtStripped}.raw`,
+                `${noExtStripped}.rs`,
+                `standardmesh/${noExtStripped}.rs`,
+                `standardmesh/${noExt}.rs`,
+                `${noExt}.rs`
             );
         } else if (rule.kind === "raw") {
             const noExt = cleaned.replace(/\.raw$/i, "");
@@ -786,13 +795,16 @@ function findExternalAssetLocation(symbols, lineText, charIndex, ctxInfo = {}) {
             candidates.push(`${noExt}.raw`, `${noExtStripped}.raw`);
         } else if (rule.kind === "skin") {
             const noExt = cleaned.replace(/\.skn$/i, "");
-            candidates.push(`${noExt}.skn`, `animations/${noExt}.skn`);
+            const noExtStripped = strippedLevel.replace(/\.skn$/i, "");
+            candidates.push(`${noExt}.skn`, `animations/${noExt}.skn`, `${noExtStripped}.skn`, `animations/${noExtStripped}.skn`);
         } else if (rule.kind === "skeleton") {
             const noExt = cleaned.replace(/\.ske$/i, "");
-            candidates.push(`${noExt}.ske`, `animations/${noExt}.ske`);
+            const noExtStripped = strippedLevel.replace(/\.ske$/i, "");
+            candidates.push(`${noExt}.ske`, `animations/${noExt}.ske`, `${noExtStripped}.ske`, `animations/${noExtStripped}.ske`);
         } else if (rule.kind === "animation") {
             const noExt = cleaned.replace(/\.baf$/i, "");
-            candidates.push(`${noExt}.baf`, `animations/${noExt}.baf`);
+            const noExtStripped = strippedLevel.replace(/\.baf$/i, "");
+            candidates.push(`${noExt}.baf`, `animations/${noExt}.baf`, `${noExtStripped}.baf`, `animations/${noExtStripped}.baf`);
         } else if (rule.kind === "music") {
             const noExt = cleaned.replace(/\.(?:bik|wav)$/i, "");
             const musicSub = noExt.startsWith("music/") ? noExt : `music/${noExt}`;
@@ -848,14 +860,14 @@ function findExternalAssetLocation(symbols, lineText, charIndex, ctxInfo = {}) {
             const [layer, absPath, rfaIdx, rfaMember] = rec;
             const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
             let companionRs = null;
-            if (rule.kind === "mesh") {
-                const noExt = cleaned.replace(/\.(?:sm|tm|raw)$/i, "");
-                const noExtStripped = strippedLevel.replace(/\.(?:sm|tm|raw)$/i, "");
+            if (rule.kind === "mesh" && !/\.rs$/i.test(cand)) {
+                const noExt = cleaned.replace(/\.(?:sm|tm|raw|rs)$/i, "");
+                const noExtStripped = strippedLevel.replace(/\.(?:sm|tm|raw|rs)$/i, "");
                 const rsCands = [];
                 if (/\.(?:sm|tm)$/i.test(cand)) {
                     rsCands.push(cand.replace(/\.(?:sm|tm)$/i, ".rs"));
                 }
-                rsCands.push(`standardmesh/${noExt}.rs`, `${noExt}.rs`, `${noExtStripped}.rs`);
+                rsCands.push(`standardmesh/${noExtStripped}.rs`, `${noExtStripped}.rs`, `standardmesh/${noExt}.rs`, `${noExt}.rs`);
                 for (const rc of rsCands) {
                     const rsRec = textFiles[rc];
                     if (rsRec && Array.isArray(rsRec) && rsRec.length >= 4) {
@@ -2226,7 +2238,7 @@ function createVfsController(vscode, context) {
 
     function notifyContextIfChanged() {
         const cfg = getEffectiveConfig();
-        const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${cfg.gameInstallPath || ""}`;
+        const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${cfg.gameInstallPath || ""}::${state.modValidationStale ? "1" : "0"}`;
         if (sig !== lastEmittedContextSig) {
             lastEmittedContextSig = sig;
             contextChangeEmitter.fire();
@@ -2289,7 +2301,11 @@ function createVfsController(vscode, context) {
             state.currentModRoot ? `Unpacked Mod Root: ${state.currentModRoot}` : null,
             state.currentLevelName ? `Active Level: ${state.currentLevelName}` : (state.currentModRoot ? "Editing Mod Objects / Game Scripts" : "Standalone Script Mode"),
             summaryTip,
-            state.hasAuditProblems ? "Pinned Audit Problems: Active (run 'BF1942: Clear Audit Problems' to dismiss)" : null,
+            state.hasAuditProblems
+                ? (state.modValidationStale
+                    ? "Mod Validation: Shared file edited — click Validate Entire Mod to refresh all dependent levels"
+                    : "Pinned Mod / Audit Problems: Active (run 'BF1942: Clear Audit Problems' to dismiss)")
+                : null,
             backupTip,
             getWorkspaceDevEnvOverride() ? "Dev Environment: Manual Override" : "Dev Environment: Auto-Detected",
             "Click for BF1942 Quick Actions, Mod Switcher & Settings"
@@ -2438,6 +2454,7 @@ function createVfsController(vscode, context) {
             auditDiagnosticCollection.set(uri, list);
         }
         state.hasAuditProblems = byUri.size > 0;
+        state.modValidationStale = false;
         syncAuditProblemsContext();
         updateStatusBar();
         return byUri.size;
@@ -2446,6 +2463,7 @@ function createVfsController(vscode, context) {
     function clearAuditProblemsCommand() {
         auditDiagnosticCollection.clear();
         state.hasAuditProblems = false;
+        state.modValidationStale = false;
         syncAuditProblemsContext();
         updateStatusBar();
         vscode.window.showInformationMessage("BF1942: Cleared pinned Audit Problems.");
@@ -2454,25 +2472,61 @@ function createVfsController(vscode, context) {
     function applyDiagnosticsFromPayload(payload, options = {}) {
         const diags = Array.isArray(payload.diagnostics) ? payload.diagnostics : [];
         if (options.fromSave && state.hasAuditProblems) {
-            // Live-update any files that were pinned in auditDiagnosticCollection when the user fixes & saves them!
+            // Live-update pinned mod/audit diagnostics when the user fixes & saves files.
+            // If saving inside an unpacked level, replace ALL entries belonging to that level folder
+            // (so fixing a template in one file clears resolved errors in sibling files of the same level).
             const freshByUri = buildDiagnosticsByUri(diags, "BF1942 Audit");
             const savedUri = options.savedDocUri || null;
-            if (savedUri && auditDiagnosticCollection.has(savedUri)) {
-                const hit = freshByUri.get(savedUri.toString());
-                if (hit && hit.list.length > 0) {
-                    auditDiagnosticCollection.set(savedUri, hit.list);
-                } else {
-                    auditDiagnosticCollection.delete(savedUri);
+            const curLevelNorm = state.currentLevelDir
+                ? path.resolve(state.currentLevelDir).toLowerCase() + path.sep
+                : "";
+            const savedInLevel = Boolean(
+                curLevelNorm &&
+                savedUri &&
+                savedUri.scheme === "file" &&
+                path.resolve(savedUri.fsPath).toLowerCase().startsWith(curLevelNorm)
+            );
+
+            if (savedInLevel) {
+                const toDelete = [];
+                auditDiagnosticCollection.forEach((u) => {
+                    if (u.scheme === "file" && path.resolve(u.fsPath).toLowerCase().startsWith(curLevelNorm)) {
+                        toDelete.push(u);
+                    }
+                });
+                for (const u of toDelete) {
+                    auditDiagnosticCollection.delete(u);
                 }
-            }
-            for (const { uri, list } of freshByUri.values()) {
-                if (auditDiagnosticCollection.has(uri)) {
-                    auditDiagnosticCollection.set(uri, list);
+                for (const { uri, list } of freshByUri.values()) {
+                    if (uri.scheme === "file" && path.resolve(uri.fsPath).toLowerCase().startsWith(curLevelNorm)) {
+                        auditDiagnosticCollection.set(uri, list);
+                    } else if (auditDiagnosticCollection.has(uri)) {
+                        auditDiagnosticCollection.set(uri, list);
+                    }
+                }
+            } else {
+                if (savedUri && auditDiagnosticCollection.has(savedUri)) {
+                    const hit = freshByUri.get(savedUri.toString());
+                    if (hit && hit.list.length > 0) {
+                        auditDiagnosticCollection.set(savedUri, hit.list);
+                    } else {
+                        auditDiagnosticCollection.delete(savedUri);
+                    }
+                }
+                for (const { uri, list } of freshByUri.values()) {
+                    if (auditDiagnosticCollection.has(uri)) {
+                        auditDiagnosticCollection.set(uri, list);
+                    }
+                }
+                // Editing a shared Objects/ or mod-root script can affect other levels/scripts across the mod
+                if (savedUri && savedUri.scheme === "file" && state.currentModRoot) {
+                    state.modValidationStale = true;
                 }
             }
             let remaining = 0;
             auditDiagnosticCollection.forEach(() => { remaining++; });
             state.hasAuditProblems = remaining > 0;
+            if (!state.hasAuditProblems) state.modValidationStale = false;
             syncAuditProblemsContext();
             updateStatusBar();
         }
@@ -3718,6 +3772,130 @@ function createVfsController(vscode, context) {
         );
     }
 
+    async function validateModCommand() {
+        const cfg = getEffectiveConfig();
+        const chosenMod = state.activeMod || "bf1942";
+        const chosenModRoot = state.currentModRoot || null;
+
+        if (!chosenModRoot && !cfg.gameInstallPath) {
+            const pick = await vscode.window.showInformationMessage(
+                "Configure your BF1942 game install folder or open an unpacked mod folder first.",
+                "Configure Paths"
+            );
+            if (pick === "Configure Paths") await configurePathsWizard(false);
+            return;
+        }
+
+        const args = [
+            toolPath,
+            ...buildCommonCliArgs(cfg, chosenMod, chosenModRoot),
+            "audit-mod",
+            "--mode", "all",
+            "--include-levels",
+            "--json"
+        ];
+        const progressTitle = `BF1942: Validating entire mod '${chosenMod}'${chosenModRoot ? " (unpacked)" : ""}`;
+
+        await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: progressTitle,
+                cancellable: true
+            },
+            async (progress, token) => {
+                fs.mkdirSync(cacheDir, { recursive: true });
+                const result = await new Promise((resolve) => {
+                    const child = cp.spawn(cfg.pythonPath, args, { windowsHide: true });
+                    let stdoutBuf = "";
+                    let stderrBuf = "";
+                    let errTail = "";
+                    let lastPct = 0;
+
+                    token.onCancellationRequested(() => {
+                        try { child.kill(); } catch (_e) { /* ignore */ }
+                    });
+
+                    child.stdout.on("data", (chunk) => {
+                        stdoutBuf += chunk.toString("utf8");
+                    });
+
+                    child.stderr.on("data", (chunk) => {
+                        const text = chunk.toString("utf8");
+                        stderrBuf += text;
+                        const lines = stderrBuf.split(/\r?\n/);
+                        stderrBuf = lines.pop() || "";
+                        for (const ln of lines) {
+                            const pm = /^PROGRESS\s+(\d+)\/(\d+)\s+(.*)$/.exec(ln.trim());
+                            if (pm) {
+                                const cur = parseInt(pm[1], 10);
+                                const tot = Math.max(1, parseInt(pm[2], 10));
+                                const pct = Math.min(100, Math.round((cur / tot) * 100));
+                                const inc = Math.max(0, pct - lastPct);
+                                lastPct = pct;
+                                progress.report({ increment: inc, message: `(${cur}/${tot}) ${pm[3]}` });
+                            } else if (ln.trim()) {
+                                errTail += ln + "\n";
+                            }
+                        }
+                    });
+
+                    child.on("error", (err) => {
+                        resolve({ cancelled: false, exitCode: -1, stdout: "", stderr: err.message });
+                    });
+
+                    child.on("close", (code) => {
+                        resolve({ cancelled: token.isCancellationRequested, exitCode: code, stdout: stdoutBuf, stderr: errTail + stderrBuf });
+                    });
+                });
+
+                if (result.cancelled) {
+                    vscode.window.showInformationMessage("BF1942 mod validation cancelled.");
+                    return;
+                }
+
+                let payload = null;
+                try {
+                    payload = JSON.parse(result.stdout);
+                } catch (_e) {
+                    outputChannel.appendLine(`[BF1942] validate-mod failed (exit ${result.exitCode}): ${result.stderr || result.stdout.slice(0, 400)}`);
+                    vscode.window.showErrorMessage("BF1942 mod validation failed. See 'BF1942 Toolkit' Output channel for details.");
+                    outputChannel.show(true);
+                    return;
+                }
+
+                if (payload.ok === false) {
+                    vscode.window.showWarningMessage(`BF1942 mod validation failed: ${payload.error || payload.code}`);
+                    return;
+                }
+
+                const allDiags = [];
+                for (const r of (payload.results || [])) {
+                    if (Array.isArray(r.diagnostics)) {
+                        for (const d of r.diagnostics) allDiags.push(d);
+                    }
+                }
+                const fileCount = applyAuditDiagnosticList(allDiags);
+                const errCount = Number(payload.total_errors) || 0;
+                const warnCount = Number(payload.total_warnings) || 0;
+
+                outputChannel.appendLine(
+                    `[BF1942] Validated mod '${chosenMod}' -> ${errCount} error(s), ${warnCount} warning(s) across ${fileCount} file(s)`
+                );
+
+                const buttons = fileCount > 0 ? ["Open Audit Report", "Clear Problems"] : ["Open Audit Report"];
+                const pick = await vscode.window.showInformationMessage(
+                    `BF1942 (${chosenMod}): Validated mod — ${errCount} error(s), ${warnCount} warning(s) across ${fileCount} file(s).`,
+                    ...buttons
+                );
+                if (pick === "Open Audit Report") {
+                    showAuditReportPanel(vscode, payload, makeAuditReportCallbacks(payload));
+                } else if (pick === "Clear Problems") {
+                    clearAuditProblemsCommand();
+                }
+            }
+        );
+    }
+
     async function handleActiveDocument(doc) {
         updateStatusBar();
         if (!doc) return;
@@ -4271,14 +4449,28 @@ function createVfsController(vscode, context) {
         }
     }
 
+    const rfaDecoEmitter = new vscode.EventEmitter();
+    const subRfaDiagWatcher = vscode.languages.onDidChangeDiagnostics((ev) => {
+        const changedRfaUris = (ev.uris || []).filter((u) => u && u.scheme === RFA_URI_SCHEME);
+        if (changedRfaUris.length > 0) {
+            rfaDecoEmitter.fire(changedRfaUris);
+        }
+    });
+
     const subRfaDecorationProvider = vscode.window.registerFileDecorationProvider({
+        onDidChangeFileDecorations: rfaDecoEmitter.event,
         provideFileDecoration(uri) {
             if (!uri || uri.scheme !== RFA_URI_SCHEME) return undefined;
             const parsed = parseRfaUriQuery(uri.query);
             const archiveName = parsed && parsed.rfaPath ? path.basename(parsed.rfaPath) : "archive.rfa";
             const layerLabel = parsed && parsed.layer ? ` (${parsed.layer})` : "";
+            // Let VS Code's native red/yellow diagnostic colors take precedence when this packed file has errors/warnings
+            const diags = vscode.languages.getDiagnostics(uri) || [];
+            const hasErrOrWarn = diags.some((d) =>
+                d.severity === vscode.DiagnosticSeverity.Error || d.severity === vscode.DiagnosticSeverity.Warning
+            );
             return {
-                color: new vscode.ThemeColor("charts.orange"),
+                color: hasErrOrWarn ? undefined : new vscode.ThemeColor("charts.orange"),
                 tooltip: `Packed read-only file inside ${archiveName}${layerLabel}`
             };
         }
@@ -4413,6 +4605,7 @@ function createVfsController(vscode, context) {
     const subCmdCheck = vscode.commands.registerCommand("bf1942.checkLevel", () => runCheck(null, { silent: false }));
     const subCmdClear = vscode.commands.registerCommand("bf1942.clearCache", clearCacheCommand);
     const subCmdAudit = vscode.commands.registerCommand("bf1942.auditModLevels", auditModLevelsCommand);
+    const subCmdValidateMod = vscode.commands.registerCommand("bf1942.validateMod", validateModCommand);
     const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
     const subCmdShowCallers = vscode.commands.registerCommand("bf1942.showFileCallers", showFileCallersCommand);
@@ -4581,9 +4774,9 @@ function createVfsController(vscode, context) {
     }
 
     context.subscriptions.push(
-        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, codeLensChangeEmitter, contextChangeEmitter,
-        subRfaProvider, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdClearAudit, subCmdBrowse, subCmdShowCallers, subCmdOpenEnclosingVfs,
+        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
+        subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdClearAudit, subCmdBrowse, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
@@ -4626,6 +4819,7 @@ function createVfsController(vscode, context) {
 
     return {
         onDidChangeContext: contextChangeEmitter.event,
+        isModValidationStale: () => Boolean(state.modValidationStale),
         getSymbols: () => state.symbols,
         async ensureSymbolsForDocument(document, token) {
             if (!document) return;

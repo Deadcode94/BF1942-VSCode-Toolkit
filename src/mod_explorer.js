@@ -4,7 +4,9 @@ const fs = require("fs");
 const path = require("path");
 const {
     RFA_URI_SCHEME,
+    buildRfaUriComponents,
     parseRfaUriQuery,
+    parseModInitFast,
     detectModFromRfaPath,
     stripRfaPatchSuffix,
     listLevelsInModFast,
@@ -12,6 +14,7 @@ const {
 } = require("./vfs_integration");
 const { isTextMemberPath, formatByteSize, findSiblingRfaStack } = require("./rfa_inspector");
 
+const EXPLORER_DIAG_SCHEME = "bf1942-explorer-diag";
 const SKIP_DISK_DIRS = new Set([".git", ".vscode", ".cache", "node_modules", "__pycache__", "builds"]);
 
 function isPreviewableMedia(filePath) {
@@ -128,12 +131,217 @@ function listModRootArchives(gameInstallPath, modFolder) {
     return out;
 }
 
+/**
+ * Discover inherited read-only base mods for an unpacked dev mod root (parent mods from
+ * Init.con game.addModPath + vanilla bf1942). Never includes the unpacked mod itself so
+ * stale packed copies in the game directory are never confused with active dev files.
+ */
+function discoverInheritedBaseMods(modRoot, modName, gameInstallPath) {
+    if (!gameInstallPath || !fs.existsSync(gameInstallPath)) return [];
+    const selfLower = String(modName || "").toLowerCase();
+    const initCandidates = [];
+    if (modRoot) {
+        initCandidates.push(path.join(modRoot, "Init.con"));
+        const modsDir = findDirCaseInsensitive(modRoot, "Mods");
+        if (modsDir && modName) {
+            const mDir = findDirCaseInsensitive(modsDir, modName);
+            if (mDir) initCandidates.push(path.join(mDir, "Init.con"));
+        }
+        // Handle <Repo>/src/ layout where Mods/<Mod>/Init.con sits one level above src/
+        const parentDir = path.dirname(modRoot);
+        const parentMods = findDirCaseInsensitive(parentDir, "Mods");
+        if (parentMods && modName) {
+            const mDir = findDirCaseInsensitive(parentMods, modName);
+            if (mDir) initCandidates.push(path.join(mDir, "Init.con"));
+        }
+    }
+
+    const orderedNames = [];
+    const seen = new Set();
+    const pushMod = (name) => {
+        const clean = String(name || "").trim();
+        if (!clean) return;
+        const low = clean.toLowerCase();
+        if (low === selfLower || seen.has(low)) return;
+        seen.add(low);
+        orderedNames.push(clean);
+    };
+
+    for (const ic of initCandidates) {
+        if (!fs.existsSync(ic)) continue;
+        const parsed = parseModInitFast(ic);
+        if (parsed && Array.isArray(parsed.modPaths)) {
+            for (const mp of parsed.modPaths) {
+                const low = String(mp || "").toLowerCase();
+                if (low && low !== "bf1942" && low !== selfLower) {
+                    pushMod(mp);
+                }
+            }
+            if (orderedNames.length > 0) break;
+        }
+    }
+    pushMod("bf1942");
+
+    const results = [];
+    for (const m of orderedNames) {
+        const archs = listModRootArchives(gameInstallPath, m);
+        const lvls = listLevelsInModFast(gameInstallPath, m);
+        if (archs.length > 0 || lvls.length > 0) {
+            results.push({ modName: m, archives: archs, levels: lvls });
+        }
+    }
+    return results;
+}
+
 function registerModExplorer(vscode, context, vfsCtrl) {
     const changeEmitter = new vscode.EventEmitter();
+    const diagDecoEmitter = new vscode.EventEmitter();
     // Cache loaded virtual trees by key (archivePath or mod::levelName)
     const rfaTreeCache = new Map();
     const rfaInFlight = new Map();
     let rootNodesCache = [];
+
+    // Live rolled-up diagnostic counters for folders, levels, and archives
+    let diagRollupById = new Map();
+    let diskDirDiagStats = new Map();
+    let rfaLevelDiagStats = new Map();
+    let rfaArchDiagStats = new Map();
+    let rfaFolderDiagStats = new Map();
+    let diagRefreshTimer = null;
+
+    function addStat(map, key, errs, warns) {
+        if (!key || (errs === 0 && warns === 0)) return;
+        let rec = map.get(key);
+        if (!rec) {
+            rec = { errors: 0, warnings: 0 };
+            map.set(key, rec);
+        }
+        rec.errors += errs;
+        rec.warnings += warns;
+    }
+
+    function rebuildDiagnosticRollups() {
+        const nextDisk = new Map();
+        const nextLvl = new Map();
+        const nextArch = new Map();
+        const nextRfaDir = new Map();
+
+        const all = vscode.languages.getDiagnostics() || [];
+        for (const [uri, list] of all) {
+            if (!uri || !Array.isArray(list) || list.length === 0) continue;
+            let errs = 0;
+            let warns = 0;
+            for (const d of list) {
+                if (d.severity === vscode.DiagnosticSeverity.Error) errs++;
+                else if (d.severity === vscode.DiagnosticSeverity.Warning) warns++;
+            }
+            if (errs === 0 && warns === 0) continue;
+
+            if (uri.scheme === "file") {
+                let cur = path.dirname(path.resolve(uri.fsPath));
+                for (let depth = 0; depth < 24 && cur; depth++) {
+                    addStat(nextDisk, cur.toLowerCase(), errs, warns);
+                    const up = path.dirname(cur);
+                    if (!up || up === cur) break;
+                    cur = up;
+                }
+            } else if (uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(uri.query);
+                if (!parsed || !parsed.rfaPath) continue;
+                const rfaNorm = path.resolve(parsed.rfaPath).toLowerCase();
+                const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                const rawMem = String(parsed.rfaMember || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+
+                if (rfaInfo && rfaInfo.isLevelRfa) {
+                    const lvlKey = `${rfaInfo.modName.toLowerCase()}::${stripRfaPatchSuffix(parsed.rfaPath).toLowerCase()}`;
+                    addStat(nextLvl, lvlKey, errs, warns);
+                    const stripped = rawMem.replace(/^bf1942\/levels\/[^/]+\//i, "");
+                    const segs = stripped.split("/").filter(Boolean);
+                    let prefix = "";
+                    for (let i = 0; i < segs.length - 1; i++) {
+                        prefix = prefix ? `${prefix}/${segs[i]}` : segs[i];
+                        addStat(nextRfaDir, `packedLvl::${lvlKey}::${prefix}`, errs, warns);
+                    }
+                } else {
+                    addStat(nextArch, rfaNorm, errs, warns);
+                    const segs = rawMem.split("/").filter(Boolean);
+                    let prefix = "";
+                    for (let i = 0; i < segs.length - 1; i++) {
+                        prefix = prefix ? `${prefix}/${segs[i]}` : segs[i];
+                        addStat(nextRfaDir, `packedArch::${rfaNorm}::${prefix}`, errs, warns);
+                    }
+                }
+            }
+        }
+
+        diskDirDiagStats = nextDisk;
+        rfaLevelDiagStats = nextLvl;
+        rfaArchDiagStats = nextArch;
+        rfaFolderDiagStats = nextRfaDir;
+        diagRollupById = new Map();
+    }
+
+    function getRollupForNode(node) {
+        if (!node) return null;
+        if ((node.kind === "diskFolder" || node.kind === "unpackedLevel") && node.fsPath) {
+            return diskDirDiagStats.get(path.resolve(node.fsPath).toLowerCase()) || null;
+        }
+        if (node.kind === "packedLevel") {
+            const key = `${(node.modName || "bf1942").toLowerCase()}::${(node.levelName || "").toLowerCase()}`;
+            return rfaLevelDiagStats.get(key) || null;
+        }
+        if (node.kind === "packedArchive" && node.rfaPath) {
+            return rfaArchDiagStats.get(path.resolve(node.rfaPath).toLowerCase()) || null;
+        }
+        if (node.kind === "rfaFolder" && node.vNode && node.meta) {
+            const key = `${node.meta.scopeId}::${String(node.vNode.fullPath || "").toLowerCase()}`;
+            return rfaFolderDiagStats.get(key) || null;
+        }
+        return null;
+    }
+
+    function attachRollupDecoration(item, node) {
+        const st = getRollupForNode(node);
+        if (!st || (st.errors === 0 && st.warnings === 0)) return;
+        diagRollupById.set(node.id, st);
+        item.resourceUri = vscode.Uri.from({
+            scheme: EXPLORER_DIAG_SCHEME,
+            path: `/${encodeURIComponent(node.id)}`
+        });
+        const parts = [];
+        if (st.errors > 0) parts.push(`${st.errors} err`);
+        if (st.warnings > 0) parts.push(`${st.warnings} warn`);
+        item.description = item.description ? `${item.description} · ${parts.join(", ")}` : parts.join(", ");
+    }
+
+    rebuildDiagnosticRollups();
+
+    const subExplorerDiagDeco = vscode.window.registerFileDecorationProvider({
+        onDidChangeFileDecorations: diagDecoEmitter.event,
+        provideFileDecoration(uri) {
+            if (!uri || uri.scheme !== EXPLORER_DIAG_SCHEME) return undefined;
+            const nodeId = decodeURIComponent(String(uri.path || "").replace(/^\/+/, ""));
+            const st = diagRollupById.get(nodeId);
+            if (!st || (st.errors === 0 && st.warnings === 0)) return undefined;
+            const hasErr = st.errors > 0;
+            const count = hasErr ? st.errors : st.warnings;
+            return {
+                badge: count > 9 ? "9+" : String(count),
+                color: new vscode.ThemeColor(hasErr ? "list.errorForeground" : "list.warningForeground"),
+                tooltip: `${st.errors} error(s), ${st.warnings} warning(s)`
+            };
+        }
+    });
+
+    const subDiagWatcher = vscode.languages.onDidChangeDiagnostics(() => {
+        if (diagRefreshTimer) clearTimeout(diagRefreshTimer);
+        diagRefreshTimer = setTimeout(() => {
+            diagRefreshTimer = null;
+            rebuildDiagnosticRollups();
+            diagDecoEmitter.fire(undefined);
+            changeEmitter.fire();
+        }, 120);
+    });
 
     function getDisplayMeta() {
         const cfg = vfsCtrl.getEffectiveConfig();
@@ -322,6 +530,7 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                 item.tooltip = node.fsPath;
                 item.iconPath = new vscode.ThemeIcon("map");
                 item.contextValue = "unpackedLevel";
+                attachRollupDecoration(item, node);
                 return item;
             }
             if (node.kind === "packedLevel") {
@@ -331,6 +540,7 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                 item.tooltip = `${node.modName} :: ${node.archives.join(" -> ")}`;
                 item.iconPath = new vscode.ThemeIcon("map");
                 item.contextValue = "packedLevel";
+                attachRollupDecoration(item, node);
                 return item;
             }
             if (node.kind === "packedArchive") {
@@ -340,6 +550,7 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                 item.tooltip = node.rfaPath;
                 item.iconPath = new vscode.ThemeIcon("package");
                 item.contextValue = "packedArchive";
+                attachRollupDecoration(item, node);
                 return item;
             }
             if (node.kind === "diskFolder") {
@@ -348,6 +559,7 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                 item.tooltip = node.fsPath;
                 item.iconPath = vscode.ThemeIcon.Folder;
                 item.contextValue = "diskFolder";
+                attachRollupDecoration(item, node);
                 return item;
             }
             if (node.kind === "rfaFolder") {
@@ -357,6 +569,7 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                 item.tooltip = `${node.vNode.fullPath} (${node.vNode.fileCount} files, ${formatByteSize(node.vNode.totalBytes)})`;
                 item.iconPath = vscode.ThemeIcon.Folder;
                 item.contextValue = "rfaFolder";
+                attachRollupDecoration(item, node);
                 return item;
             }
             if (node.kind === "diskFile") {
@@ -391,8 +604,15 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                 return item;
             }
             if (node.kind === "rfaFile") {
-                const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
+                const rfaLayer = node.meta.isLevel ? "LEVEL" : node.meta.layer;
+                const rfaUri = (node.rfaPath && node.rawPath)
+                    ? vscode.Uri.from(buildRfaUriComponents(node.rfaPath, node.rawPath, rfaLayer))
+                    : null;
+                const item = rfaUri
+                    ? new vscode.TreeItem(rfaUri, vscode.TreeItemCollapsibleState.None)
+                    : new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
                 item.id = node.id;
+                item.label = node.label;
                 item.description = node.description || "";
                 item.tooltip = `${node.rfaName} :: ${node.rawPath}`;
                 item.contextValue = "rfaFile";
@@ -406,7 +626,7 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                         arguments: [{
                             rfaPath: node.rfaPath,
                             rfaMember: node.rawPath,
-                            layer: node.meta.isLevel ? "LEVEL" : node.meta.layer,
+                            layer: rfaLayer,
                             line: 1
                         }]
                     };
@@ -421,7 +641,7 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                             rfaMember: node.rawPath,
                             absPath: "",
                             relPath: node.rawPath,
-                            layer: node.meta.isLevel ? "LEVEL" : node.meta.layer,
+                            layer: rfaLayer,
                             isLevelFolder: Boolean(node.meta.isLevel),
                             levelName: node.meta.levelName || "",
                             modName: node.meta.modName || "bf1942"
@@ -441,12 +661,13 @@ function registerModExplorer(vscode, context, vfsCtrl) {
             if (!element) {
                 const roots = [];
                 if (modRoot && fs.existsSync(modRoot)) {
+                    const isStale = typeof vfsCtrl.isModValidationStale === "function" && vfsCtrl.isModValidationStale();
                     roots.push({
                         id: `hdr::unpacked::${modName.toLowerCase()}::${modRoot.toLowerCase()}`,
                         kind: "modHeader",
                         label: `Mod: ${modName}`,
-                        description: "Unpacked · click to switch",
-                        tooltip: `Active unpacked mod '${modName}'\n${modRoot}\nClick to switch mod or dev environment`
+                        description: isStale ? "Unpacked · shared edits (re-validate)" : "Unpacked · click to switch",
+                        tooltip: `Active unpacked mod '${modName}'\n${modRoot}\n${isStale ? "Shared mod files were edited — click Validate Entire Mod to refresh all levels." : "Click to switch mod or dev environment"}`
                     });
 
                     const bfDir = findDirCaseInsensitive(modRoot, "bf1942");
@@ -479,25 +700,35 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                         });
                     }
 
-                    // Also show installed .rfa archives for this mod (or bf1942) collapsed below
+                    // Show ONLY inherited read-only base layers (parent mods from Init.con + vanilla bf1942),
+                    // never a stale packed copy of the current unpacked dev mod itself.
                     if (cfg.gameInstallPath) {
-                        const installedModArchs = listModRootArchives(cfg.gameInstallPath, modName);
-                        const installedModLvls = listLevelsInModFast(cfg.gameInstallPath, modName);
-                        const targetInstalledMod = (installedModArchs.length > 0 || installedModLvls.length > 0) ? modName : "bf1942";
-                        const archs = targetInstalledMod === modName ? installedModArchs : listModRootArchives(cfg.gameInstallPath, "bf1942");
-                        const lvls = targetInstalledMod === modName ? installedModLvls : listLevelsInModFast(cfg.gameInstallPath, "bf1942");
-                        if (archs.length > 0 || lvls.length > 0) {
+                        const inherited = discoverInheritedBaseMods(modRoot, modName, cfg.gameInstallPath);
+                        if (inherited.length === 1) {
+                            const base = inherited[0];
                             roots.push({
-                                id: `sec::installedOverlay::${targetInstalledMod.toLowerCase()}`,
+                                id: `sec::baseRef::${base.modName.toLowerCase()}`,
                                 kind: "section",
                                 sectionType: "installedGroup",
-                                label: `Installed .rfa (${targetInstalledMod})`,
-                                description: `${archs.length} archive(s) · ${lvls.length} level(s)`,
-                                icon: "package",
+                                label: `Base Game Reference (${base.modName})`,
+                                description: `${base.archives.length} archive(s) · ${base.levels.length} level(s)`,
+                                icon: "library",
                                 expanded: false,
-                                modName: targetInstalledMod,
-                                archives: archs,
-                                levels: lvls,
+                                modName: base.modName,
+                                archives: base.archives,
+                                levels: base.levels,
+                                gameInstallPath: cfg.gameInstallPath
+                            });
+                        } else if (inherited.length > 1) {
+                            roots.push({
+                                id: `sec::inheritedMods::${inherited.map((x) => x.modName.toLowerCase()).join("+")}`,
+                                kind: "section",
+                                sectionType: "inheritedModsContainer",
+                                label: "Inherited Base Mods",
+                                description: inherited.map((x) => x.modName).join(" → "),
+                                icon: "library",
+                                expanded: false,
+                                inheritedMods: inherited,
                                 gameInstallPath: cfg.gameInstallPath
                             });
                         }
@@ -558,6 +789,22 @@ function registerModExplorer(vscode, context, vfsCtrl) {
                         levelName: l.name,
                         fsPath: l.dir,
                         modName: element.modName,
+                        parent: element
+                    }));
+                }
+                if (element.sectionType === "inheritedModsContainer") {
+                    return (element.inheritedMods || []).map((im) => ({
+                        id: `sec::inheritedMod::${im.modName.toLowerCase()}`,
+                        kind: "section",
+                        sectionType: "installedGroup",
+                        label: im.modName,
+                        description: `${im.archives.length} archive(s) · ${im.levels.length} level(s)`,
+                        icon: "package",
+                        expanded: false,
+                        modName: im.modName,
+                        archives: im.archives,
+                        levels: im.levels,
+                        gameInstallPath: element.gameInstallPath,
                         parent: element
                     }));
                 }
@@ -766,8 +1013,9 @@ function registerModExplorer(vscode, context, vfsCtrl) {
             const collectSections = async (list) => {
                 const out = [];
                 for (const s of list) {
-                    if (s.sectionType === "installedGroup") {
-                        out.push(...(await provider.getChildren(s)));
+                    if (s.sectionType === "installedGroup" || s.sectionType === "inheritedModsContainer") {
+                        const sub = await provider.getChildren(s);
+                        out.push(...(await collectSections(sub)));
                     } else {
                         out.push(s);
                     }
@@ -856,7 +1104,7 @@ function registerModExplorer(vscode, context, vfsCtrl) {
         : { dispose: () => {} };
 
     context.subscriptions.push(
-        treeView, changeEmitter, subCtx,
+        treeView, changeEmitter, diagDecoEmitter, subExplorerDiagDeco, subDiagWatcher, subCtx,
         subRefresh, subReveal, subOpenNodeVfs, subCheckNode, subRevealFolder
     );
 
@@ -866,5 +1114,6 @@ function registerModExplorer(vscode, context, vfsCtrl) {
 module.exports = {
     buildVirtualFolderTree,
     listModRootArchives,
+    discoverInheritedBaseMods,
     registerModExplorer
 };
