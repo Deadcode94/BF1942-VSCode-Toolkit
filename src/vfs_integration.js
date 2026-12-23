@@ -6,6 +6,7 @@ const path = require("path");
 const { showAuditReportPanel, attachAuditReportPanel } = require("./audit_report");
 const { createConfigPanelController } = require("./config_panel");
 const { createMediaPreviewController } = require("./media_preview");
+const { createSymbolsBrowserController } = require("./symbols_browser");
 const backupMgr = require("./backup_manager");
 
 const RFA_URI_SCHEME = "bf1942-rfa";
@@ -2948,6 +2949,9 @@ function createVfsController(vscode, context) {
                             ? `${rootTag}::${levelInfo.levelDir}`
                             : (standaloneFile ? `${rootTag}::FILE::${standaloneFile}` : `${rootTag}::`)));
                 codeLensChangeEmitter.fire();
+                if (symbolsBrowser && symbolsBrowser.isOpen()) {
+                    symbolsBrowser.populate(state.symbols, buildSymbolsMeta());
+                }
             }
 
             if (payload.summary) {
@@ -3220,6 +3224,38 @@ function createVfsController(vscode, context) {
         }
     }
 
+    function buildSymbolsMeta() {
+        return {
+            mod: state.activeMod || "bf1942",
+            modRoot: state.currentModRoot || "",
+            levelDir: state.currentLevelDir || "",
+            levelName: state.currentLevelName || ""
+        };
+    }
+
+    const symbolsBrowser = createSymbolsBrowserController(vscode, {
+        openSymbol: async (msg) => {
+            await openAuditLocation(msg, vscode.ViewColumn.Active);
+        },
+        switchMod: async () => {
+            await selectModCommand();
+            if (state.symbols && symbolsBrowser.isOpen()) {
+                symbolsBrowser.populate(state.symbols, buildSymbolsMeta());
+            }
+        },
+        refresh: async () => {
+            const activeEditor = vscode.window.activeTextEditor;
+            const activeDoc = activeEditor ? activeEditor.document : null;
+            await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: `BF1942: Refreshing symbols (${state.activeMod})...` },
+                () => runCheck(activeDoc, { silent: true })
+            );
+            if (state.symbols && symbolsBrowser.isOpen()) {
+                symbolsBrowser.populate(state.symbols, buildSymbolsMeta());
+            }
+        }
+    });
+
     async function browseSymbolsCommand() {
         const activeEditor = vscode.window.activeTextEditor;
         const activeDoc = activeEditor ? activeEditor.document : null;
@@ -3241,72 +3277,7 @@ function createVfsController(vscode, context) {
             return;
         }
 
-        const sections = [
-            { reg: "object_templates", icon: "$(symbol-class)", label: "ObjectTemplate" },
-            { reg: "geometry_templates", icon: "$(symbol-struct)", label: "GeometryTemplate" },
-            { reg: "networkable_infos", icon: "$(symbol-event)", label: "NetworkableInfo" },
-            { reg: "lod_selectors", icon: "$(symbol-interface)", label: "LodSelector" },
-            { reg: "ai_templates", icon: "$(symbol-reference)", label: "aiTemplate" },
-            { reg: "ai_plugins", icon: "$(symbol-interface)", label: "aiTemplatePlugIn" }
-        ];
-
-        const items = [];
-        for (const sec of sections) {
-            const reg = state.symbols[sec.reg];
-            if (!reg) continue;
-            for (const key of Object.keys(reg)) {
-                const rec = reg[key];
-                const firstTuple = Array.isArray(rec.l) && rec.l.length > 0 ? rec.l[0] : null;
-                if (!firstTuple) continue;
-                const loc = unpackSymbolLocation(state.symbols, firstTuple);
-                if (!loc) continue;
-                const where = loc.rfaMember
-                    ? `${path.basename(loc.rfaPath)} :: ${loc.rfaMember}:${loc.line}`
-                    : `${path.basename(loc.absPath || "")}:${loc.line}`;
-                items.push({
-                    label: `${sec.icon} ${rec.n}`,
-                    description: `${rec.t || sec.label} [${loc.layer}]`,
-                    detail: where,
-                    loc,
-                    rank: getLayerSortRank(loc.layer),
-                    sortKey: key
-                });
-            }
-        }
-
-        items.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.sortKey.localeCompare(b.sortKey)));
-
-        const envDesc = state.currentModRoot
-            ? `${state.activeMod} (Unpacked: ${state.currentModRoot})`
-            : state.activeMod;
-        const pickerItems = [
-            {
-                label: "$(layers) Switch Active Mod / Dev Environment...",
-                description: `Currently: ${envDesc}`,
-                detail: "Pick an unpacked mod folder (e.g. GCMOD) or installed mod, then reopen symbols",
-                action: "switch-mod"
-            },
-            { label: `Indexed Symbols (${items.length})`, kind: vscode.QuickPickItemKind.Separator },
-            ...items
-        ];
-
-        const chosen = await vscode.window.showQuickPick(pickerItems, {
-            title: `BF1942 Symbols (${items.length} indexed · ${state.activeMod}${state.currentModRoot ? " — Unpacked" : ""})`,
-            placeHolder: "Type template name, type (e.g. PlayerControlObject, Emitter), or layer (e.g. LEVEL, MOD, BF1942)...",
-            matchOnDescription: true,
-            matchOnDetail: true
-        });
-        if (!chosen) return;
-        if (chosen.action === "switch-mod") {
-            await selectModCommand();
-            return browseSymbolsCommand();
-        }
-        if (!chosen.loc) return;
-
-        const vloc = locationToVsCodeLocation(chosen.loc);
-        if (!vloc) return;
-        const doc = await vscode.workspace.openTextDocument(vloc.uri);
-        await vscode.window.showTextDocument(doc, { selection: vloc.range, preview: false });
+        symbolsBrowser.open(state.symbols, buildSymbolsMeta());
     }
 
     async function pickAndSaveGameDir() {
