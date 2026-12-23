@@ -1262,6 +1262,7 @@ function attachAuditReportPanel(vscode, panel, report, callbacks) {
         ? `BF1942 Full Mod Audit: ${modName}`
         : (kind === "mod" ? `BF1942 Mod Audit: ${modName}` : `BF1942 Level Audit: ${modName}`);
     panel.title = panelTitle;
+    panel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-audit.svg"));
     panel.webview.options = { enableScripts: true };
     panel.webview.html = buildAuditReportHtml(report);
     panel.webview.onDidReceiveMessage(async (msg) => {

@@ -612,6 +612,7 @@ function createConfigPanelController(vscode, context, handlers) {
     function attachPanel(targetPanel) {
         panel = targetPanel;
         panel.title = "BF1942: Configuration & Storage";
+        panel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-settings.svg"));
         panel.webview.options = { enableScripts: true };
         const nonce = crypto.randomBytes(16).toString("hex");
         panel.webview.html = buildConfigPanelHtml(nonce);

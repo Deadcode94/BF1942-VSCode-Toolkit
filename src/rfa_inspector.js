@@ -1152,6 +1152,7 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                     activeCustomPanels.delete(normKey);
                 }
             });
+            webviewPanel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-rfa.svg"));
             webviewPanel.webview.options = { enableScripts: true };
             webviewPanel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Loading ${escapeHtml(path.basename(rfaPath))}...</body></html>`;
 
@@ -1375,6 +1376,7 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
             }
         });
         panel.title = `BF1942 Level VFS: ${displayName}`;
+        panel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-rfa.svg"));
         panel.webview.options = { enableScripts: true };
         panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Merging VFS archive stack for ${escapeHtml(displayName)}...</body></html>`;
 

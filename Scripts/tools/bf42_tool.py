@@ -1293,8 +1293,55 @@ class BF42Analyzer:
         self.env_sound_refs: List[Tuple[str, str, int, VFSEntry]] = []  # (raw_ssc, disp, line, entry)
         self.diagnostics: List[Diagnostic] = []
         self.executed_level_files: Set[str] = set()
+        self.entry_files: List[VFSEntry] = []
+        # Map target_entry -> list of (line_no, caller_abs, caller_rfa, caller_rfa_mem, kind, caller_rel, caller_layer)
+        self._file_caller_targets: Dict[str, VFSEntry] = {}
+        self.file_callers: Dict[str, List[Tuple[int, str, str, str, str, str, str]]] = defaultdict(list)
+        self._file_caller_seen: Set[Tuple[str, str, int, str]] = set()
         self.checked_standalone_files: List[Path] = []
         self.overrides: Dict[str, List[str]] = defaultdict(list)
+
+    def _record_file_caller(
+        self,
+        target_entry: VFSEntry,
+        line_no: int,
+        kind: str,
+        caller_abs: str,
+        caller_rfa: str,
+        caller_rfa_mem: str,
+        caller_rel: str,
+        caller_layer: str,
+    ) -> None:
+        t_uid = target_entry.unique_id()
+        c_id = f"rfa://{caller_rfa}::{caller_rfa_mem.lower()}" if caller_rfa else caller_abs.lower()
+        sig = (t_uid, c_id, line_no, kind)
+        if sig in self._file_caller_seen:
+            return
+        self._file_caller_seen.add(sig)
+        self._file_caller_targets[t_uid] = target_entry
+        self.file_callers[t_uid].append(
+            (line_no, caller_abs, caller_rfa, caller_rfa_mem, kind, caller_rel, caller_layer)
+        )
+
+    def _record_file_caller_entry(
+        self,
+        target_entry: VFSEntry,
+        caller_entry: Optional[VFSEntry],
+        line_no: int,
+        kind: str,
+    ) -> None:
+        if caller_entry is None:
+            return
+        self._record_file_caller(
+            target_entry=target_entry,
+            line_no=line_no,
+            kind=kind,
+            caller_abs=caller_entry.abs_path_str(),
+            caller_rfa=caller_entry.rfa_path_str(),
+            caller_rfa_mem=caller_entry.rfa_member or "",
+            caller_rel=caller_entry.rel_path,
+            caller_layer=caller_entry.layer,
+        )
 
     def load_base_objects(self, skip_disk_paths: Optional[Set[str]] = None) -> None:
         """Loads all winning base/mod .con/.inc scripts (hydrating cached RFA summaries instantly).
@@ -1455,6 +1502,7 @@ class BF42Analyzer:
             return
 
         for entry in entry_list:
+            self.entry_files.append(entry)
             self._execute_recursive(entry, visited=visited_runs, record_warnings=True)
 
         # Detect orphan / unwired .con/.inc files inside the level
@@ -1678,6 +1726,8 @@ class BF42Analyzer:
                                     Diagnostic("UNRESOLVED_RUN", "ERROR", disp, line_no, f"Unresolved 'run'/'include' target: '{raw_target}'.", abs_str, rfa_str, rfa_mem)
                                 )
                     else:
+                        directive = "include" if stripped.lower().startswith("include") else "run"
+                        self._record_file_caller_entry(resolved_target, entry, line_no, directive)
                         discovered_runs.append(resolved_target)
                 continue
 
@@ -2199,6 +2249,8 @@ class BF42Analyzer:
                             src_entry.rfa_member or "",
                         )
                     )
+                else:
+                    self._record_file_caller_entry(resolved, src_entry, line_no, "loadSoundScript")
 
         for raw_ssc, disp, line_no, src_entry in self.env_sound_refs:
             in_level = src_entry.layer == "LEVEL"
@@ -2216,6 +2268,8 @@ class BF42Analyzer:
                         src_entry.rfa_member or "",
                     )
                 )
+            else:
+                self._record_file_caller_entry(resolved, src_entry, line_no, "EnvironmentSound.load")
 
         if self.vfs.mesh_stems:
             for rec in self.geometry_templates.values():
@@ -2228,6 +2282,17 @@ class BF42Analyzer:
                         self.diagnostics.append(
                             Diagnostic("MISSING_MESH", "WARN", disp, line_no, f"Mesh file '{mesh_ref}' not found in standardmesh/treemesh/aimeshes (used by GeometryTemplate '{rec.name}').", abs_str, rfa_str, rfa_mem)
                         )
+                    else:
+                        # Record caller for matching .rs shader file if present in VFS
+                        stem = os.path.splitext(mesh_ref.replace("\\", "/").lstrip("/"))[0].lower()
+                        rs_cands = [f"standardmesh/{stem}.rs", f"{stem}.rs"]
+                        for rc in rs_cands:
+                            rs_ent = self.vfs.level_files.get(rc) or self.vfs.base_files.get(rc)
+                            if rs_ent is not None:
+                                short_disp = re.sub(r"^\[[^\]]+\]/", "", disp)
+                                caller_ly = "LEVEL" if "[LEVEL" in disp else ("FILE" if "[FILE" in disp else "BASE")
+                                self._record_file_caller(rs_ent, line_no, "GeometryTemplate.file", abs_str, rfa_str, rfa_mem, short_disp, caller_ly)
+                                break
 
         self._validate_envmaps_and_rcms()
         self._validate_menu_textures()
@@ -2498,6 +2563,7 @@ class BF42Analyzer:
                 continue
 
             uid = rcm_entry.unique_id()
+            self._record_file_caller_entry(rcm_entry, _src_entry, line_no, "envmap")
             if rcm_entry.layer == "LEVEL":
                 referenced_level_rcms.add(uid)
             # Do not report diagnostics on a foreign level's own .rcm faces
@@ -2715,6 +2781,29 @@ class BF42Analyzer:
                     entry.rfa_member or "",
                 ]
 
+        def target_export_key(ent: VFSEntry) -> str:
+            if ent.source_kind == "rfa" and ent.rfa_path:
+                rid = rfa_id(ent.rfa_path_str())
+                mem = (ent.rfa_member or ent.rel_path).replace("\\", "/").lower()
+                return f"rfa::{rid}::{mem}"
+            if ent.disk_path:
+                return f"file::{ent.abs_path_str().replace(chr(92), '/').lower()}"
+            return f"rel::{ent.rel_path.lower()}"
+
+        file_callers_out: Dict[str, List[List[Any]]] = {}
+        for t_uid, callers in self.file_callers.items():
+            t_ent = self._file_caller_targets.get(t_uid)
+            if t_ent is None:
+                continue
+            tk = target_export_key(t_ent)
+            packed_callers: List[List[Any]] = []
+            for ln, c_abs, c_rfa, c_mem, kind, c_rel, c_layer in callers[:50]:
+                packed_callers.append([ln, c_abs, rfa_id(c_rfa), c_mem, kind, c_rel, c_layer])
+            if packed_callers:
+                file_callers_out[tk] = packed_callers
+
+        entry_files_out: List[str] = sorted({target_export_key(e) for e in self.entry_files})
+
         return {
             "rfa_table": rfa_table,
             "object_templates": pack_registry(self.object_templates, obj_refs, include_type=True),
@@ -2725,6 +2814,8 @@ class BF42Analyzer:
             "ai_plugins": pack_registry(self.ai_plugins, aip_refs, include_type=True),
             "vfs_files": vfs_files,
             "vfs_assets": vfs_assets,
+            "file_callers": file_callers_out,
+            "entry_files": entry_files_out,
         }
 
     def trace_template_data(self, root_name: str) -> Dict[str, Any]:

@@ -508,6 +508,7 @@ function attachLevelDiffPanel(vscode, panel, meta, diffPayload, callbacks) {
     let currentDiff = diffPayload;
 
     panel.title = `BF1942 Diff: ${meta.levelName}`;
+    panel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-diff.svg"));
     panel.webview.options = { enableScripts: true };
     panel.webview.html = buildLevelDiffHtml(nonce);
 

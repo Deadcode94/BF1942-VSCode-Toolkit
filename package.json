@@ -57,6 +57,11 @@
                 "category": "BF1942"
             },
             {
+                "command": "bf1942.showFileCallers",
+                "title": "Explore: Show Who References This File",
+                "category": "BF1942"
+            },
+            {
                 "command": "bf1942.inspectLevelVfs",
                 "title": "Explore: Merged Level (.rfa Stack)...",
                 "category": "BF1942"
@@ -175,6 +180,11 @@
                     "type": "string",
                     "default": "",
                     "description": "Custom folder or file path for the Operation Audit Log when bf1942.operationLogMode is set to 'custom'."
+                },
+                "bf1942.showFileCallerCodeLens": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Show a clickable CodeLens banner at line 1 of BF1942 scripts indicating which file runs or references it (e.g. 'run by Init.con:63', engine entry point, or unreferenced)."
                 }
             }
         },

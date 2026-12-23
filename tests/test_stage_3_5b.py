@@ -771,6 +771,64 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertEqual(len(miss_diags), 1)
             self.assertIn("missingchildtemplate", miss_diags[0]["message"].lower())
 
+    def test_file_callers_and_entry_files_export(self) -> None:
+        """export_symbols_data() must record reverse file callers for run/include/sound/envmap and mark entry files."""
+        from Scripts.tools import bf42_tool
+
+        with tempfile.TemporaryDirectory() as td:
+            lvl = Path(td) / "CallerMap"
+            (lvl / "Init").mkdir(parents=True)
+            (lvl / "Sounds").mkdir(parents=True)
+            (lvl / "Textures").mkdir(parents=True)
+
+            init_con = lvl / "Init.con"
+            sky_con = lvl / "Init" / "SkyAndSun.con"
+            env_ssc = lvl / "Sounds" / "Environment.ssc"
+            env_rcm = lvl / "Textures" / "ENVMAP_G_.rcm"
+            orphan_con = lvl / "Unused.con"
+
+            init_con.write_text(
+                "\n".join([
+                    "run Init/SkyAndSun",
+                    "EnvironmentSound.load Sounds/Environment.ssc",
+                    "ShaderManager.setTextureParam envmap bf1942/levels/CallerMap/Textures/ENVMAP_G_.rcm",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            sky_con.write_text("rem sky settings\n", encoding="utf-8")
+            env_ssc.write_text("newPatch\n", encoding="utf-8")
+            env_rcm.write_text("[CubeMap]\n", encoding="utf-8")
+            orphan_con.write_text("rem unused\n", encoding="utf-8")
+
+            vfs = bf42_tool.VFSIndex(level_dir=lvl)
+            analyzer = bf42_tool.BF42Analyzer(vfs)
+            analyzer.load_level()
+            analyzer.validate_references()
+            syms = analyzer.export_symbols_data()
+
+            def fk(p: Path) -> str:
+                return f"file::{str(p.resolve()).replace(chr(92), '/').lower()}"
+
+            self.assertIn(fk(init_con), syms["entry_files"])
+            self.assertNotIn(fk(sky_con), syms["entry_files"])
+
+            sky_callers = syms["file_callers"].get(fk(sky_con), [])
+            self.assertEqual(len(sky_callers), 1)
+            self.assertEqual(sky_callers[0][0], 1)  # line 1
+            self.assertEqual(sky_callers[0][4], "run")
+
+            ssc_callers = syms["file_callers"].get(fk(env_ssc), [])
+            self.assertEqual(len(ssc_callers), 1)
+            self.assertEqual(ssc_callers[0][0], 2)
+            self.assertEqual(ssc_callers[0][4], "EnvironmentSound.load")
+
+            rcm_callers = syms["file_callers"].get(fk(env_rcm), [])
+            self.assertEqual(len(rcm_callers), 1)
+            self.assertEqual(rcm_callers[0][0], 3)
+            self.assertEqual(rcm_callers[0][4], "envmap")
+
+            self.assertNotIn(fk(orphan_con), syms["file_callers"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

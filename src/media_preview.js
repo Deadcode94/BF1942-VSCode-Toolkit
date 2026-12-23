@@ -610,6 +610,7 @@ function createMediaPreviewController(vscode, readAssetBytesFn) {
             { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
             { enableScripts: true, retainContextWhenHidden: false }
         );
+        previewPanel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-media.svg"));
         previewPanel.onDidDispose(() => {
             previewPanel = null;
             currentPayload = null;

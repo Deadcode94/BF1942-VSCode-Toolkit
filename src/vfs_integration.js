@@ -2611,6 +2611,7 @@ function createVfsController(vscode, context) {
                         : (levelInfo
                             ? `${rootTag}::${levelInfo.levelDir}`
                             : (standaloneFile ? `${rootTag}::FILE::${standaloneFile}` : `${rootTag}::`)));
+                codeLensChangeEmitter.fire();
             }
 
             if (payload.summary) {
@@ -4033,6 +4034,213 @@ function createVfsController(vscode, context) {
     }
 
     // --- Subscriptions ---
+    const codeLensChangeEmitter = new vscode.EventEmitter();
+
+    function buildDocTargetKey(doc) {
+        if (!doc || !doc.uri) return null;
+        if (doc.uri.scheme === RFA_URI_SCHEME) {
+            const parsed = parseRfaUriQuery(doc.uri.query);
+            if (!parsed || !parsed.rfaPath || !parsed.rfaMember) return null;
+            const rfaTable = (state.symbols && Array.isArray(state.symbols.rfa_table)) ? state.symbols.rfa_table : [];
+            const wantedRfa = path.resolve(parsed.rfaPath).toLowerCase();
+            const rfaIdx = rfaTable.findIndex((p) => p && path.resolve(p).toLowerCase() === wantedRfa);
+            if (rfaIdx < 0) return null;
+            const normMem = String(parsed.rfaMember).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+            return `rfa::${rfaIdx}::${normMem}`;
+        }
+        if (doc.uri.scheme === "file") {
+            return `file::${path.resolve(doc.uri.fsPath).replace(/\\/g, "/").toLowerCase()}`;
+        }
+        return null;
+    }
+
+    function unpackFileCaller(rawItem) {
+        if (!Array.isArray(rawItem) || rawItem.length < 5) return null;
+        const rfaTable = (state.symbols && Array.isArray(state.symbols.rfa_table)) ? state.symbols.rfa_table : [];
+        const line = Number(rawItem[0]) || 1;
+        const absPath = String(rawItem[1] || "");
+        const rfaIdx = Number(rawItem[2]);
+        const rfaPath = (rfaIdx >= 0 && rfaIdx < rfaTable.length) ? String(rfaTable[rfaIdx] || "") : "";
+        const rfaMember = String(rawItem[3] || "");
+        const kind = String(rawItem[4] || "run");
+        const rel = String(rawItem[5] || "");
+        const layer = String(rawItem[6] || "LEVEL");
+        const shortName = rel
+            ? rel.replace(/^bf1942\/levels\/[^/]+\//i, "")
+            : (rfaMember ? path.posix.basename(rfaMember.replace(/\\/g, "/")) : path.basename(absPath));
+        return { line, absPath, rfaPath, rfaMember, kind, rel, layer, shortName };
+    }
+
+    function resolveFileCallersForDoc(doc) {
+        if (!doc || !state.symbols) return { status: "unknown", callers: [] };
+        const key = buildDocTargetKey(doc);
+        const callersMap = state.symbols.file_callers || {};
+        const entryList = Array.isArray(state.symbols.entry_files) ? state.symbols.entry_files : [];
+        const rawCallers = key && Array.isArray(callersMap[key]) ? callersMap[key] : [];
+        const callers = rawCallers.map(unpackFileCaller).filter(Boolean);
+        const isEntry = Boolean(key && entryList.includes(key));
+
+        if (callers.length > 0) {
+            return { status: "called", isEntry, callers };
+        }
+        if (isEntry) {
+            return { status: "entry", isEntry: true, callers: [] };
+        }
+
+        // Distinguish engine auto-loaded Objects/ scripts vs unreferenced files inside the indexed level
+        const normPath = doc.uri.scheme === RFA_URI_SCHEME
+            ? String((parseRfaUriQuery(doc.uri.query) || {}).rfaMember || "").replace(/\\/g, "/").toLowerCase()
+            : path.resolve(doc.uri.fsPath).replace(/\\/g, "/").toLowerCase();
+        const ext = path.extname(normPath).toLowerCase();
+
+        // Check if file belongs to the currently indexed level
+        let insideCurrentLevel = false;
+        if (doc.uri.scheme === "file" && state.currentLevelDir) {
+            const lvlPrefix = path.resolve(state.currentLevelDir).replace(/\\/g, "/").toLowerCase() + "/";
+            if (normPath.startsWith(lvlPrefix)) insideCurrentLevel = true;
+        } else if (doc.uri.scheme === RFA_URI_SCHEME && state.currentLevelName) {
+            const parsed = parseRfaUriQuery(doc.uri.query);
+            if (parsed && parsed.rfaPath) {
+                const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                if (rfaInfo && rfaInfo.isLevelRfa &&
+                    stripRfaPatchSuffix(parsed.rfaPath).toLowerCase() === state.currentLevelName.toLowerCase()) {
+                    insideCurrentLevel = true;
+                }
+            }
+        }
+
+        if (insideCurrentLevel && (ext === ".con" || ext === ".inc" || ext === ".ssc" || ext === ".rcm")) {
+            if (normPath.includes("/ai/") || normPath.startsWith("ai/")) {
+                return { status: "unknown", callers: [] };
+            }
+            return { status: "unreferenced", callers: [] };
+        }
+
+        if (!insideCurrentLevel && (ext === ".con" || ext === ".inc") &&
+            /(?:^|\/)(?:objects|menu|settings|game)\//i.test(normPath) &&
+            !/(?:^|\/)levels\//i.test(normPath)) {
+            return { status: "autoload", callers: [] };
+        }
+
+        return { status: "unknown", callers: [] };
+    }
+
+    async function showFileCallersCommand(arg) {
+        // Direct jump when invoked from a single-caller CodeLens
+        if (arg && typeof arg === "object" && (arg.absPath || (arg.rfaPath && arg.rfaMember))) {
+            await openAuditLocation(arg, vscode.ViewColumn.Active);
+            return;
+        }
+        const doc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
+        if (!doc) {
+            vscode.window.showInformationMessage("BF1942: Open a script, .ssc, .rcm, or .rs file first.");
+            return;
+        }
+        const info = resolveFileCallersForDoc(doc);
+        if (info.callers.length === 1) {
+            await openAuditLocation(info.callers[0], vscode.ViewColumn.Active);
+            return;
+        }
+        if (info.callers.length > 1) {
+            const items = info.callers.map((c) => ({
+                label: `$(arrow-right) ${c.shortName}:${c.line}`,
+                description: `${c.kind} · [${c.layer}]`,
+                detail: c.rfaPath ? `${path.basename(c.rfaPath)} :: ${c.rfaMember}` : c.absPath,
+                caller: c
+            }));
+            const picked = await vscode.window.showQuickPick(items, {
+                title: `BF1942: Files referencing ${path.basename(doc.uri.path)}`,
+                placeHolder: "Select a caller to jump to its reference line"
+            });
+            if (picked && picked.caller) {
+                await openAuditLocation(picked.caller, vscode.ViewColumn.Active);
+            }
+            return;
+        }
+        if (info.status === "entry") {
+            vscode.window.showInformationMessage("BF1942: This file is a level entry point loaded directly by the BF1942 engine.");
+        } else if (info.status === "autoload") {
+            vscode.window.showInformationMessage("BF1942: This mod/base script is auto-loaded by the BF1942 engine from its archive.");
+        } else if (info.status === "unreferenced") {
+            vscode.window.showWarningMessage("BF1942: This file is not referenced by any 'run', 'include', sound, or envmap directive in the active level.");
+        } else {
+            vscode.window.showInformationMessage("BF1942: No caller data indexed yet for this file. Run 'BF1942: Check Active Level / Script' first.");
+        }
+    }
+
+    const subRfaDecorationProvider = vscode.window.registerFileDecorationProvider({
+        provideFileDecoration(uri) {
+            if (!uri || uri.scheme !== RFA_URI_SCHEME) return undefined;
+            const parsed = parseRfaUriQuery(uri.query);
+            const archiveName = parsed && parsed.rfaPath ? path.basename(parsed.rfaPath) : "archive.rfa";
+            const layerLabel = parsed && parsed.layer ? ` (${parsed.layer})` : "";
+            return {
+                badge: "📦",
+                color: new vscode.ThemeColor("charts.orange"),
+                tooltip: `Packed read-only file inside ${archiveName}${layerLabel}`
+            };
+        }
+    });
+
+    const subFileCallerCodeLens = vscode.languages.registerCodeLensProvider(
+        [
+            { language: "bf1942" },
+            { language: "bf1942-ssc" },
+            { language: "bf1942-rs" },
+            { scheme: RFA_URI_SCHEME },
+            { pattern: "**/*.rcm" }
+        ],
+        {
+            onDidChangeCodeLenses: codeLensChangeEmitter.event,
+            provideCodeLenses(document) {
+                const cfg = vscode.workspace.getConfiguration("bf1942");
+                if (cfg.get("showFileCallerCodeLens", true) === false) return [];
+                const info = resolveFileCallersForDoc(document);
+                const topRange = new vscode.Range(0, 0, 0, 0);
+                const lenses = [];
+
+                if (info.isEntry) {
+                    lenses.push(new vscode.CodeLens(topRange, {
+                        title: "★ Level entry point (loaded by BF1942 engine)",
+                        command: "",
+                        tooltip: "Loaded automatically as a root entry script by BF1942"
+                    }));
+                }
+
+                if (info.callers.length === 1) {
+                    const c = info.callers[0];
+                    lenses.push(new vscode.CodeLens(topRange, {
+                        title: `↳ ${c.kind} by ${c.shortName}:${c.line}`,
+                        command: "bf1942.showFileCallers",
+                        arguments: [c],
+                        tooltip: `Jump to ${c.shortName} line ${c.line} (${c.kind})`
+                    }));
+                } else if (info.callers.length > 1) {
+                    const preview = info.callers.slice(0, 2).map((c) => `${c.shortName}:${c.line}`).join(", ");
+                    const extra = info.callers.length > 2 ? `, +${info.callers.length - 2} more` : "";
+                    lenses.push(new vscode.CodeLens(topRange, {
+                        title: `↳ Referenced by ${info.callers.length} files (${preview}${extra})`,
+                        command: "bf1942.showFileCallers",
+                        tooltip: "Click to pick a caller file and jump to its reference line"
+                    }));
+                } else if (info.status === "autoload") {
+                    lenses.push(new vscode.CodeLens(topRange, {
+                        title: "★ Auto-loaded script (mod/base archive)",
+                        command: "",
+                        tooltip: "Scripts under Objects/Menu/Settings are loaded automatically by BF1942"
+                    }));
+                } else if (info.status === "unreferenced") {
+                    lenses.push(new vscode.CodeLens(topRange, {
+                        title: "⚠ Not referenced by any run/include in this level",
+                        command: "bf1942.showFileCallers",
+                        tooltip: "No active run, include, sound, or envmap directive in this level points to this file"
+                    }));
+                }
+                return lenses;
+            }
+        }
+    );
+
     const subRfaProvider = vscode.workspace.registerFileSystemProvider(RFA_URI_SCHEME, rfaFileSystemProvider, {
         isCaseSensitive: false,
         isReadonly: true
@@ -4058,6 +4266,7 @@ function createVfsController(vscode, context) {
     const subCmdAudit = vscode.commands.registerCommand("bf1942.auditModLevels", auditModLevelsCommand);
     const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
+    const subCmdShowCallers = vscode.commands.registerCommand("bf1942.showFileCallers", showFileCallersCommand);
     const subCmdOpenRfaLink = vscode.commands.registerCommand("bf1942.openRfaLink", async (arg) => {
         if (arg && typeof arg === "object") {
             await openAuditLocation(arg, vscode.ViewColumn.Active);
@@ -4122,6 +4331,9 @@ function createVfsController(vscode, context) {
     });
 
     const subCfgChange = vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("bf1942.showFileCallerCodeLens")) {
+            codeLensChangeEmitter.fire();
+        }
         if (e.affectsConfiguration("bf1942")) {
             state.symbolsKey = "";
             updateStatusBar();
@@ -4219,9 +4431,9 @@ function createVfsController(vscode, context) {
     }
 
     context.subscriptions.push(
-        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter,
-        subRfaProvider, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdClearAudit, subCmdBrowse,
+        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, codeLensChangeEmitter,
+        subRfaProvider, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdClearAudit, subCmdBrowse, subCmdShowCallers,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
