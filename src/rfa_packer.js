@@ -5,6 +5,7 @@ const path = require("path");
 const backupMgr = require("./backup_manager");
 const opLog = require("./operation_log");
 const levelDiffPanel = require("./level_diff_panel");
+const { detectUnpackedModRoot, detectModFromRfaPath } = require("./vfs_integration");
 
 /**
  * Derive a sensible project root folder for local build/, backup/, and log/ folders.
@@ -1002,6 +1003,24 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         const curModRoot = vfsCtrl.getCurrentModRoot();
 
         let sourceDir = curLevelDir;
+        if (curLevelDir) {
+            const srcPick = await vscode.window.showQuickPick([
+                {
+                    label: `$(map) Active Level: ${path.basename(curLevelDir)}`,
+                    description: curLevelDir,
+                    kind: "active"
+                },
+                {
+                    label: "$(folder-opened) Browse Another Unpacked Level Folder...",
+                    kind: "browse"
+                }
+            ], {
+                title: "BF1942: Diff Level vs Installed .rfa — Step 1: Unpacked Level",
+                placeHolder: "Compare the active level or choose another unpacked level directory"
+            });
+            if (!srcPick) return;
+            if (srcPick.kind === "browse") sourceDir = null;
+        }
         if (!sourceDir) {
             const dlg = await vscode.window.showOpenDialog({
                 canSelectFiles: false,
@@ -1013,81 +1032,184 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
             sourceDir = dlg[0].fsPath;
         }
 
-        const activeMod = vfsCtrl.getActiveMod() || "bf1942";
+        const detectedModFromSrc = detectUnpackedModRoot(sourceDir);
+        const activeMod = (detectedModFromSrc && detectedModFromSrc.modName) || vfsCtrl.getActiveMod() || "bf1942";
         const defaultLevelName = path.basename(sourceDir);
+        const installedMods = vfsCtrl.listInstalledMods();
         let modName = activeMod;
         let baseLevelName = defaultLevelName;
         let baseRfas = [];
         let baseDirPath = "";
 
-        // 1. Try instant automatic match in <GameDir>/Mods/<activeMod>/Archives/bf1942/levels/ (then vanilla bf1942 fallback)
+        // 1. Check all installed mods for exact <defaultLevelName>.rfa matches (preferring inferred/active mod)
+        const exactMatches = [];
         if (cfg.gameInstallPath) {
-            const candidateMods = [activeMod];
-            if (activeMod.toLowerCase() !== "bf1942") candidateMods.push("bf1942");
-            for (const m of candidateMods) {
+            const modOrder = [];
+            const seenMods = new Set();
+            const addModCand = (m) => {
+                if (!m) return;
+                const low = m.toLowerCase();
+                if (seenMods.has(low)) return;
+                seenMods.add(low);
+                modOrder.push(m);
+            };
+            addModCand(activeMod);
+            for (const m of installedMods) addModCand(m.folder);
+            addModCand("bf1942");
+
+            for (const m of modOrder) {
                 const lvlsDir = path.join(cfg.gameInstallPath, "Mods", m, "Archives", "bf1942", "levels");
                 const stack = findMatchingArchiveStack(lvlsDir, defaultLevelName);
                 if (stack.length > 0) {
-                    baseRfas = stack;
-                    modName = m;
-                    baseDirPath = lvlsDir;
-                    break;
+                    exactMatches.push({ modFolder: m, lvlsDir, stack });
                 }
             }
         }
 
-        // 2. If not auto-matched in game folder, let user pick an installed map or browse for a base .rfa
+        // Fast path: exact match inside the inferred/active mod AND no ambiguity with another mod
+        if (exactMatches.length === 1 && exactMatches[0].modFolder.toLowerCase() === activeMod.toLowerCase()) {
+            modName = exactMatches[0].modFolder;
+            baseDirPath = exactMatches[0].lvlsDir;
+            baseRfas = exactMatches[0].stack;
+        }
+
+        // 2. Otherwise let the user pick the Mod + Base Level .rfa (including exact matches from other mods!)
         if (baseRfas.length === 0) {
-            const pickItems = [];
-            if (cfg.gameInstallPath) {
-                const lvlsDir = path.join(cfg.gameInstallPath, "Mods", activeMod, "Archives", "bf1942", "levels");
-                if (fs.existsSync(lvlsDir)) {
-                    const seen = new Set();
-                    for (const e of fs.readdirSync(lvlsDir, { withFileTypes: true })) {
-                        if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
-                        const stem = e.name.slice(0, -4).replace(/_\d{1,4}$/, "");
-                        const key = stem.toLowerCase();
-                        if (seen.has(key)) continue;
-                        seen.add(key);
+            let selectedMod = activeMod;
+            const modExists = installedMods.some((m) => m.folder.toLowerCase() === selectedMod.toLowerCase());
+            if (!modExists && installedMods.length > 0) {
+                selectedMod = installedMods[0].folder;
+            }
+
+            // If multiple mods are installed (or exact matches exist in other mods), let user pick the mod first
+            if (cfg.gameInstallPath && installedMods.length > 1) {
+                const modItems = [];
+                for (const em of exactMatches) {
+                    modItems.push({
+                        label: `$(check) ${em.modFolder} — ${defaultLevelName}.rfa`,
+                        description: `${em.stack.length} archive layer(s) (exact match)`,
+                        detail: em.stack.map((p) => path.basename(p)).join(" -> "),
+                        directMatch: em
+                    });
+                }
+                if (exactMatches.length > 0) {
+                    modItems.push({ label: "Browse Installed Mods", kind: vscode.QuickPickItemKind.Separator });
+                }
+                for (const m of installedMods) {
+                    modItems.push({
+                        label: `${m.folder.toLowerCase() === selectedMod.toLowerCase() ? "$(layers) " : "$(folder) "}${m.folder}`,
+                        description: `${m.levelRfaCount} level .rfa(s)`,
+                        modFolder: m.folder
+                    });
+                }
+                modItems.push({
+                    label: "$(folder-opened) Browse for Any Base Level .rfa File...",
+                    browse: true
+                });
+
+                const modPick = await vscode.window.showQuickPick(modItems, {
+                    title: `BF1942: Diff '${defaultLevelName}' — Select Mod / Base Archive`,
+                    placeHolder: "Pick an exact match, choose an installed mod, or browse for a .rfa file"
+                });
+                if (!modPick) return;
+
+                if (modPick.directMatch) {
+                    modName = modPick.directMatch.modFolder;
+                    baseDirPath = modPick.directMatch.lvlsDir;
+                    baseRfas = modPick.directMatch.stack;
+                } else if (modPick.browse) {
+                    const dlg = await vscode.window.showOpenDialog({
+                        canSelectFiles: true,
+                        canSelectFolders: false,
+                        canSelectMany: false,
+                        filters: { "BF1942 Archive": ["rfa"] },
+                        openLabel: "Select Base Level .rfa"
+                    });
+                    if (!dlg || dlg.length === 0) return;
+                    const chosenRfa = dlg[0].fsPath;
+                    const rfaModInfo = detectModFromRfaPath(chosenRfa);
+                    if (rfaModInfo && rfaModInfo.modName) modName = rfaModInfo.modName;
+                    baseLevelName = path.basename(chosenRfa, ".rfa").replace(/_\d{1,4}$/, "");
+                    baseDirPath = path.dirname(chosenRfa);
+                    baseRfas = findMatchingArchiveStack(baseDirPath, baseLevelName);
+                    if (baseRfas.length === 0) baseRfas = [chosenRfa];
+                } else if (modPick.modFolder) {
+                    selectedMod = modPick.modFolder;
+                    modName = selectedMod;
+                }
+            }
+
+            // Pick a level inside selectedMod (with ability to switch mod or browse)
+            while (baseRfas.length === 0) {
+                const pickItems = [];
+                if (cfg.gameInstallPath) {
+                    const lvls = vfsCtrl.listLevelsInMod(selectedMod);
+                    const lvlsDir = path.join(cfg.gameInstallPath, "Mods", selectedMod, "Archives", "bf1942", "levels");
+                    for (const l of lvls) {
                         pickItems.push({
-                            label: `$(map) ${stem}`,
-                            description: `Mods/${activeMod}/Archives/bf1942/levels/`,
-                            levelName: stem,
+                            label: `$(map) ${l.name}`,
+                            description: `${selectedMod} · ${l.rfaCount} .rfa(s)`,
+                            detail: l.archives.join(" -> "),
+                            levelName: l.name,
                             lvlsDir
                         });
                     }
-                    pickItems.sort((a, b) => a.levelName.toLowerCase().localeCompare(b.levelName.toLowerCase()));
                 }
-            }
-            pickItems.push({
-                label: "$(folder-opened) Browse for Installed Base Level .rfa...",
-                browse: true
-            });
-
-            const picked = await vscode.window.showQuickPick(pickItems, {
-                title: `BF1942: No '${defaultLevelName}.rfa' auto-matched — Select Base Level .rfa`,
-                placeHolder: "Pick the installed level .rfa in your game folder to compare against"
-            });
-            if (!picked) return;
-
-            if (picked.browse) {
-                const dlg = await vscode.window.showOpenDialog({
-                    canSelectFiles: true,
-                    canSelectFolders: false,
-                    canSelectMany: false,
-                    filters: { "BF1942 Archive": ["rfa"] },
-                    openLabel: "Select Base Level .rfa"
+                if (installedMods.length > 1) {
+                    pickItems.push({
+                        label: "$(layers) Switch Mod...",
+                        description: `Currently browsing: ${selectedMod}`,
+                        switchMod: true
+                    });
+                }
+                pickItems.push({
+                    label: "$(folder-opened) Browse for Installed Base Level .rfa...",
+                    browse: true
                 });
-                if (!dlg || dlg.length === 0) return;
-                const chosenRfa = dlg[0].fsPath;
-                baseLevelName = path.basename(chosenRfa, ".rfa").replace(/_\d{1,4}$/, "");
-                baseDirPath = path.dirname(chosenRfa);
-                baseRfas = findMatchingArchiveStack(baseDirPath, baseLevelName);
-                if (baseRfas.length === 0) baseRfas = [chosenRfa];
-            } else {
-                baseLevelName = picked.levelName;
-                baseDirPath = picked.lvlsDir;
-                baseRfas = findMatchingArchiveStack(baseDirPath, baseLevelName);
+
+                const picked = await vscode.window.showQuickPick(pickItems, {
+                    title: `BF1942: Diff '${defaultLevelName}' — Select Base Level .rfa (${selectedMod})`,
+                    placeHolder: `Pick a level in '${selectedMod}' to compare against, switch mod, or browse`
+                });
+                if (!picked) return;
+
+                if (picked.switchMod) {
+                    const mp = await vscode.window.showQuickPick(
+                        installedMods.map((m) => ({
+                            label: `${m.folder.toLowerCase() === selectedMod.toLowerCase() ? "$(check) " : "$(layers) "}${m.folder}`,
+                            description: `${m.levelRfaCount} level .rfa(s)`,
+                            modFolder: m.folder
+                        })),
+                        { title: "BF1942: Select Installed Mod" }
+                    );
+                    if (!mp) continue;
+                    selectedMod = mp.modFolder;
+                    modName = selectedMod;
+                    continue;
+                }
+
+                if (picked.browse) {
+                    const dlg = await vscode.window.showOpenDialog({
+                        canSelectFiles: true,
+                        canSelectFolders: false,
+                        canSelectMany: false,
+                        filters: { "BF1942 Archive": ["rfa"] },
+                        openLabel: "Select Base Level .rfa"
+                    });
+                    if (!dlg || dlg.length === 0) return;
+                    const chosenRfa = dlg[0].fsPath;
+                    const rfaModInfo = detectModFromRfaPath(chosenRfa);
+                    if (rfaModInfo && rfaModInfo.modName) modName = rfaModInfo.modName;
+                    baseLevelName = path.basename(chosenRfa, ".rfa").replace(/_\d{1,4}$/, "");
+                    baseDirPath = path.dirname(chosenRfa);
+                    baseRfas = findMatchingArchiveStack(baseDirPath, baseLevelName);
+                    if (baseRfas.length === 0) baseRfas = [chosenRfa];
+                } else {
+                    modName = selectedMod;
+                    baseLevelName = picked.levelName;
+                    baseDirPath = picked.lvlsDir;
+                    baseRfas = findMatchingArchiveStack(baseDirPath, baseLevelName);
+                }
             }
         }
 

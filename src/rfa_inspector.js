@@ -244,7 +244,47 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage, initialFilt
         color: var(--vscode-badge-foreground);
     }
     .dim { opacity: 0.58; }
-    .count-note { opacity: 0.75; font-size: 0.88em; margin-bottom: 6px; }
+    .count-note { opacity: 0.75; font-size: 0.88em; margin-bottom: 6px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .tree-actions { display: inline-flex; align-items: center; gap: 6px; }
+    .view-toggle { display: inline-flex; border: 1px solid var(--vscode-panel-border); border-radius: 3px; overflow: hidden; }
+    .view-btn {
+        padding: 3px 9px;
+        border: none;
+        background: var(--vscode-editorWidget-background);
+        color: var(--vscode-foreground);
+        opacity: 0.75;
+        cursor: pointer;
+        font-size: 0.84em;
+    }
+    .view-btn + .view-btn { border-left: 1px solid var(--vscode-panel-border); }
+    .view-btn.active {
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+        opacity: 1;
+        font-weight: 600;
+    }
+    .btn-mini {
+        padding: 3px 8px;
+        border: 1px solid var(--vscode-panel-border);
+        border-radius: 3px;
+        background: var(--vscode-editorWidget-background);
+        color: var(--vscode-foreground);
+        cursor: pointer;
+        font-size: 0.82em;
+    }
+    .btn-mini:hover { background: var(--vscode-list-hoverBackground); }
+    tr.folder-row {
+        cursor: pointer;
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.06));
+        user-select: none;
+    }
+    tr.folder-row:hover { background: var(--vscode-list-hoverBackground); }
+    .folder-cell { display: flex; align-items: center; gap: 6px; }
+    .tree-chev { display: inline-block; width: 12px; font-size: 0.78em; opacity: 0.78; text-align: center; flex: 0 0 auto; }
+    .folder-name { font-weight: 600; }
+    .folder-meta { opacity: 0.7; font-size: 0.85em; margin-left: 6px; font-family: var(--vscode-font-family); }
+    .file-cell { display: flex; align-items: center; gap: 4px; }
+    tr.more-row td { text-align: center; padding: 6px; background: var(--vscode-sideBar-background, rgba(128,128,128,0.04)); }
 </style>
 </head>
 <body>
@@ -268,11 +308,19 @@ ${errorBlock}
         <button class="chip" data-cat="mesh">Meshes</button>
         <button class="chip" data-cat="audio">Audio</button>
     </div>
+    <div class="tree-actions">
+        <div class="view-toggle" id="view-toggle" role="group" aria-label="View mode">
+            <button class="view-btn active" data-view="tree" title="Collapsible folder tree view">Tree</button>
+            <button class="view-btn" data-view="flat" title="Flat file path table">Flat</button>
+        </div>
+        <button class="btn-mini" id="btn-expand-all" title="Expand all folders">Expand All</button>
+        <button class="btn-mini" id="btn-collapse-all" title="Collapse all folders">Collapse All</button>
+    </div>
 </div>
-<div class="count-note" id="count-note"></div>
+<div class="count-note"><span id="count-note"></span></div>
 <div class="table-wrap" id="table-wrap">
 <table>
-    <thead><tr><th>Internal VFS Path (click text files to open, or images/WAV to preview)</th><th class="sz">Size</th></tr></thead>
+    <thead><tr><th id="path-col-hdr">Folders &amp; Files (click text files to open, or images/WAV to preview)</th><th class="sz">Size</th></tr></thead>
     <tbody id="rows"></tbody>
 </table>
 </div>
@@ -280,16 +328,25 @@ ${errorBlock}
     const vscode = acquireVsCodeApi();
     const ALL = ${safeData};
     let activeCat = "all";
+    let viewMode = "tree";
+    let expandedFolders = new Set();
+    let hasCustomFolderState = false;
+    const expandedFolderLimits = Object.create(null);
+    const PER_FOLDER_LIMIT = 200;
     const filterEl = document.getElementById("filter");
     const rowsEl = document.getElementById("rows");
     const countEl = document.getElementById("count-note");
     const tableWrap = document.getElementById("table-wrap");
+    const pathColHdr = document.getElementById("path-col-hdr");
+    const btnExpandAll = document.getElementById("btn-expand-all");
+    const btnCollapseAll = document.getElementById("btn-collapse-all");
     const HAS_INITIAL_FILTER = ${initialFilter ? "true" : "false"};
     let savedScrollY = 0;
     let scrollSaveTimer = null;
     let isPanelHidden = false;
     let scrollLockUntil = 0;
     let lastUserScrollAt = 0;
+    let lastTreeRoot = null;
 
     function saveUiState() {
         try {
@@ -297,7 +354,10 @@ ${errorBlock}
             vscode.setState(Object.assign({}, prev, {
                 scrollY: savedScrollY,
                 filter: filterEl.value || "",
-                activeCat
+                activeCat,
+                viewMode,
+                hasCustomFolderState,
+                expandedFolders: Array.from(expandedFolders)
             }));
         } catch (_e) {}
     }
@@ -317,6 +377,13 @@ ${errorBlock}
     try {
         const prev = vscode.getState();
         if (prev && typeof prev === "object") {
+            if (prev.viewMode === "tree" || prev.viewMode === "flat") {
+                viewMode = prev.viewMode;
+            }
+            if (prev.hasCustomFolderState && Array.isArray(prev.expandedFolders)) {
+                hasCustomFolderState = true;
+                expandedFolders = new Set(prev.expandedFolders.map((s) => String(s || "")).filter(Boolean));
+            }
             if (!HAS_INITIAL_FILTER && typeof prev.filter === "string") {
                 filterEl.value = prev.filter;
             }
@@ -331,6 +398,20 @@ ${errorBlock}
             }
         }
     } catch (_e) {}
+
+    function syncViewButtons() {
+        for (const vb of document.querySelectorAll(".view-btn[data-view]")) {
+            vb.classList.toggle("active", vb.getAttribute("data-view") === viewMode);
+        }
+        const inTree = viewMode === "tree";
+        if (btnExpandAll) btnExpandAll.style.display = inTree ? "" : "none";
+        if (btnCollapseAll) btnCollapseAll.style.display = inTree ? "" : "none";
+        if (pathColHdr) {
+            pathColHdr.textContent = inTree
+                ? "Folders & Files (click folder to toggle, text files to open, images/WAV to preview)"
+                : "Internal VFS Path (click text files to open, or images/WAV to preview)";
+        }
+    }
 
     const markUserScroll = () => { lastUserScrollAt = Date.now(); };
     tableWrap.addEventListener("wheel", markUserScroll, { passive: true });
@@ -372,7 +453,114 @@ ${errorBlock}
         return (n / 1048576).toFixed(2) + " MB";
     }
 
+    function buildFolderTree(items) {
+        const root = { name: "", fullPath: "", dirs: new Map(), files: [], fileCount: 0, totalBytes: 0 };
+        for (let i = 0; i < items.length; i++) {
+            const it = items[i];
+            const clean = String(it.p || "").replace(/\\\\/g, "/").replace(/^\\/+|\\/+$/g, "");
+            const parts = clean.split("/").filter(Boolean);
+            const fileName = parts.length > 0 ? parts[parts.length - 1] : clean;
+            let cur = root;
+            cur.fileCount++;
+            cur.totalBytes += it.s || 0;
+            for (let d = 0; d < parts.length - 1; d++) {
+                const seg = parts[d];
+                const key = seg.toLowerCase();
+                let child = cur.dirs.get(key);
+                if (!child) {
+                    const fp = cur.fullPath ? (cur.fullPath + "/" + seg) : seg;
+                    child = { name: seg, fullPath: fp, dirs: new Map(), files: [], fileCount: 0, totalBytes: 0 };
+                    cur.dirs.set(key, child);
+                }
+                cur = child;
+                cur.fileCount++;
+                cur.totalBytes += it.s || 0;
+            }
+            cur.files.push({ it, fileName });
+        }
+
+        function compactNode(node, isRoot) {
+            const nextDirs = [];
+            for (const child of node.dirs.values()) {
+                let c = child;
+                while (c.files.length === 0 && c.dirs.size === 1) {
+                    const only = c.dirs.values().next().value;
+                    c = {
+                        name: c.name + "/" + only.name,
+                        fullPath: only.fullPath,
+                        dirs: only.dirs,
+                        files: only.files,
+                        fileCount: only.fileCount,
+                        totalBytes: only.totalBytes
+                    };
+                }
+                compactNode(c, false);
+                nextDirs.push(c);
+            }
+            nextDirs.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+            node.dirList = nextDirs;
+            node.files.sort((a, b) => a.fileName.toLowerCase().localeCompare(b.fileName.toLowerCase()));
+        }
+        compactNode(root, true);
+        return root;
+    }
+
+    function collectAllFolderPaths(node, out) {
+        for (const d of (node.dirList || [])) {
+            out.push(d.fullPath.toLowerCase());
+            collectAllFolderPaths(d, out);
+        }
+    }
+
+    function makeFileRow(it, labelText, indentPx) {
+        const tr = document.createElement("tr");
+        const isImg = /\\.(?:dds|tga|bmp|png)$/i.test(it.p);
+        const isWav = /\\.wav$/i.test(it.p);
+        const isMedia = !it.t && (isImg || isWav);
+        tr.className = (it.t || isMedia) ? "clickable" : "dim";
+        if (isImg) tr.title = "Click to preview image (" + it.p + ")";
+        else if (isWav) tr.title = "Click to play WAV sound (" + it.p + ")";
+        else tr.title = it.p;
+
+        const td1 = document.createElement("td");
+        if (indentPx > 0) td1.style.paddingLeft = indentPx + "px";
+        const wrap = document.createElement("span");
+        wrap.className = "file-cell";
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = it.c.toUpperCase();
+        wrap.appendChild(badge);
+        wrap.appendChild(document.createTextNode(labelText));
+        td1.appendChild(wrap);
+
+        const td2 = document.createElement("td");
+        td2.className = "sz";
+        td2.textContent = fmtSize(it.s);
+        tr.appendChild(td1);
+        tr.appendChild(td2);
+
+        if (it.t) {
+            tr.addEventListener("click", () => {
+                savedScrollY = tableWrap.scrollTop || savedScrollY;
+                scrollLockUntil = Date.now() + 700;
+                if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+                saveUiState();
+                vscode.postMessage({ type: "openMember", member: it.p });
+            });
+        } else if (isMedia) {
+            tr.addEventListener("click", () => {
+                savedScrollY = tableWrap.scrollTop || savedScrollY;
+                scrollLockUntil = Date.now() + 700;
+                if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+                saveUiState();
+                vscode.postMessage({ type: "previewMember", member: it.p, kind: isWav ? "audio" : "image" });
+            });
+        }
+        return tr;
+    }
+
     function render() {
+        syncViewButtons();
         const q = (filterEl.value || "").trim().toLowerCase();
         const terms = q ? q.split(/\\s+/) : [];
         const matched = [];
@@ -386,53 +574,146 @@ ${errorBlock}
             }
             if (ok) matched.push(it);
         }
-        const limit = 500;
-        const shown = matched.slice(0, limit);
-        countEl.textContent = matched.length > limit
-            ? "Showing first " + limit + " of " + matched.length.toLocaleString() + " matching files — type to narrow."
-            : "Showing " + matched.length.toLocaleString() + " of " + ALL.length.toLocaleString() + " files.";
 
         rowsEl.innerHTML = "";
         const frag = document.createDocumentFragment();
-        for (const it of shown) {
-            const tr = document.createElement("tr");
-            const isImg = /\\.(?:dds|tga|bmp|png)$/i.test(it.p);
-            const isWav = /\\.wav$/i.test(it.p);
-            const isMedia = !it.t && (isImg || isWav);
-            tr.className = (it.t || isMedia) ? "clickable" : "dim";
-            if (isImg) tr.title = "Click to preview image (" + it.p + ")";
-            else if (isWav) tr.title = "Click to play WAV sound (" + it.p + ")";
-            const td1 = document.createElement("td");
-            const badge = document.createElement("span");
-            badge.className = "badge";
-            badge.textContent = it.c.toUpperCase();
-            td1.appendChild(badge);
-            td1.appendChild(document.createTextNode(it.p));
-            const td2 = document.createElement("td");
-            td2.className = "sz";
-            td2.textContent = fmtSize(it.s);
-            tr.appendChild(td1);
-            tr.appendChild(td2);
-            if (it.t) {
-                tr.addEventListener("click", () => {
-                    savedScrollY = tableWrap.scrollTop || savedScrollY;
-                    scrollLockUntil = Date.now() + 700;
-                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-                    saveUiState();
-                    vscode.postMessage({ type: "openMember", member: it.p });
-                });
-            } else if (isMedia) {
-                tr.addEventListener("click", () => {
-                    savedScrollY = tableWrap.scrollTop || savedScrollY;
-                    scrollLockUntil = Date.now() + 700;
-                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-                    saveUiState();
-                    vscode.postMessage({ type: "previewMember", member: it.p, kind: isWav ? "audio" : "image" });
-                });
+
+        if (viewMode === "flat") {
+            const limit = 500;
+            const shown = matched.slice(0, limit);
+            countEl.textContent = matched.length > limit
+                ? "Showing first " + limit + " of " + matched.length.toLocaleString() + " matching files — type to narrow or switch to Tree."
+                : "Showing " + matched.length.toLocaleString() + " of " + ALL.length.toLocaleString() + " files.";
+            for (const it of shown) {
+                frag.appendChild(makeFileRow(it, it.p, 0));
             }
-            frag.appendChild(tr);
+            rowsEl.appendChild(frag);
+            return;
         }
+
+        const root = buildFolderTree(matched);
+        lastTreeRoot = root;
+        const autoExpandAll = Boolean(q) || matched.length <= 35;
+
+        // First render with no saved folder state: open single compacted root wrapper (e.g. bf1942/levels/MapName)
+        if (!hasCustomFolderState && !autoExpandAll && root.files.length === 0 && root.dirList.length === 1) {
+            expandedFolders.add(root.dirList[0].fullPath.toLowerCase());
+        }
+
+        countEl.textContent = "Showing " + matched.length.toLocaleString() + " of " + ALL.length.toLocaleString() + " files in collapsible folder tree.";
+
+        function renderNode(node, depth) {
+            for (const dir of node.dirList) {
+                const key = dir.fullPath.toLowerCase();
+                const isOpen = autoExpandAll || expandedFolders.has(key);
+                const tr = document.createElement("tr");
+                tr.className = "folder-row";
+                const td1 = document.createElement("td");
+                td1.style.paddingLeft = (8 + depth * 18) + "px";
+                const box = document.createElement("span");
+                box.className = "folder-cell";
+                const chev = document.createElement("span");
+                chev.className = "tree-chev";
+                chev.textContent = isOpen ? "▼" : "▶";
+                const ico = document.createElement("span");
+                ico.textContent = isOpen ? "📂" : "📁";
+                const nameEl = document.createElement("span");
+                nameEl.className = "folder-name";
+                nameEl.textContent = dir.name;
+                const metaEl = document.createElement("span");
+                metaEl.className = "folder-meta";
+                metaEl.textContent = "(" + dir.fileCount.toLocaleString() + (dir.fileCount === 1 ? " file)" : " files)");
+                box.appendChild(chev);
+                box.appendChild(ico);
+                box.appendChild(nameEl);
+                box.appendChild(metaEl);
+                td1.appendChild(box);
+
+                const td2 = document.createElement("td");
+                td2.className = "sz";
+                td2.textContent = fmtSize(dir.totalBytes);
+
+                tr.appendChild(td1);
+                tr.appendChild(td2);
+                tr.addEventListener("click", () => {
+                    hasCustomFolderState = true;
+                    if (expandedFolders.has(key)) expandedFolders.delete(key);
+                    else expandedFolders.add(key);
+                    savedScrollY = tableWrap.scrollTop || savedScrollY;
+                    render();
+                    tableWrap.scrollTop = savedScrollY;
+                    saveUiState();
+                });
+                frag.appendChild(tr);
+
+                if (isOpen) {
+                    renderNode(dir, depth + 1);
+                }
+            }
+
+            const folderKey = (node.fullPath || "__root__").toLowerCase();
+            const lim = expandedFolderLimits[folderKey] ? node.files.length : PER_FOLDER_LIMIT;
+            const visibleFiles = node.files.slice(0, lim);
+            const fileIndent = 24 + depth * 18;
+            for (const f of visibleFiles) {
+                frag.appendChild(makeFileRow(f.it, f.fileName, fileIndent));
+            }
+            if (node.files.length > lim) {
+                const moreTr = document.createElement("tr");
+                moreTr.className = "more-row";
+                const moreTd = document.createElement("td");
+                moreTd.colSpan = 2;
+                const moreBtn = document.createElement("button");
+                moreBtn.className = "btn-mini";
+                moreBtn.textContent = "Show all " + node.files.length.toLocaleString() + " files in " + (node.name || "root") + " (+" + (node.files.length - lim).toLocaleString() + " more)";
+                moreBtn.addEventListener("click", () => {
+                    expandedFolderLimits[folderKey] = true;
+                    savedScrollY = tableWrap.scrollTop || savedScrollY;
+                    render();
+                    tableWrap.scrollTop = savedScrollY;
+                });
+                moreTd.appendChild(moreBtn);
+                moreTr.appendChild(moreTd);
+                frag.appendChild(moreTr);
+            }
+        }
+
+        renderNode(root, 0);
         rowsEl.appendChild(frag);
+    }
+
+    document.getElementById("view-toggle").addEventListener("click", (ev) => {
+        const btn = ev.target.closest(".view-btn[data-view]");
+        if (!btn) return;
+        const next = btn.getAttribute("data-view");
+        if (next === "tree" || next === "flat") {
+            viewMode = next;
+            savedScrollY = 0;
+            render();
+            tableWrap.scrollTop = 0;
+            saveUiState();
+        }
+    });
+    if (btnExpandAll) {
+        btnExpandAll.addEventListener("click", () => {
+            if (!lastTreeRoot) return;
+            hasCustomFolderState = true;
+            const allPaths = [];
+            collectAllFolderPaths(lastTreeRoot, allPaths);
+            expandedFolders = new Set(allPaths);
+            render();
+            saveUiState();
+        });
+    }
+    if (btnCollapseAll) {
+        btnCollapseAll.addEventListener("click", () => {
+            hasCustomFolderState = true;
+            expandedFolders.clear();
+            savedScrollY = 0;
+            render();
+            tableWrap.scrollTop = 0;
+            saveUiState();
+        });
     }
 
     document.getElementById("chips").addEventListener("click", (e) => {
@@ -794,6 +1075,45 @@ function buildMergedStackHtml(levelName, modName, payload, errorMessage, initial
         font-weight: 600;
     }
     .dim { opacity: 0.58; }
+    .tree-actions { display: inline-flex; align-items: center; gap: 6px; }
+    .view-toggle { display: inline-flex; border: 1px solid var(--vscode-panel-border); border-radius: 3px; overflow: hidden; }
+    .view-btn {
+        padding: 3px 9px;
+        border: none;
+        background: var(--vscode-editorWidget-background);
+        color: var(--vscode-foreground);
+        opacity: 0.75;
+        cursor: pointer;
+        font-size: 0.84em;
+    }
+    .view-btn + .view-btn { border-left: 1px solid var(--vscode-panel-border); }
+    .view-btn.active {
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+        opacity: 1;
+        font-weight: 600;
+    }
+    .btn-mini {
+        padding: 3px 8px;
+        border: 1px solid var(--vscode-panel-border);
+        border-radius: 3px;
+        background: var(--vscode-editorWidget-background);
+        color: var(--vscode-foreground);
+        cursor: pointer;
+        font-size: 0.82em;
+    }
+    .btn-mini:hover { background: var(--vscode-list-hoverBackground); }
+    tr.folder-row {
+        cursor: pointer;
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.06));
+        user-select: none;
+    }
+    tr.folder-row:hover { background: var(--vscode-list-hoverBackground); }
+    .folder-cell { display: flex; align-items: center; gap: 6px; }
+    .tree-chev { display: inline-block; width: 12px; font-size: 0.78em; opacity: 0.78; text-align: center; flex: 0 0 auto; }
+    .folder-name { font-weight: 600; }
+    .folder-meta { opacity: 0.7; font-size: 0.85em; margin-left: 6px; font-family: var(--vscode-font-family); }
+    tr.more-row td { text-align: center; padding: 6px; background: var(--vscode-sideBar-background, rgba(128,128,128,0.04)); }
 </style>
 </head>
 <body>
@@ -822,11 +1142,19 @@ ${errorBlock}
         <button class="chip" data-cat="mesh">Meshes</button>
         <button class="chip" data-cat="audio">Audio</button>
     </div>
+    <div class="tree-actions">
+        <div class="view-toggle" id="view-toggle" role="group" aria-label="View mode">
+            <button class="view-btn active" data-view="tree" title="Collapsible folder tree view">Tree</button>
+            <button class="view-btn" data-view="flat" title="Flat file path table">Flat</button>
+        </div>
+        <button class="btn-mini" id="btn-expand-all" title="Expand all folders">Expand All</button>
+        <button class="btn-mini" id="btn-collapse-all" title="Collapse all folders">Collapse All</button>
+    </div>
 </div>
 <div class="count-note" id="count-note"></div>
 <div class="table-wrap" id="table-wrap">
 <table>
-    <thead><tr><th>Level Path (click text files to open, or images/WAV to preview)</th><th>Winning Archive</th><th></th><th class="sz">Size</th></tr></thead>
+    <thead><tr><th id="path-col-hdr">Folders &amp; Files (click folder to toggle, text files to open, images/WAV to preview)</th><th>Winning Archive</th><th></th><th class="sz">Size</th></tr></thead>
     <tbody id="rows"></tbody>
 </table>
 </div>
@@ -836,15 +1164,24 @@ ${errorBlock}
     const MULTI_MODS = ${multipleMods ? "true" : "false"};
     const HAS_INITIAL_FILTER = ${initialFilter ? "true" : "false"};
     let activeCat = "all";
+    let viewMode = "tree";
+    let expandedFolders = new Set();
+    let hasCustomFolderState = false;
+    const expandedFolderLimits = Object.create(null);
+    const PER_FOLDER_LIMIT = 200;
     const filterEl = document.getElementById("filter");
     const rowsEl = document.getElementById("rows");
     const countEl = document.getElementById("count-note");
     const tableWrap = document.getElementById("table-wrap");
+    const pathColHdr = document.getElementById("path-col-hdr");
+    const btnExpandAll = document.getElementById("btn-expand-all");
+    const btnCollapseAll = document.getElementById("btn-collapse-all");
     let savedScrollY = 0;
     let scrollSaveTimer = null;
     let isPanelHidden = false;
     let scrollLockUntil = 0;
     let lastUserScrollAt = 0;
+    let lastTreeRoot = null;
 
     function saveUiState(extra) {
         try {
@@ -852,7 +1189,10 @@ ${errorBlock}
             vscode.setState(Object.assign({}, prev, {
                 scrollY: savedScrollY,
                 filter: filterEl.value || "",
-                activeCat
+                activeCat,
+                viewMode,
+                hasCustomFolderState,
+                expandedFolders: Array.from(expandedFolders)
             }, extra || {}));
         } catch (_e) {}
     }
@@ -872,6 +1212,13 @@ ${errorBlock}
     try {
         const prev = vscode.getState();
         if (prev && typeof prev === "object") {
+            if (prev.viewMode === "tree" || prev.viewMode === "flat") {
+                viewMode = prev.viewMode;
+            }
+            if (prev.hasCustomFolderState && Array.isArray(prev.expandedFolders)) {
+                hasCustomFolderState = true;
+                expandedFolders = new Set(prev.expandedFolders.map((s) => String(s || "")).filter(Boolean));
+            }
             if (!HAS_INITIAL_FILTER && typeof prev.filter === "string") {
                 filterEl.value = prev.filter;
             }
@@ -886,6 +1233,20 @@ ${errorBlock}
             }
         }
     } catch (_e) {}
+
+    function syncViewButtons() {
+        for (const vb of document.querySelectorAll(".view-btn[data-view]")) {
+            vb.classList.toggle("active", vb.getAttribute("data-view") === viewMode);
+        }
+        const inTree = viewMode === "tree";
+        if (btnExpandAll) btnExpandAll.style.display = inTree ? "" : "none";
+        if (btnCollapseAll) btnCollapseAll.style.display = inTree ? "" : "none";
+        if (pathColHdr) {
+            pathColHdr.textContent = inTree
+                ? "Folders & Files (click folder to toggle, text files to open, images/WAV to preview)"
+                : "Level Path (click text files to open, or images/WAV to preview)";
+        }
+    }
 
     const markUserScroll = () => { lastUserScrollAt = Date.now(); };
     tableWrap.addEventListener("wheel", markUserScroll, { passive: true });
@@ -950,7 +1311,145 @@ ${errorBlock}
         return (n / 1048576).toFixed(2) + " MB";
     }
 
+    function buildMergedFolderTree(items) {
+        const root = { name: "", fullPath: "", dirs: new Map(), files: [], fileCount: 0, totalBytes: 0, patchedCount: 0 };
+        for (let i = 0; i < items.length; i++) {
+            const e = items[i];
+            const clean = String(e.sp || e.p || "").replace(/\\\\/g, "/").replace(/^\\/+|\\/+$/g, "");
+            const parts = clean.split("/").filter(Boolean);
+            const fileName = parts.length > 0 ? parts[parts.length - 1] : clean;
+            let cur = root;
+            cur.fileCount++;
+            cur.totalBytes += e.s || 0;
+            if (e.pat) cur.patchedCount++;
+            for (let d = 0; d < parts.length - 1; d++) {
+                const seg = parts[d];
+                const key = seg.toLowerCase();
+                let child = cur.dirs.get(key);
+                if (!child) {
+                    const fp = cur.fullPath ? (cur.fullPath + "/" + seg) : seg;
+                    child = { name: seg, fullPath: fp, dirs: new Map(), files: [], fileCount: 0, totalBytes: 0, patchedCount: 0 };
+                    cur.dirs.set(key, child);
+                }
+                cur = child;
+                cur.fileCount++;
+                cur.totalBytes += e.s || 0;
+                if (e.pat) cur.patchedCount++;
+            }
+            cur.files.push({ e, fileName });
+        }
+
+        function compactNode(node) {
+            const nextDirs = [];
+            for (const child of node.dirs.values()) {
+                let c = child;
+                while (c.files.length === 0 && c.dirs.size === 1) {
+                    const only = c.dirs.values().next().value;
+                    c = {
+                        name: c.name + "/" + only.name,
+                        fullPath: only.fullPath,
+                        dirs: only.dirs,
+                        files: only.files,
+                        fileCount: only.fileCount,
+                        totalBytes: only.totalBytes,
+                        patchedCount: only.patchedCount
+                    };
+                }
+                compactNode(c);
+                nextDirs.push(c);
+            }
+            nextDirs.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+            node.dirList = nextDirs;
+            node.files.sort((a, b) => a.fileName.toLowerCase().localeCompare(b.fileName.toLowerCase()));
+        }
+        compactNode(root);
+        return root;
+    }
+
+    function collectAllFolderPaths(node, out) {
+        for (const d of (node.dirList || [])) {
+            out.push(d.fullPath.toLowerCase());
+            collectAllFolderPaths(d, out);
+        }
+    }
+
+    function makeMergedFileRow(e, labelText, indentPx) {
+        const tr = document.createElement("tr");
+        const isImg = /\\.(?:dds|tga|bmp|png)$/i.test(e.p);
+        const isWav = /\\.wav$/i.test(e.p);
+        const isMedia = !e.t && (isImg || isWav);
+        if (e.t) {
+            tr.className = "clickable";
+            tr.title = "Open winning VFS version from " + e.wr + " (" + e.p + ")";
+            tr.addEventListener("click", () => {
+                savedScrollY = tableWrap.scrollTop || savedScrollY;
+                scrollLockUntil = Date.now() + 700;
+                if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+                saveUiState();
+                vscode.postMessage({ type: "openMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p });
+            });
+        } else if (isMedia) {
+            tr.className = "clickable";
+            tr.title = (isWav ? "Play WAV sound from " : "Preview image from ") + e.wr + " (" + e.p + ")";
+            tr.addEventListener("click", () => {
+                savedScrollY = tableWrap.scrollTop || savedScrollY;
+                scrollLockUntil = Date.now() + 700;
+                if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+                saveUiState();
+                vscode.postMessage({ type: "previewMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p, kind: isWav ? "audio" : "image" });
+            });
+        } else {
+            tr.className = "dim";
+            tr.title = "Binary asset in " + e.wr + " (" + e.p + ")";
+        }
+
+        const tdPath = document.createElement("td");
+        if (indentPx > 0) tdPath.style.paddingLeft = indentPx + "px";
+        tdPath.textContent = labelText;
+        tr.appendChild(tdPath);
+
+        const tdSrc = document.createElement("td");
+        tdSrc.className = "src-col";
+        const badge = document.createElement("span");
+        badge.className = "win-badge" + (e.ov ? " patched" : (e.pat ? " added-patch" : ""));
+        const modPrefix = (MULTI_MODS && e.wm) ? (e.wm + "/") : "";
+        badge.textContent = modPrefix + e.wr + (e.ov ? " (override)" : (e.pat ? " (new)" : ""));
+        tdSrc.appendChild(badge);
+        tr.appendChild(tdSrc);
+
+        const tdDiff = document.createElement("td");
+        tdDiff.className = "diff-col";
+        if (e.ov && e.t && e.brp) {
+            const btn = document.createElement("button");
+            btn.className = "btn-diff";
+            btn.textContent = "Compare vs " + e.br;
+            btn.title = "Side-by-side diff: " + e.br + " <-> " + e.wr;
+            btn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                vscode.postMessage({
+                    type: "compareBase",
+                    rfaPath: e.wrp,
+                    rfaName: e.wr,
+                    member: e.p,
+                    baseRfaPath: e.brp,
+                    baseRfaName: e.br,
+                    baseMember: e.bm
+                });
+            });
+            tdDiff.appendChild(btn);
+        }
+        tr.appendChild(tdDiff);
+
+        const tdSz = document.createElement("td");
+        tdSz.className = "sz";
+        tdSz.textContent = fmtSize(e.s);
+        tr.appendChild(tdSz);
+
+        return tr;
+    }
+
     function render() {
+        syncViewButtons();
         const q = (filterEl.value || "").trim().toLowerCase();
         const filtered = [];
         for (let i = 0; i < ALL.length; i++) {
@@ -965,88 +1464,160 @@ ${errorBlock}
             }
             filtered.push(e);
         }
-        const limit = 800;
-        const shown = filtered.slice(0, limit);
-        countEl.textContent = filtered.length > limit
-            ? ("Showing first " + limit + " of " + filtered.length.toLocaleString() + " matching files — refine search to narrow.")
-            : ("Showing " + filtered.length.toLocaleString() + " of " + ALL.length.toLocaleString() + " merged VFS files.");
 
-        const frag = document.createDocumentFragment();
-        for (const e of shown) {
-            const tr = document.createElement("tr");
-            const isImg = /\\.(?:dds|tga|bmp|png)$/i.test(e.p);
-            const isWav = /\\.wav$/i.test(e.p);
-            const isMedia = !e.t && (isImg || isWav);
-            if (e.t) {
-                tr.className = "clickable";
-                tr.title = "Open winning VFS version from " + e.wr + " (" + e.p + ")";
-                tr.addEventListener("click", () => {
-                    savedScrollY = tableWrap.scrollTop || savedScrollY;
-                    scrollLockUntil = Date.now() + 700;
-                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-                    saveUiState();
-                    vscode.postMessage({ type: "openMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p });
-                });
-            } else if (isMedia) {
-                tr.className = "clickable";
-                tr.title = (isWav ? "Play WAV sound from " : "Preview image from ") + e.wr + " (" + e.p + ")";
-                tr.addEventListener("click", () => {
-                    savedScrollY = tableWrap.scrollTop || savedScrollY;
-                    scrollLockUntil = Date.now() + 700;
-                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-                    saveUiState();
-                    vscode.postMessage({ type: "previewMember", rfaPath: e.wrp, rfaName: e.wr, member: e.p, kind: isWav ? "audio" : "image" });
-                });
-            } else {
-                tr.className = "dim";
-                tr.title = "Binary asset in " + e.wr + " (" + e.p + ")";
-            }
-
-            const tdPath = document.createElement("td");
-            tdPath.textContent = e.sp;
-            tr.appendChild(tdPath);
-
-            const tdSrc = document.createElement("td");
-            tdSrc.className = "src-col";
-            const badge = document.createElement("span");
-            badge.className = "win-badge" + (e.ov ? " patched" : (e.pat ? " added-patch" : ""));
-            const modPrefix = (MULTI_MODS && e.wm) ? (e.wm + "/") : "";
-            badge.textContent = modPrefix + e.wr + (e.ov ? " (override)" : (e.pat ? " (new)" : ""));
-            tdSrc.appendChild(badge);
-            tr.appendChild(tdSrc);
-
-            const tdDiff = document.createElement("td");
-            tdDiff.className = "diff-col";
-            if (e.ov && e.t && e.brp) {
-                const btn = document.createElement("button");
-                btn.className = "btn-diff";
-                btn.textContent = "Compare vs " + e.br;
-                btn.title = "Side-by-side diff: " + e.br + " <-> " + e.wr;
-                btn.addEventListener("click", (ev) => {
-                    ev.stopPropagation();
-                    vscode.postMessage({
-                        type: "compareBase",
-                        rfaPath: e.wrp,
-                        rfaName: e.wr,
-                        member: e.p,
-                        baseRfaPath: e.brp,
-                        baseRfaName: e.br,
-                        baseMember: e.bm
-                    });
-                });
-                tdDiff.appendChild(btn);
-            }
-            tr.appendChild(tdDiff);
-
-            const tdSz = document.createElement("td");
-            tdSz.className = "sz";
-            tdSz.textContent = fmtSize(e.s);
-            tr.appendChild(tdSz);
-
-            frag.appendChild(tr);
-        }
         rowsEl.innerHTML = "";
+        const frag = document.createDocumentFragment();
+
+        if (viewMode === "flat") {
+            const limit = 800;
+            const shown = filtered.slice(0, limit);
+            countEl.textContent = filtered.length > limit
+                ? ("Showing first " + limit + " of " + filtered.length.toLocaleString() + " matching files — refine search or switch to Tree.")
+                : ("Showing " + filtered.length.toLocaleString() + " of " + ALL.length.toLocaleString() + " merged VFS files.");
+            for (const e of shown) {
+                frag.appendChild(makeMergedFileRow(e, e.sp, 0));
+            }
+            rowsEl.appendChild(frag);
+            return;
+        }
+
+        const root = buildMergedFolderTree(filtered);
+        lastTreeRoot = root;
+        const autoExpandAll = Boolean(q) || activeCat === "patched" || filtered.length <= 35;
+
+        if (!hasCustomFolderState && !autoExpandAll && root.files.length === 0 && root.dirList.length === 1) {
+            expandedFolders.add(root.dirList[0].fullPath.toLowerCase());
+        }
+
+        countEl.textContent = "Showing " + filtered.length.toLocaleString() + " of " + ALL.length.toLocaleString() + " merged VFS files in collapsible folder tree.";
+
+        function renderNode(node, depth) {
+            for (const dir of node.dirList) {
+                const key = dir.fullPath.toLowerCase();
+                const isOpen = autoExpandAll || expandedFolders.has(key);
+                const tr = document.createElement("tr");
+                tr.className = "folder-row";
+
+                const td1 = document.createElement("td");
+                td1.style.paddingLeft = (8 + depth * 18) + "px";
+                const box = document.createElement("span");
+                box.className = "folder-cell";
+                const chev = document.createElement("span");
+                chev.className = "tree-chev";
+                chev.textContent = isOpen ? "▼" : "▶";
+                const ico = document.createElement("span");
+                ico.textContent = isOpen ? "📂" : "📁";
+                const nameEl = document.createElement("span");
+                nameEl.className = "folder-name";
+                nameEl.textContent = dir.name;
+                const metaEl = document.createElement("span");
+                metaEl.className = "folder-meta";
+                metaEl.textContent = "(" + dir.fileCount.toLocaleString() + (dir.fileCount === 1 ? " file)" : " files)");
+                box.appendChild(chev);
+                box.appendChild(ico);
+                box.appendChild(nameEl);
+                box.appendChild(metaEl);
+                td1.appendChild(box);
+                tr.appendChild(td1);
+
+                const tdSrc = document.createElement("td");
+                tdSrc.className = "src-col";
+                if (dir.patchedCount > 0) {
+                    const pb = document.createElement("span");
+                    pb.className = "win-badge patched";
+                    pb.textContent = dir.patchedCount + " patched";
+                    tdSrc.appendChild(pb);
+                }
+                tr.appendChild(tdSrc);
+
+                const tdDiff = document.createElement("td");
+                tdDiff.className = "diff-col";
+                tr.appendChild(tdDiff);
+
+                const tdSz = document.createElement("td");
+                tdSz.className = "sz";
+                tdSz.textContent = fmtSize(dir.totalBytes);
+                tr.appendChild(tdSz);
+
+                tr.addEventListener("click", () => {
+                    hasCustomFolderState = true;
+                    if (expandedFolders.has(key)) expandedFolders.delete(key);
+                    else expandedFolders.add(key);
+                    savedScrollY = tableWrap.scrollTop || savedScrollY;
+                    render();
+                    tableWrap.scrollTop = savedScrollY;
+                    saveUiState();
+                });
+                frag.appendChild(tr);
+
+                if (isOpen) {
+                    renderNode(dir, depth + 1);
+                }
+            }
+
+            const folderKey = (node.fullPath || "__root__").toLowerCase();
+            const lim = expandedFolderLimits[folderKey] ? node.files.length : PER_FOLDER_LIMIT;
+            const visibleFiles = node.files.slice(0, lim);
+            const fileIndent = 24 + depth * 18;
+            for (const f of visibleFiles) {
+                frag.appendChild(makeMergedFileRow(f.e, f.fileName, fileIndent));
+            }
+            if (node.files.length > lim) {
+                const moreTr = document.createElement("tr");
+                moreTr.className = "more-row";
+                const moreTd = document.createElement("td");
+                moreTd.colSpan = 4;
+                const moreBtn = document.createElement("button");
+                moreBtn.className = "btn-mini";
+                moreBtn.textContent = "Show all " + node.files.length.toLocaleString() + " files in " + (node.name || "root") + " (+" + (node.files.length - lim).toLocaleString() + " more)";
+                moreBtn.addEventListener("click", () => {
+                    expandedFolderLimits[folderKey] = true;
+                    savedScrollY = tableWrap.scrollTop || savedScrollY;
+                    render();
+                    tableWrap.scrollTop = savedScrollY;
+                });
+                moreTd.appendChild(moreBtn);
+                moreTr.appendChild(moreTd);
+                frag.appendChild(moreTr);
+            }
+        }
+
+        renderNode(root, 0);
         rowsEl.appendChild(frag);
+    }
+
+    document.getElementById("view-toggle").addEventListener("click", (ev) => {
+        const btn = ev.target.closest(".view-btn[data-view]");
+        if (!btn) return;
+        const next = btn.getAttribute("data-view");
+        if (next === "tree" || next === "flat") {
+            viewMode = next;
+            savedScrollY = 0;
+            render();
+            tableWrap.scrollTop = 0;
+            saveUiState();
+        }
+    });
+    if (btnExpandAll) {
+        btnExpandAll.addEventListener("click", () => {
+            if (!lastTreeRoot) return;
+            hasCustomFolderState = true;
+            const allPaths = [];
+            collectAllFolderPaths(lastTreeRoot, allPaths);
+            expandedFolders = new Set(allPaths);
+            render();
+            saveUiState();
+        });
+    }
+    if (btnCollapseAll) {
+        btnCollapseAll.addEventListener("click", () => {
+            hasCustomFolderState = true;
+            expandedFolders.clear();
+            savedScrollY = 0;
+            render();
+            tableWrap.scrollTop = 0;
+            saveUiState();
+        });
     }
 
     document.getElementById("chips").addEventListener("click", (ev) => {
