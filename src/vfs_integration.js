@@ -2239,12 +2239,45 @@ function createVfsController(vscode, context) {
     const contextChangeEmitter = new vscode.EventEmitter();
     let lastEmittedContextSig = "";
 
+    function loadLastSession() {
+        const raw = (context.workspaceState && context.workspaceState.get("bf1942.lastSession", null))
+            || context.globalState.get("bf1942.lastSession", null);
+        if (!raw || typeof raw !== "object") return null;
+        const activeMod = raw.activeMod ? String(raw.activeMod) : "";
+        const currentModRoot = (raw.currentModRoot && fs.existsSync(raw.currentModRoot)) ? path.resolve(raw.currentModRoot) : null;
+        const currentLevelDir = (raw.currentLevelDir && fs.existsSync(raw.currentLevelDir)) ? path.resolve(raw.currentLevelDir) : null;
+        const currentLevelRfa = (raw.currentLevelRfa && fs.existsSync(raw.currentLevelRfa)) ? path.resolve(raw.currentLevelRfa) : null;
+        const currentLevelName = raw.currentLevelName
+            ? String(raw.currentLevelName)
+            : (currentLevelDir ? path.basename(currentLevelDir) : (currentLevelRfa ? stripRfaPatchSuffix(currentLevelRfa) : null));
+        if (!activeMod && !currentModRoot && !currentLevelDir && !currentLevelName) return null;
+        return { activeMod: activeMod || "bf1942", currentModRoot, currentLevelDir, currentLevelName, currentLevelRfa };
+    }
+
+    function persistLastSession() {
+        const snapshot = {
+            activeMod: state.activeMod || "bf1942",
+            currentModRoot: state.currentModRoot || null,
+            currentLevelDir: state.currentLevelDir || null,
+            currentLevelName: state.currentLevelName || null,
+            currentLevelRfa: state.currentLevelRfa || null,
+            savedAt: Date.now()
+        };
+        if (context.workspaceState) {
+            Promise.resolve(context.workspaceState.update("bf1942.lastSession", snapshot)).catch(() => {});
+        }
+        Promise.resolve(context.globalState.update("bf1942.lastSession", snapshot)).catch(() => {});
+    }
+
     function notifyContextIfChanged() {
         const cfg = getEffectiveConfig();
         const scopeTag = state.problemsScope ? `${state.problemsScope.levelName || ""}` : "";
         const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${state.currentLevelDir || ""}::${state.currentLevelName || ""}::${state.currentLevelRfa || ""}::${cfg.gameInstallPath || ""}::${state.modValidationStale ? "1" : "0"}::${scopeTag}`;
         if (sig !== lastEmittedContextSig) {
             lastEmittedContextSig = sig;
+            if (state.initialized) {
+                persistLastSession();
+            }
             contextChangeEmitter.fire();
         }
     }
@@ -2768,11 +2801,36 @@ function createVfsController(vscode, context) {
             }
         }
 
-        const devCtx = (explicitLevelRfa || explicitLevelName)
+        let devCtx = (explicitLevelRfa || explicitLevelName)
             ? { mode: "level-rfa", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null }
             : (explicitMod
                 ? { mode: "rfa-inspect", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null }
                 : resolveDevContextForDoc(doc));
+
+        // Preserve restored / active session modRoot or levelDir when no editor doc overrides it
+        if (!explicitLevelRfa && !explicitLevelName && !explicitMod && !devCtx.modRootInfo && !devCtx.levelInfo && !devCtx.standaloneFile) {
+            const fallbackModRoot = options.modRootPath || state.currentModRoot;
+            const fallbackLevelDir = options.levelDir || state.currentLevelDir;
+            if (fallbackModRoot && fs.existsSync(fallbackModRoot)) {
+                devCtx = {
+                    mode: "mod-root",
+                    isManual: false,
+                    modRootInfo: { modRoot: fallbackModRoot, modName: options.modName || state.activeMod || path.basename(fallbackModRoot) },
+                    levelInfo: (fallbackLevelDir && fs.existsSync(fallbackLevelDir))
+                        ? { levelDir: fallbackLevelDir, levelName: path.basename(fallbackLevelDir) }
+                        : null,
+                    standaloneFile: null
+                };
+            } else if (fallbackLevelDir && fs.existsSync(fallbackLevelDir)) {
+                devCtx = {
+                    mode: "level",
+                    isManual: false,
+                    modRootInfo: null,
+                    levelInfo: { levelDir: fallbackLevelDir, levelName: path.basename(fallbackLevelDir) },
+                    standaloneFile: null
+                };
+            }
+        }
 
         const modRootInfo = devCtx.modRootInfo;
         const levelInfo = devCtx.levelInfo;
@@ -3135,10 +3193,18 @@ function createVfsController(vscode, context) {
                 await setWorkspaceDevEnvOverride(null);
             }
             await setModForLevel(levelInfo ? levelInfo.levelDir : null, chosen.modFolder);
+            await context.globalState.update("bf1942.defaultMod", chosen.modFolder);
             if (levelInfo) await markLevelPrompted(levelInfo.levelDir);
+            state.activeMod = chosen.modFolder;
             state.currentModRoot = null;
+            if (!levelInfo) {
+                state.currentLevelDir = null;
+                state.currentLevelName = null;
+                state.currentLevelRfa = null;
+            }
             state.symbolsKey = "";
             state.lastSummary = null;
+            persistLastSession();
             updateStatusBar();
             const payload = await vscode.window.withProgress(
                 { location: vscode.ProgressLocation.Notification, title: `BF1942: Loading symbols for '${chosen.modFolder}'...` },
@@ -5096,17 +5162,29 @@ function createVfsController(vscode, context) {
     function initializeWorkspaceContext() {
         const activeDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
         if (activeDoc && isBfDocument(activeDoc)) {
+            state.initialized = true;
             handleActiveDocument(activeDoc);
             return;
         }
+        const saved = loadLastSession();
         const devCtx = resolveDevContextForDoc(null);
         if (devCtx.modRootInfo) {
             state.activeMod = devCtx.modRootInfo.modName;
             state.currentModRoot = devCtx.modRootInfo.modRoot;
-            state.currentLevelDir = null;
-            state.currentLevelName = null;
+            // Restore last-opened level inside this unpacked mod root if still valid
+            const savedLvlValid = Boolean(
+                saved &&
+                saved.currentLevelDir &&
+                path.resolve(saved.currentLevelDir).toLowerCase().startsWith(path.resolve(devCtx.modRootInfo.modRoot).toLowerCase() + path.sep)
+            );
+            state.currentLevelDir = savedLvlValid ? saved.currentLevelDir : null;
+            state.currentLevelName = savedLvlValid ? (saved.currentLevelName || path.basename(saved.currentLevelDir)) : null;
+            state.currentLevelRfa = null;
+            state.initialized = true;
             updateStatusBar();
-            const wantedKey = `MODROOT::${devCtx.modRootInfo.modRoot}::`;
+            const wantedKey = state.currentLevelDir
+                ? `MODROOT::${devCtx.modRootInfo.modRoot}::${state.currentLevelDir}`
+                : `MODROOT::${devCtx.modRootInfo.modRoot}::`;
             if (state.symbolsKey !== wantedKey) {
                 runCheck(null, { silent: true });
             }
@@ -5115,12 +5193,39 @@ function createVfsController(vscode, context) {
             state.currentModRoot = null;
             state.currentLevelDir = devCtx.levelInfo.levelDir;
             state.currentLevelName = devCtx.levelInfo.levelName;
+            state.currentLevelRfa = null;
+            state.initialized = true;
             updateStatusBar();
             const wantedKey = `${state.activeMod}::${devCtx.levelInfo.levelDir}`;
             if (state.symbolsKey !== wantedKey) {
                 runCheck(null, { silent: true });
             }
+        } else if (saved) {
+            // Restore last selected mod / unpacked mod root / level across IDE restarts
+            state.activeMod = saved.activeMod || "bf1942";
+            state.currentModRoot = saved.currentModRoot || null;
+            state.currentLevelDir = saved.currentLevelDir || null;
+            state.currentLevelName = saved.currentLevelName || null;
+            state.currentLevelRfa = saved.currentLevelRfa || null;
+            state.initialized = true;
+            updateStatusBar();
+            if (state.currentLevelRfa || (state.currentLevelName && !state.currentLevelDir && !state.currentModRoot)) {
+                runCheck(null, {
+                    silent: true,
+                    levelName: state.currentLevelName,
+                    levelRfaPath: state.currentLevelRfa || undefined,
+                    forceSymbolsMod: state.activeMod
+                });
+            } else if (state.currentModRoot || state.currentLevelDir || getEffectiveConfig().gameInstallPath) {
+                runCheck(null, {
+                    silent: true,
+                    modName: state.activeMod,
+                    modRootPath: state.currentModRoot || undefined,
+                    levelDir: state.currentLevelDir || undefined
+                });
+            }
         } else {
+            state.initialized = true;
             updateStatusBar();
         }
     }
