@@ -2060,6 +2060,9 @@ function createVfsController(vscode, context) {
         symbolsKey: "",
         lastSummary: null,
         hasAuditProblems: false,
+        allModDiagnostics: null,
+        problemsScope: null, // null = all mod problems | { levelName, levelDir, modName }
+        modValidationStale: false,
         isBusy: false,
         busyText: "",
         activeChild: null,
@@ -2238,7 +2241,8 @@ function createVfsController(vscode, context) {
 
     function notifyContextIfChanged() {
         const cfg = getEffectiveConfig();
-        const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${cfg.gameInstallPath || ""}::${state.modValidationStale ? "1" : "0"}`;
+        const scopeTag = state.problemsScope ? `${state.problemsScope.levelName || ""}` : "";
+        const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${state.currentLevelDir || ""}::${state.currentLevelName || ""}::${state.currentLevelRfa || ""}::${cfg.gameInstallPath || ""}::${state.modValidationStale ? "1" : "0"}::${scopeTag}`;
         if (sig !== lastEmittedContextSig) {
             lastEmittedContextSig = sig;
             contextChangeEmitter.fire();
@@ -2424,14 +2428,58 @@ function createVfsController(vscode, context) {
         return found;
     }
 
+    function diagnosticMatchesLevelScope(d, scope) {
+        if (!d || !scope) return true;
+        const lvlLow = String(scope.levelName || "").toLowerCase();
+        const dirNorm = scope.levelDir ? (path.resolve(scope.levelDir).toLowerCase() + path.sep) : "";
+        const abs = String(d.abs_path || d.absPath || "");
+        const rfa = String(d.rfa_path || d.rfaPath || "");
+        const mem = String(d.rfa_member || d.rfaMember || "").replace(/\\/g, "/").toLowerCase();
+
+        if (dirNorm && abs) {
+            const absLow = path.resolve(abs).toLowerCase();
+            if (absLow === path.resolve(scope.levelDir).toLowerCase() || absLow.startsWith(dirNorm)) {
+                return true;
+            }
+        }
+        if (lvlLow && rfa) {
+            const rfaInfo = detectModFromRfaPath(rfa);
+            if (rfaInfo && rfaInfo.isLevelRfa && stripRfaPatchSuffix(rfa).toLowerCase() === lvlLow) {
+                return true;
+            }
+        }
+        if (lvlLow && mem.startsWith(`bf1942/levels/${lvlLow}/`)) {
+            return true;
+        }
+        if (lvlLow && abs) {
+            const normAbs = abs.replace(/\\/g, "/").toLowerCase();
+            if (normAbs.includes(`/levels/${lvlLow}/`) || normAbs.endsWith(`/levels/${lvlLow}`)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function applyDiagnosticList(diags) {
         const byUri = buildDiagnosticsByUri(diags, "BF1942");
         // Active-level scoping: clear live diagnostics from previously viewed level,
         // without touching pinned auditDiagnosticCollection or duplicating its URIs.
         diagnosticCollection.clear();
         for (const { uri, list } of byUri.values()) {
-            if (state.hasAuditProblems && auditDiagnosticCollection.has(uri)) {
+            if (state.hasAuditProblems && hasDiagnosticsForUri(auditDiagnosticCollection, uri)) {
                 continue;
+            }
+            // When Problems panel is explicitly scoped to a single level, don't leak other files into Problems
+            if (state.problemsScope) {
+                const probe = uri.scheme === "file"
+                    ? { abs_path: uri.fsPath }
+                    : (uri.scheme === RFA_URI_SCHEME ? (() => {
+                        const p = parseRfaUriQuery(uri.query) || {};
+                        return { rfa_path: p.rfaPath || "", rfa_member: p.rfaMember || "" };
+                    })() : {});
+                if (!diagnosticMatchesLevelScope(probe, state.problemsScope)) {
+                    continue;
+                }
             }
             diagnosticCollection.set(uri, list);
         }
@@ -2443,25 +2491,44 @@ function createVfsController(vscode, context) {
             Promise.resolve(
                 vscode.commands.executeCommand("setContext", "bf1942.hasAuditProblems", Boolean(state.hasAuditProblems))
             ).catch(() => {});
+            Promise.resolve(
+                vscode.commands.executeCommand("setContext", "bf1942.hasProblemsScope", Boolean(state.problemsScope))
+            ).catch(() => {});
         }
     }
 
-    function applyAuditDiagnosticList(diags) {
-        const byUri = buildDiagnosticsByUri(diags, "BF1942 Audit");
+    function renderAuditCollectionFromState() {
+        const source = Array.isArray(state.allModDiagnostics) ? state.allModDiagnostics : [];
+        const visible = state.problemsScope
+            ? source.filter((d) => diagnosticMatchesLevelScope(d, state.problemsScope))
+            : source;
+        const byUri = buildDiagnosticsByUri(visible, "BF1942 Audit");
         diagnosticCollection.clear();
         auditDiagnosticCollection.clear();
         for (const { uri, list } of byUri.values()) {
             auditDiagnosticCollection.set(uri, list);
         }
-        state.hasAuditProblems = byUri.size > 0;
-        state.modValidationStale = false;
+        state.hasAuditProblems = source.length > 0;
         syncAuditProblemsContext();
         updateStatusBar();
-        return byUri.size;
+        return { fileCount: byUri.size, diagCount: visible.length };
+    }
+
+    function applyAuditDiagnosticList(diags, options = {}) {
+        const items = Array.isArray(diags) ? diags.slice() : [];
+        state.allModDiagnostics = items;
+        if (!options.keepScope) {
+            state.problemsScope = null;
+        }
+        state.modValidationStale = false;
+        const res = renderAuditCollectionFromState();
+        return res.fileCount;
     }
 
     function clearAuditProblemsCommand() {
         auditDiagnosticCollection.clear();
+        state.allModDiagnostics = null;
+        state.problemsScope = null;
         state.hasAuditProblems = false;
         state.modValidationStale = false;
         syncAuditProblemsContext();
@@ -2469,12 +2536,121 @@ function createVfsController(vscode, context) {
         vscode.window.showInformationMessage("BF1942: Cleared pinned Audit Problems.");
     }
 
+    async function filterProblemsToLevelCommand(explicitScope = null) {
+        // Explicit scope (from Active Level toolbar or Mod Browser inline button): toggle or switch
+        if (explicitScope && typeof explicitScope === "object" && explicitScope.levelName) {
+            const targetLow = String(explicitScope.levelName).toLowerCase();
+            if (!Array.isArray(state.allModDiagnostics) || state.allModDiagnostics.length === 0) {
+                // No full-mod validation pinned yet: run a check on that level directly and open Problems!
+                if (explicitScope.levelRfa) {
+                    await runCheck(null, { silent: false, levelRfaPath: explicitScope.levelRfa, levelName: explicitScope.levelName });
+                } else {
+                    await runCheck(null, { silent: false });
+                }
+                await vscode.commands.executeCommand("workbench.actions.view.problems");
+                return;
+            }
+            if (state.problemsScope && String(state.problemsScope.levelName || "").toLowerCase() === targetLow) {
+                state.problemsScope = null;
+                const res = renderAuditCollectionFromState();
+                vscode.window.showInformationMessage(`BF1942 Problems: Showing all mod findings (${res.diagCount} across ${res.fileCount} file(s)).`);
+            } else {
+                state.problemsScope = {
+                    levelName: explicitScope.levelName,
+                    levelDir: explicitScope.levelDir || null,
+                    modName: explicitScope.modName || state.activeMod || "bf1942"
+                };
+                const res = renderAuditCollectionFromState();
+                await vscode.commands.executeCommand("workbench.actions.view.problems");
+                vscode.window.showInformationMessage(
+                    `BF1942 Problems: Filtered to level '${explicitScope.levelName}' (${res.diagCount} finding(s) in ${res.fileCount} file(s)). Click Filter again to show all.`
+                );
+            }
+            return;
+        }
+
+        // Command Palette / picker mode: let user pick any level with findings or "All Mod Problems"
+        if (!Array.isArray(state.allModDiagnostics) || state.allModDiagnostics.length === 0) {
+            const pick = await vscode.window.showInformationMessage(
+                "BF1942: No full-mod validation findings loaded yet. Run 'Validate Entire Mod' first to filter Problems by level.",
+                "Validate Entire Mod"
+            );
+            if (pick === "Validate Entire Mod") {
+                await validateModCommand();
+            }
+            return;
+        }
+
+        // Group cached mod diagnostics by level name
+        const byLevel = new Map();
+        let totalErr = 0;
+        let totalWarn = 0;
+        for (const d of state.allModDiagnostics) {
+            const isErr = d.severity === "ERROR";
+            const isWarn = d.severity === "WARN";
+            if (isErr) totalErr++;
+            else if (isWarn) totalWarn++;
+
+            let lvlName = "";
+            const rfa = String(d.rfa_path || d.rfaPath || "");
+            const abs = String(d.abs_path || d.absPath || "");
+            if (rfa) {
+                const info = detectModFromRfaPath(rfa);
+                if (info && info.isLevelRfa) lvlName = stripRfaPatchSuffix(rfa);
+            }
+            if (!lvlName && abs) {
+                const m = /[\\/]levels[\\/]([^\\/]+)/i.exec(abs);
+                if (m) lvlName = m[1];
+            }
+            if (!lvlName) continue;
+            const key = lvlName.toLowerCase();
+            let rec = byLevel.get(key);
+            if (!rec) {
+                rec = { levelName: lvlName, errors: 0, warnings: 0, total: 0 };
+                byLevel.set(key, rec);
+            }
+            if (isErr) rec.errors++;
+            else if (isWarn) rec.warnings++;
+            rec.total++;
+        }
+
+        const items = [
+            {
+                label: `${!state.problemsScope ? "$(check) " : "$(list-flat) "}All Mod Problems`,
+                description: `${totalErr} error(s), ${totalWarn} warning(s)`,
+                clearScope: true
+            }
+        ];
+        const sortedLevels = Array.from(byLevel.values()).sort((a, b) =>
+            (b.errors - a.errors) || (b.warnings - a.warnings) || a.levelName.localeCompare(b.levelName)
+        );
+        for (const r of sortedLevels) {
+            const active = state.problemsScope && String(state.problemsScope.levelName || "").toLowerCase() === r.levelName.toLowerCase();
+            items.push({
+                label: `${active ? "$(check) " : "$(map) "}${r.levelName}`,
+                description: `${r.errors} error(s), ${r.warnings} warning(s)`,
+                levelName: r.levelName
+            });
+        }
+
+        const picked = await vscode.window.showQuickPick(items, {
+            title: "BF1942: Filter Problems Panel by Level",
+            placeHolder: "Select a level to isolate its diagnostics in the Problems panel (0ms)"
+        });
+        if (!picked) return;
+        if (picked.clearScope) {
+            state.problemsScope = null;
+            renderAuditCollectionFromState();
+        } else if (picked.levelName) {
+            state.problemsScope = { levelName: picked.levelName, levelDir: null, modName: state.activeMod || "bf1942" };
+            renderAuditCollectionFromState();
+            await vscode.commands.executeCommand("workbench.actions.view.problems");
+        }
+    }
+
     function applyDiagnosticsFromPayload(payload, options = {}) {
         const diags = Array.isArray(payload.diagnostics) ? payload.diagnostics : [];
         if (options.fromSave && state.hasAuditProblems) {
-            // Live-update pinned mod/audit diagnostics when the user fixes & saves files.
-            // If saving inside an unpacked level, replace ALL entries belonging to that level folder
-            // (so fixing a template in one file clears resolved errors in sibling files of the same level).
             const freshByUri = buildDiagnosticsByUri(diags, "BF1942 Audit");
             const savedUri = options.savedDocUri || null;
             const curLevelNorm = state.currentLevelDir
@@ -2486,6 +2662,34 @@ function createVfsController(vscode, context) {
                 savedUri.scheme === "file" &&
                 path.resolve(savedUri.fsPath).toLowerCase().startsWith(curLevelNorm)
             );
+
+            // Also keep cached allModDiagnostics in sync so Mod Browser rollups & level filtering stay accurate
+            if (Array.isArray(state.allModDiagnostics)) {
+                if (savedInLevel) {
+                    const lvlScope = { levelDir: state.currentLevelDir, levelName: state.currentLevelName || path.basename(state.currentLevelDir) };
+                    state.allModDiagnostics = state.allModDiagnostics
+                        .filter((d) => !diagnosticMatchesLevelScope(d, lvlScope))
+                        .concat(diags);
+                } else if (savedUri && savedUri.scheme === "file") {
+                    const savedNorm = path.resolve(savedUri.fsPath).toLowerCase();
+                    const freshForSaved = diags.filter((d) => {
+                        const a = String(d.abs_path || d.absPath || "");
+                        return a && path.resolve(a).toLowerCase() === savedNorm;
+                    });
+                    state.allModDiagnostics = state.allModDiagnostics
+                        .filter((d) => {
+                            const a = String(d.abs_path || d.absPath || "");
+                            return !a || path.resolve(a).toLowerCase() !== savedNorm;
+                        })
+                        .concat(freshForSaved);
+                    if (state.currentModRoot) {
+                        state.modValidationStale = true;
+                    }
+                }
+                renderAuditCollectionFromState();
+                applyDiagnosticList(diags);
+                return;
+            }
 
             if (savedInLevel) {
                 const toDelete = [];
@@ -2500,12 +2704,12 @@ function createVfsController(vscode, context) {
                 for (const { uri, list } of freshByUri.values()) {
                     if (uri.scheme === "file" && path.resolve(uri.fsPath).toLowerCase().startsWith(curLevelNorm)) {
                         auditDiagnosticCollection.set(uri, list);
-                    } else if (auditDiagnosticCollection.has(uri)) {
+                    } else if (hasDiagnosticsForUri(auditDiagnosticCollection, uri)) {
                         auditDiagnosticCollection.set(uri, list);
                     }
                 }
             } else {
-                if (savedUri && auditDiagnosticCollection.has(savedUri)) {
+                if (savedUri && hasDiagnosticsForUri(auditDiagnosticCollection, savedUri)) {
                     const hit = freshByUri.get(savedUri.toString());
                     if (hit && hit.list.length > 0) {
                         auditDiagnosticCollection.set(savedUri, hit.list);
@@ -2514,11 +2718,10 @@ function createVfsController(vscode, context) {
                     }
                 }
                 for (const { uri, list } of freshByUri.values()) {
-                    if (auditDiagnosticCollection.has(uri)) {
+                    if (hasDiagnosticsForUri(auditDiagnosticCollection, uri)) {
                         auditDiagnosticCollection.set(uri, list);
                     }
                 }
-                // Editing a shared Objects/ or mod-root script can affect other levels/scripts across the mod
                 if (savedUri && savedUri.scheme === "file" && state.currentModRoot) {
                     state.modValidationStale = true;
                 }
@@ -4606,6 +4809,7 @@ function createVfsController(vscode, context) {
     const subCmdClear = vscode.commands.registerCommand("bf1942.clearCache", clearCacheCommand);
     const subCmdAudit = vscode.commands.registerCommand("bf1942.auditModLevels", auditModLevelsCommand);
     const subCmdValidateMod = vscode.commands.registerCommand("bf1942.validateMod", validateModCommand);
+    const subCmdFilterProblems = vscode.commands.registerCommand("bf1942.filterProblemsByLevel", (arg) => filterProblemsToLevelCommand(arg || null));
     const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
     const subCmdShowCallers = vscode.commands.registerCommand("bf1942.showFileCallers", showFileCallersCommand);
@@ -4776,7 +4980,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdClearAudit, subCmdBrowse, subCmdShowCallers, subCmdOpenEnclosingVfs,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
@@ -4820,6 +5024,11 @@ function createVfsController(vscode, context) {
     return {
         onDidChangeContext: contextChangeEmitter.event,
         isModValidationStale: () => Boolean(state.modValidationStale),
+        getCurrentLevelName: () => state.currentLevelName,
+        getCurrentLevelRfa: () => state.currentLevelRfa,
+        getProblemsScope: () => state.problemsScope,
+        getAllModDiagnostics: () => state.allModDiagnostics,
+        filterProblemsToLevel: filterProblemsToLevelCommand,
         getSymbols: () => state.symbols,
         async ensureSymbolsForDocument(document, token) {
             if (!document) return;

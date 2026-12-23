@@ -12,6 +12,8 @@
     "activationEvents": [
         "onFileSystem:bf1942-rfa",
         "onView:bf1942.modExplorer",
+        "onView:bf1942.activeLevel",
+        "onView:bf1942.fileOutline",
         "onWebviewPanel:bf1942.levelVfsInspector",
         "onWebviewPanel:bf1942.configPanel",
         "onWebviewPanel:bf1942.auditReport",
@@ -53,6 +55,30 @@
                 "command": "bf1942.clearAuditProblems",
                 "title": "Clear Audit Problems",
                 "category": "BF1942"
+            },
+            {
+                "command": "bf1942.filterProblemsByLevel",
+                "title": "Filter Problems Panel by Level...",
+                "category": "BF1942",
+                "icon": "$(filter)"
+            },
+            {
+                "command": "bf1942.activeLevelFilterProblems",
+                "title": "Filter Problems to Active Level",
+                "category": "BF1942",
+                "icon": "$(filter)"
+            },
+            {
+                "command": "bf1942.activeLevelOpenVfs",
+                "title": "Open Active Level VFS / Folder",
+                "category": "BF1942",
+                "icon": "$(package)"
+            },
+            {
+                "command": "bf1942.explorerFilterLevelProblems",
+                "title": "Filter Problems to This Level",
+                "category": "BF1942",
+                "icon": "$(filter)"
             },
             {
                 "command": "bf1942.scaffoldNew",
@@ -165,8 +191,18 @@
             "bf1942-explorer": [
                 {
                     "id": "bf1942.modExplorer",
-                    "name": "Mod Explorer",
-                    "contextualTitle": "BF1942 Mod Explorer"
+                    "name": "Mod Browser",
+                    "contextualTitle": "BF1942 Mod Browser"
+                },
+                {
+                    "id": "bf1942.activeLevel",
+                    "name": "Active Level",
+                    "contextualTitle": "BF1942 Active Level"
+                },
+                {
+                    "id": "bf1942.fileOutline",
+                    "name": "File Outline",
+                    "contextualTitle": "BF1942 File Outline"
                 }
             ]
         },
@@ -174,6 +210,14 @@
             {
                 "view": "bf1942.modExplorer",
                 "contents": "Configure your BF1942 game install folder or open an unpacked mod/level folder to browse archives and levels.\n[Configure Paths...](command:bf1942.configurePaths)\n[Select Mod...](command:bf1942.selectMod)"
+            },
+            {
+                "view": "bf1942.activeLevel",
+                "contents": "Open any file inside a BF1942 level (unpacked or packed .rfa) to browse just that level here."
+            },
+            {
+                "view": "bf1942.fileOutline",
+                "contents": "Open a .con, .inc, .ssc, or .rs file to view its templates, run chains, patches, or subshaders."
             }
         ],
         "menus": {
@@ -193,6 +237,18 @@
                 {
                     "command": "bf1942.explorerRevealFolder",
                     "when": "false"
+                },
+                {
+                    "command": "bf1942.explorerFilterLevelProblems",
+                    "when": "false"
+                },
+                {
+                    "command": "bf1942.activeLevelFilterProblems",
+                    "when": "false"
+                },
+                {
+                    "command": "bf1942.activeLevelOpenVfs",
+                    "when": "false"
                 }
             ],
             "view/title": [
@@ -207,14 +263,34 @@
                     "group": "navigation@2"
                 },
                 {
-                    "command": "bf1942.selectMod",
+                    "command": "bf1942.filterProblemsByLevel",
                     "when": "view == bf1942.modExplorer",
                     "group": "navigation@3"
                 },
                 {
-                    "command": "bf1942.refreshModExplorer",
+                    "command": "bf1942.selectMod",
                     "when": "view == bf1942.modExplorer",
                     "group": "navigation@4"
+                },
+                {
+                    "command": "bf1942.refreshModExplorer",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "navigation@5"
+                },
+                {
+                    "command": "bf1942.checkLevel",
+                    "when": "view == bf1942.activeLevel",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "bf1942.activeLevelFilterProblems",
+                    "when": "view == bf1942.activeLevel",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "bf1942.activeLevelOpenVfs",
+                    "when": "view == bf1942.activeLevel",
+                    "group": "navigation@3"
                 }
             ],
             "view/item/context": [
@@ -224,19 +300,24 @@
                     "group": "inline@1"
                 },
                 {
+                    "command": "bf1942.explorerFilterLevelProblems",
+                    "when": "view == bf1942.modExplorer && (viewItem == packedLevel || viewItem == unpackedLevel)",
+                    "group": "inline@1"
+                },
+                {
                     "command": "bf1942.explorerOpenVfs",
                     "when": "view == bf1942.modExplorer && (viewItem == packedLevel || viewItem == packedArchive)",
-                    "group": "inline@1"
+                    "group": "inline@2"
                 },
                 {
                     "command": "bf1942.explorerCheckLevel",
                     "when": "view == bf1942.modExplorer && (viewItem == packedLevel || viewItem == unpackedLevel)",
-                    "group": "inline@2"
+                    "group": "inline@3"
                 },
                 {
                     "command": "bf1942.explorerRevealFolder",
                     "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == diskFolder)",
-                    "group": "inline@3"
+                    "group": "inline@4"
                 }
             ],
             "editor/title": [

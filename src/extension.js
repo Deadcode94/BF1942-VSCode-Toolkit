@@ -2485,7 +2485,11 @@ function activate(context) {
     rfaInspector.registerRfaInspector(vscode, context, vfsCtrl);
     const packerHooks = rfaPacker.registerRfaPacker(vscode, context, vfsCtrl);
     vfsCtrl.attachPackerHooks(packerHooks);
-    modExplorer.registerModExplorer(vscode, context, vfsCtrl);
+    modExplorer.registerModExplorer(vscode, context, vfsCtrl, {
+        extractConOutline,
+        extractSscOutline,
+        extractRsOutline
+    });
 
     // --- .con / .inc providers ---
     const conHover = vscode.languages.registerHoverProvider("bf1942", {
