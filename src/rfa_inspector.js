@@ -113,9 +113,8 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage, initialFilt
     const stackBtn = (payload && Number(payload.siblingStackCount) > 1)
         ? `<button id="btn-merged-stack" class="btn-secondary" title="View all ${Number(payload.siblingStackCount)} base + _00x.rfa patch layers merged in Refractor 1 VFS order">View Merged Stack (${Number(payload.siblingStackCount)} archives)</button>`
         : "";
-    const levelBtn = (levelName || stackBtn)
-        ? `<div class="level-actions"><div class="btn-row">${stackBtn}${levelName ? `<button id="btn-check-level" class="btn-primary" title="Validate and index all templates in ${escapeHtml(levelName)}">Check &amp; Index Level (${escapeHtml(levelName)})</button>` : ""}</div><span id="check-status" class="check-status"></span></div>`
-        : "";
+    const navButtons = `<button id="btn-switch-archive" class="btn-secondary" title="Switch to another .rfa archive in this mod">Mod Archives...</button><button id="btn-switch-level" class="btn-secondary" title="Jump to a Merged Level VFS">Levels...</button>`;
+    const levelBtn = `<div class="level-actions"><div class="btn-row">${navButtons}${stackBtn}${levelName ? `<button id="btn-check-level" class="btn-primary" title="Validate and index all templates in ${escapeHtml(levelName)}">Check &amp; Index Level (${escapeHtml(levelName)})</button>` : ""}</div><span id="check-status" class="check-status"></span></div>`;
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -205,6 +204,17 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage, initialFilt
     }
     .btn-primary:hover { background: var(--vscode-button-hoverBackground); }
     .btn-primary:disabled { opacity: 0.6; cursor: wait; }
+    .btn-secondary {
+        padding: 5px 10px;
+        border: none;
+        border-radius: 3px;
+        cursor: pointer;
+        background: var(--vscode-button-secondaryBackground);
+        color: var(--vscode-button-secondaryForeground);
+        font-weight: 500;
+    }
+    .btn-secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
     .btn-secondary {
         padding: 5px 11px;
         border: none;
@@ -753,6 +763,18 @@ ${errorBlock}
         }
     });
 
+    const switchArchiveBtn = document.getElementById("btn-switch-archive");
+    if (switchArchiveBtn) {
+        switchArchiveBtn.addEventListener("click", () => {
+            vscode.postMessage({ type: "switchModArchive" });
+        });
+    }
+    const switchLevelBtn = document.getElementById("btn-switch-level");
+    if (switchLevelBtn) {
+        switchLevelBtn.addEventListener("click", () => {
+            vscode.postMessage({ type: "switchLevel" });
+        });
+    }
     const stackBtn = document.getElementById("btn-merged-stack");
     if (stackBtn) {
         stackBtn.addEventListener("click", () => {
@@ -1020,6 +1042,17 @@ function buildMergedStackHtml(levelName, modName, payload, errorMessage, initial
     }
     .btn-primary:hover { background: var(--vscode-button-hoverBackground); }
     .btn-primary:disabled { opacity: 0.6; cursor: wait; }
+    .btn-secondary {
+        padding: 5px 10px;
+        border: none;
+        border-radius: 3px;
+        cursor: pointer;
+        background: var(--vscode-button-secondaryBackground);
+        color: var(--vscode-button-secondaryForeground);
+        font-weight: 500;
+    }
+    .btn-secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
     .btn-diff {
         padding: 2px 7px;
         border: 1px solid rgba(210, 153, 34, 0.45);
@@ -1124,7 +1157,11 @@ function buildMergedStackHtml(levelName, modName, payload, errorMessage, initial
         <div class="chain">${stackChain}</div>
     </div>
     <div class="level-actions">
-        <button id="btn-check-level" class="btn-primary">Check &amp; Index Level (${escapeHtml(levelName)})</button>
+        <div class="btn-row">
+            <button id="btn-switch-level" class="btn-secondary" title="Jump to another level in this mod">Switch Level...</button>
+            <button id="btn-switch-archive" class="btn-secondary" title="Browse mod .rfa archives (Objects, Texture, StandardMesh, Sound, Menu...)">Mod Archives...</button>
+            <button id="btn-check-level" class="btn-primary">Check &amp; Index Level (${escapeHtml(levelName)})</button>
+        </div>
         <span id="check-status" class="check-status"></span>
     </div>
 </div>
@@ -1638,6 +1675,18 @@ ${errorBlock}
         saveUiState();
     });
 
+    const switchLevelBtn = document.getElementById("btn-switch-level");
+    if (switchLevelBtn) {
+        switchLevelBtn.addEventListener("click", () => {
+            vscode.postMessage({ type: "switchLevel" });
+        });
+    }
+    const switchArchiveBtn = document.getElementById("btn-switch-archive");
+    if (switchArchiveBtn) {
+        switchArchiveBtn.addEventListener("click", () => {
+            vscode.postMessage({ type: "switchModArchive" });
+        });
+    }
     const checkBtn = document.getElementById("btn-check-level");
     const checkStatus = document.getElementById("check-status");
     const defaultCheckLabel = checkBtn ? checkBtn.textContent : "";
@@ -1766,6 +1815,10 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                         levelName: isLevelArchive ? (detectedLevelName || stem) : "",
                         modName: vfsCtrl.getActiveMod() || "bf1942"
                     });
+                } else if (msg.type === "switchLevel") {
+                    await inspectLevelVfsCommand();
+                } else if (msg.type === "switchModArchive") {
+                    await pickModArchiveToInspect(vfsCtrl.getActiveMod() || "bf1942");
                 } else if (msg.type === "openMergedStack") {
                     await openMergedStackPanel({
                         levelName: stem,
@@ -1988,6 +2041,10 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                 const rightUri = vscode.Uri.from(buildRfaUriComponents(msg.rfaPath, msg.member, "LEVEL"));
                 const title = `${path.basename(msg.member)} (${msg.baseRfaName} <-> ${msg.rfaName})`;
                 await vscode.commands.executeCommand("vscode.diff", leftUri, rightUri, title);
+            } else if (msg.type === "switchLevel") {
+                await inspectLevelVfsCommand();
+            } else if (msg.type === "switchModArchive") {
+                await pickModArchiveToInspect(modName || vfsCtrl.getActiveMod() || "bf1942");
             } else if (msg.type === "checkLevel" && topRfaPath) {
                 try {
                     const payload = await vscode.window.withProgress(
@@ -2049,6 +2106,47 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
             { enableScripts: true, retainContextWhenHidden: true }
         );
         await populateMergedStackPanel(panel, { levelName, modName, explicitRfas, initialFilter });
+    }
+
+    async function pickModArchiveToInspect(modFolder) {
+        const cfg = vfsCtrl.getEffectiveConfig();
+        if (!cfg.gameInstallPath) {
+            vscode.window.showInformationMessage("Configure your BF1942 game install folder first.");
+            return;
+        }
+        const archDir = path.join(cfg.gameInstallPath, "Mods", modFolder || "bf1942", "Archives");
+        const items = [];
+        if (fs.existsSync(archDir)) {
+            try {
+                for (const e of fs.readdirSync(archDir, { withFileTypes: true })) {
+                    if (e.isFile() && e.name.toLowerCase().endsWith(".rfa")) {
+                        const full = path.join(archDir, e.name);
+                        items.push({
+                            label: `$(package) ${e.name}`,
+                            description: `Mods/${modFolder}/Archives/`,
+                            rfaPath: full
+                        });
+                    }
+                }
+            } catch (_err) { /* ignore */ }
+        }
+        items.sort((a, b) => a.label.toLowerCase().localeCompare(b.label.toLowerCase()));
+        items.push({
+            label: "$(folder-opened) Browse Any .rfa Archive...",
+            browse: true
+        });
+        const picked = await vscode.window.showQuickPick(items, {
+            title: `BF1942: Mod Archives (${modFolder || "bf1942"})`,
+            placeHolder: "Select a mod archive to inspect its folder tree"
+        });
+        if (!picked) return;
+        if (picked.browse) {
+            await openFromRfaCommand();
+            return;
+        }
+        if (picked.rfaPath) {
+            await openRfaWithFilter(picked.rfaPath, "");
+        }
     }
 
     async function openRfaWithFilter(rfaPath, initialFilter) {

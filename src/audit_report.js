@@ -394,7 +394,22 @@ function buildAuditReportHtml(report) {
     details[open] > summary > .lvl-arrow { transform: rotate(90deg); }
     .lvl-name { font-weight: 600; font-family: var(--vscode-editor-font-family, monospace); font-size: 13px; }
     .lvl-arch { font-size: 11px; color: var(--vscode-descriptionForeground); }
-    .lvl-counts { margin-left: auto; display: flex; gap: 8px; font-size: 12px; }
+    .lvl-counts { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    .btn-open-target {
+        padding: 2px 8px;
+        font-size: 11px;
+        border-radius: 3px;
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.38));
+        background: var(--vscode-editorWidget-background, rgba(128,128,128,0.12));
+        color: var(--vscode-textLink-foreground, #3794ff);
+        cursor: pointer;
+        font-weight: 500;
+        flex: 0 0 auto;
+    }
+    .btn-open-target:hover {
+        background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.25));
+        border-color: var(--vscode-focusBorder, #007fd4);
+    }
     .badge-err { color: var(--vscode-errorForeground, #f14c4c); font-weight: 600; }
     .badge-warn { color: var(--vscode-editorWarning-foreground, #cca700); font-weight: 600; }
     .badge-info { color: var(--vscode-editorInfo-foreground, #3794ff); font-weight: 600; }
@@ -1013,6 +1028,15 @@ function buildAuditReportHtml(report) {
             const typeSummary = codeGroups.length + (codeGroups.length === 1 ? " type" : " types");
             const archText = (lvl.archives || []).join(", ");
             const metaInfo = archText ? (archText + " · " + typeSummary) : typeSummary;
+            const isLevelCard = DATA.auditKind === "levels" || /^Level:\s*/i.test(lvl.level);
+            const hasPackedRfa = (lvl.archives || []).some((a) => /\.rfa$/i.test(a)) ||
+                lvl.diagnostics.some((d) => Boolean(d.rfaPath));
+            const navBtnLabel = isLevelCard
+                ? (hasPackedRfa ? "Open VFS &#8599;" : "Open Level &#8599;")
+                : (hasPackedRfa ? "Open RFA &#8599;" : "Reveal Folder &#8599;");
+            const navBtnTitle = isLevelCard
+                ? (hasPackedRfa ? "Open Merged Level VFS tree for this level" : "Open Init.con / reveal unpacked level folder")
+                : (hasPackedRfa ? "Open enclosing .rfa archive filtered to this category" : "Reveal unpacked category folder");
 
             blocks.push(
                 '<details class="level-card"' + openAttr + '>' +
@@ -1020,7 +1044,10 @@ function buildAuditReportHtml(report) {
                         '<span class="lvl-arrow">&#9654;</span>' +
                         '<span class="lvl-name">' + esc(lvl.level) + '</span>' +
                         '<span class="lvl-arch">' + esc(metaInfo) + '</span>' +
-                        '<span class="lvl-counts">' + renderCountsBadges(errCount, warnCount, infoCount) + '</span>' +
+                        '<span class="lvl-counts">' +
+                            renderCountsBadges(errCount, warnCount, infoCount) +
+                            '<button class="btn-open-target" data-li="' + li + '" title="' + esc(navBtnTitle) + '">' + navBtnLabel + '</button>' +
+                        '</span>' +
                     '</summary>' +
                     '<div class="diag-list">' + subHtml + '</div>' +
                 '</details>'
@@ -1102,13 +1129,21 @@ function buildAuditReportHtml(report) {
                 for (const lRec of levelGroups) {
                     const gk = "code:" + grp.code + ":" + lRec.li;
                     const subOpenAttr = autoOpenSub ? " open" : "";
+                    const srcLvl = DATA.levels[lRec.li];
+                    const isLvlSub = DATA.auditKind === "levels" || /^Level:\s*/i.test(lRec.levelName);
+                    const hasSubRfa = srcLvl && ((srcLvl.archives || []).some((a) => /\.rfa$/i.test(a)) ||
+                        srcLvl.diagnostics.some((d) => Boolean(d.rfaPath)));
+                    const subBtnLabel = isLvlSub ? (hasSubRfa ? "Open VFS &#8599;" : "Open Level &#8599;") : (hasSubRfa ? "Open RFA &#8599;" : "Reveal &#8599;");
                     bodyHtml +=
                         '<details class="code-subgroup"' + subOpenAttr + '>' +
                             '<summary>' +
                                 '<span class="lvl-arrow">&#9654;</span>' +
                                 '<span class="sub-name">' + esc(lRec.levelName) + '</span>' +
                                 '<span class="sub-cnt">(' + lRec.items.length + ')</span>' +
-                                '<span class="lvl-counts">' + renderCountsBadges(lRec.errors, lRec.warnings, lRec.infos) + '</span>' +
+                                '<span class="lvl-counts">' +
+                                    renderCountsBadges(lRec.errors, lRec.warnings, lRec.infos) +
+                                    '<button class="btn-open-target" data-li="' + lRec.li + '" title="Navigate to this level / archive">' + subBtnLabel + '</button>' +
+                                '</span>' +
                             '</summary>' +
                             '<div class="sub-rows">' + renderDiagRowsHtml(lRec.items, gk, mixedSev, false) + '</div>' +
                         '</details>';
@@ -1146,6 +1181,33 @@ function buildAuditReportHtml(report) {
     }
 
     document.getElementById("results-root").addEventListener("click", (ev) => {
+        const openBtn = ev.target.closest(".btn-open-target");
+        if (openBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (scrollWrap) {
+                savedScrollY = scrollWrap.scrollTop || savedScrollY;
+                scrollLockUntil = Date.now() + 700;
+                saveUiState();
+            }
+            const li = Number(openBtn.getAttribute("data-li"));
+            const lvl = DATA.levels[li];
+            if (lvl) {
+                const sampleRfaDiag = lvl.diagnostics.find((d) => Boolean(d.rfaPath));
+                const sampleAbsDiag = lvl.diagnostics.find((d) => Boolean(d.absPath));
+                vscode.postMessage({
+                    type: "openLevelNav",
+                    level: lvl.level,
+                    mod: DATA.mod,
+                    source: DATA.source,
+                    auditKind: DATA.auditKind,
+                    archives: lvl.archives || [],
+                    sampleRfaPath: sampleRfaDiag ? sampleRfaDiag.rfaPath : "",
+                    sampleAbsPath: sampleAbsDiag ? sampleAbsDiag.absPath : ""
+                });
+            }
+            return;
+        }
         const link = ev.target.closest(".loc-link");
         if (link) {
             ev.preventDefault();
@@ -1271,6 +1333,8 @@ function attachAuditReportPanel(vscode, panel, report, callbacks) {
             panel.webview.postMessage({ type: "persistState", state: { report } });
         } else if (msg.type === "openLocation" && callbacks && typeof callbacks.openLocation === "function") {
             await callbacks.openLocation(msg);
+        } else if (msg.type === "openLevelNav" && callbacks && typeof callbacks.openLevelNav === "function") {
+            await callbacks.openLevelNav(msg);
         } else if (msg.type === "sendToProblems" && callbacks && typeof callbacks.sendToProblems === "function") {
             await callbacks.sendToProblems(msg.diagnostics || []);
         } else if (msg.type === "clearAuditProblems" && callbacks && typeof callbacks.clearAuditProblems === "function") {

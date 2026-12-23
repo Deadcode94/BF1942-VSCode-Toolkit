@@ -6,6 +6,7 @@ const scaffold = require("./scaffold");
 const vfsIntegration = require("./vfs_integration");
 const rfaInspector = require("./rfa_inspector");
 const rfaPacker = require("./rfa_packer");
+const modExplorer = require("./mod_explorer");
 
 let cachedDocs = null;
 let cachedConSnippets = null;
@@ -2484,6 +2485,7 @@ function activate(context) {
     rfaInspector.registerRfaInspector(vscode, context, vfsCtrl);
     const packerHooks = rfaPacker.registerRfaPacker(vscode, context, vfsCtrl);
     vfsCtrl.attachPackerHooks(packerHooks);
+    modExplorer.registerModExplorer(vscode, context, vfsCtrl);
 
     // --- .con / .inc providers ---
     const conHover = vscode.languages.registerHoverProvider("bf1942", {

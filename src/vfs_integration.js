@@ -2221,7 +2221,20 @@ function createVfsController(vscode, context) {
         return Boolean(state.currentModRoot || state.currentLevelDir || getWorkspaceDevEnvOverride());
     }
 
+    const contextChangeEmitter = new vscode.EventEmitter();
+    let lastEmittedContextSig = "";
+
+    function notifyContextIfChanged() {
+        const cfg = getEffectiveConfig();
+        const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${cfg.gameInstallPath || ""}`;
+        if (sig !== lastEmittedContextSig) {
+            lastEmittedContextSig = sig;
+            contextChangeEmitter.fire();
+        }
+    }
+
     function updateStatusBar(editor) {
+        notifyContextIfChanged();
         const doc = editor ? editor.document : (vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null);
         if (!isBfDocument(doc) && !isBfWorkspaceActive()) {
             statusBarItem.hide();
@@ -3878,6 +3891,91 @@ function createVfsController(vscode, context) {
                 }
                 await openAuditLocation(loc, vscode.ViewColumn.Active);
             },
+            openLevelNav: async (nav) => {
+                if (!nav || typeof nav !== "object") return;
+                const rawName = String(nav.level || "").trim();
+                const modName = String(nav.mod || state.activeMod || "bf1942").trim();
+                const isLevelCard = nav.auditKind === "levels" || /^Level:\s*/i.test(rawName);
+                const cleanName = rawName.replace(/^Level:\s*/i, "").trim();
+                const sampleRfaPath = String(nav.sampleRfaPath || "").trim();
+                const sampleAbsPath = String(nav.sampleAbsPath || "").trim();
+                const sourcePath = String(nav.source || "").trim();
+
+                if (isLevelCard) {
+                    const hasPackedRfa = (Array.isArray(nav.archives) && nav.archives.some((a) => /\.rfa$/i.test(a))) ||
+                        Boolean(sampleRfaPath);
+                    if (hasPackedRfa) {
+                        await vscode.commands.executeCommand("bf1942.openVfsFolder", {
+                            rawPath: cleanName,
+                            filterPrefix: "",
+                            isLevelFolder: true,
+                            levelName: cleanName,
+                            modName,
+                            rfaPath: sampleRfaPath,
+                            absDir: ""
+                        });
+                        return;
+                    }
+                    // Unpacked level: locate Init.con or level folder
+                    let levelDir = null;
+                    if (sampleAbsPath) {
+                        const hit = detectLevelRoot(sampleAbsPath);
+                        if (hit) levelDir = hit.levelDir;
+                    }
+                    if (!levelDir && sourcePath && fs.existsSync(sourcePath)) {
+                        const cand = path.join(sourcePath, "bf1942", "levels", cleanName);
+                        if (fs.existsSync(cand)) levelDir = cand;
+                    }
+                    if (levelDir) {
+                        const initCon = findEntryCaseInsensitive(levelDir, "Init.con", false);
+                        if (initCon) {
+                            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(initCon));
+                            await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Active, preview: false });
+                            return;
+                        }
+                        await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(levelDir));
+                        return;
+                    }
+                    // Fallback: try opening installed packed level VFS by name
+                    await vscode.commands.executeCommand("bf1942.openVfsFolder", {
+                        rawPath: cleanName,
+                        filterPrefix: "",
+                        isLevelFolder: true,
+                        levelName: cleanName,
+                        modName,
+                        rfaPath: "",
+                        absDir: ""
+                    });
+                    return;
+                }
+
+                // Mod Audit category (e.g. Objects/Effects, Menu, etc.)
+                if (sampleRfaPath && fs.existsSync(sampleRfaPath)) {
+                    const filterPrefix = rawName && rawName.toLowerCase() !== "(root)" ? `${rawName.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase()}/` : "";
+                    await vscode.commands.executeCommand("bf1942.openVfsFolder", {
+                        rawPath: rawName,
+                        filterPrefix,
+                        isLevelFolder: false,
+                        levelName: "",
+                        modName,
+                        rfaPath: sampleRfaPath,
+                        absDir: ""
+                    });
+                    return;
+                }
+                if (sampleAbsPath && fs.existsSync(sampleAbsPath)) {
+                    await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(path.dirname(sampleAbsPath)));
+                    return;
+                }
+                if (sourcePath && rawName) {
+                    const candDir = path.join(sourcePath, rawName);
+                    if (fs.existsSync(candDir)) {
+                        await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(candDir));
+                        return;
+                    }
+                }
+                vscode.window.showInformationMessage(`BF1942: Could not locate a folder or archive to open for '${rawName}'.`);
+            },
             sendToProblems: async (diags) => {
                 const fileCount = applyAuditDiagnosticList(diags);
                 vscode.window.showInformationMessage(
@@ -4263,6 +4361,53 @@ function createVfsController(vscode, context) {
             }
         }
     });
+    async function openEnclosingVfsCommand() {
+        const doc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
+        if (!doc) {
+            await vscode.commands.executeCommand("bf1942.inspectLevelVfs");
+            return;
+        }
+        if (doc.uri.scheme === RFA_URI_SCHEME) {
+            const parsed = parseRfaUriQuery(doc.uri.query);
+            if (!parsed || !parsed.rfaPath) return;
+            const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+            const normMem = String(parsed.rfaMember || "").replace(/\\/g, "/").replace(/^\/+/, "");
+            const dirPart = path.posix.dirname(normMem);
+            if (rfaInfo && rfaInfo.isLevelRfa) {
+                const levelName = stripRfaPatchSuffix(parsed.rfaPath);
+                const strippedDir = dirPart.replace(/^bf1942\/levels\/[^/]+(?:\/|$)/i, "");
+                await vscode.commands.executeCommand("bf1942.openVfsFolder", {
+                    rawPath: normMem,
+                    filterPrefix: strippedDir && strippedDir !== "." ? `${strippedDir.toLowerCase()}/` : "",
+                    isLevelFolder: true,
+                    levelName,
+                    modName: rfaInfo.modName || state.activeMod || "bf1942",
+                    rfaPath: parsed.rfaPath,
+                    absDir: ""
+                });
+                return;
+            }
+            await vscode.commands.executeCommand("bf1942.openVfsFolder", {
+                rawPath: normMem,
+                filterPrefix: dirPart && dirPart !== "." ? `${dirPart.toLowerCase()}/` : "",
+                isLevelFolder: false,
+                levelName: "",
+                modName: (rfaInfo && rfaInfo.modName) || state.activeMod || "bf1942",
+                rfaPath: parsed.rfaPath,
+                absDir: ""
+            });
+            return;
+        }
+        if (doc.uri.scheme === "file") {
+            const lvl = detectLevelRoot(doc.uri.fsPath);
+            if (lvl) {
+                await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(lvl.levelDir));
+            } else {
+                await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(path.dirname(doc.uri.fsPath)));
+            }
+        }
+    }
+
     const subCmdConfig = vscode.commands.registerCommand("bf1942.configurePaths", () => configurePathsWizard(false));
     const subCmdMod = vscode.commands.registerCommand("bf1942.selectMod", selectModCommand);
     const subCmdCheck = vscode.commands.registerCommand("bf1942.checkLevel", () => runCheck(null, { silent: false }));
@@ -4271,6 +4416,7 @@ function createVfsController(vscode, context) {
     const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
     const subCmdShowCallers = vscode.commands.registerCommand("bf1942.showFileCallers", showFileCallersCommand);
+    const subCmdOpenEnclosingVfs = vscode.commands.registerCommand("bf1942.openEnclosingVfs", openEnclosingVfsCommand);
     const subCmdOpenRfaLink = vscode.commands.registerCommand("bf1942.openRfaLink", async (arg) => {
         if (arg && typeof arg === "object") {
             await openAuditLocation(arg, vscode.ViewColumn.Active);
@@ -4435,9 +4581,9 @@ function createVfsController(vscode, context) {
     }
 
     context.subscriptions.push(
-        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, codeLensChangeEmitter,
+        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, codeLensChangeEmitter, contextChangeEmitter,
         subRfaProvider, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdClearAudit, subCmdBrowse, subCmdShowCallers,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdClearAudit, subCmdBrowse, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
@@ -4479,6 +4625,7 @@ function createVfsController(vscode, context) {
     initializeWorkspaceContext();
 
     return {
+        onDidChangeContext: contextChangeEmitter.event,
         getSymbols: () => state.symbols,
         async ensureSymbolsForDocument(document, token) {
             if (!document) return;

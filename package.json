@@ -11,6 +11,7 @@
     "main": "./src/extension.js",
     "activationEvents": [
         "onFileSystem:bf1942-rfa",
+        "onView:bf1942.modExplorer",
         "onWebviewPanel:bf1942.levelVfsInspector",
         "onWebviewPanel:bf1942.configPanel",
         "onWebviewPanel:bf1942.auditReport",
@@ -39,7 +40,8 @@
             {
                 "command": "bf1942.auditModLevels",
                 "title": "Audit Mod / Levels...",
-                "category": "BF1942"
+                "category": "BF1942",
+                "icon": "$(checklist)"
             },
             {
                 "command": "bf1942.clearAuditProblems",
@@ -60,6 +62,42 @@
                 "command": "bf1942.showFileCallers",
                 "title": "Explore: Show Who References This File",
                 "category": "BF1942"
+            },
+            {
+                "command": "bf1942.openEnclosingVfs",
+                "title": "Explore: Open Enclosing Level / Archive VFS",
+                "category": "BF1942",
+                "icon": "$(package)"
+            },
+            {
+                "command": "bf1942.revealInExplorer",
+                "title": "Explore: Reveal Active File in BF1942 Mod Explorer",
+                "category": "BF1942",
+                "icon": "$(list-tree)"
+            },
+            {
+                "command": "bf1942.refreshModExplorer",
+                "title": "Refresh BF1942 Mod Explorer",
+                "category": "BF1942",
+                "icon": "$(refresh)"
+            },
+            {
+                "command": "bf1942.explorerOpenVfs",
+                "title": "Open in VFS / RFA Inspector",
+                "category": "BF1942",
+                "icon": "$(package)"
+            },
+            {
+                "command": "bf1942.explorerCheckLevel",
+                "title": "Check Level",
+                "category": "BF1942",
+                "icon": "$(check)"
+            },
+            {
+                "command": "bf1942.explorerRevealFolder",
+                "title": "Reveal in OS File Explorer",
+                "category": "BF1942",
+                "icon": "$(folder-opened)"
             },
             {
                 "command": "bf1942.inspectLevelVfs",
@@ -99,7 +137,8 @@
             {
                 "command": "bf1942.selectMod",
                 "title": "Select Active Mod / Dev Environment...",
-                "category": "BF1942"
+                "category": "BF1942",
+                "icon": "$(layers)"
             },
             {
                 "command": "bf1942.configurePaths",
@@ -107,18 +146,98 @@
                 "category": "BF1942"
             }
         ],
+        "viewsContainers": {
+            "activitybar": [
+                {
+                    "id": "bf1942-explorer",
+                    "title": "BF1942 Toolkit",
+                    "icon": "icons/activity-bf1942.svg"
+                }
+            ]
+        },
+        "views": {
+            "bf1942-explorer": [
+                {
+                    "id": "bf1942.modExplorer",
+                    "name": "Mod Explorer",
+                    "contextualTitle": "BF1942 Mod Explorer"
+                }
+            ]
+        },
+        "viewsWelcome": [
+            {
+                "view": "bf1942.modExplorer",
+                "contents": "Configure your BF1942 game install folder or open an unpacked mod/level folder to browse archives and levels.\n[Configure Paths...](command:bf1942.configurePaths)\n[Select Mod...](command:bf1942.selectMod)"
+            }
+        ],
         "menus": {
             "commandPalette": [
                 {
                     "command": "bf1942.clearAuditProblems",
                     "when": "bf1942.hasAuditProblems"
+                },
+                {
+                    "command": "bf1942.explorerOpenVfs",
+                    "when": "false"
+                },
+                {
+                    "command": "bf1942.explorerCheckLevel",
+                    "when": "false"
+                },
+                {
+                    "command": "bf1942.explorerRevealFolder",
+                    "when": "false"
+                }
+            ],
+            "view/title": [
+                {
+                    "command": "bf1942.selectMod",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "bf1942.auditModLevels",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "bf1942.refreshModExplorer",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "navigation@3"
+                }
+            ],
+            "view/item/context": [
+                {
+                    "command": "bf1942.explorerOpenVfs",
+                    "when": "view == bf1942.modExplorer && (viewItem == packedLevel || viewItem == packedArchive)",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "bf1942.explorerCheckLevel",
+                    "when": "view == bf1942.modExplorer && (viewItem == packedLevel || viewItem == unpackedLevel)",
+                    "group": "inline@2"
+                },
+                {
+                    "command": "bf1942.explorerRevealFolder",
+                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == diskFolder)",
+                    "group": "inline@3"
                 }
             ],
             "editor/title": [
                 {
                     "command": "bf1942.checkLevel",
                     "when": "editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs",
-                    "group": "navigation"
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "bf1942.revealInExplorer",
+                    "when": "editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs || resourceScheme == bf1942-rfa",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "bf1942.openEnclosingVfs",
+                    "when": "resourceScheme == bf1942-rfa",
+                    "group": "navigation@3"
                 }
             ]
         },
