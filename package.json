@@ -154,6 +154,12 @@
                 "icon": "$(package)"
             },
             {
+                "command": "bf1942.explorerInspectArchiveLayer",
+                "title": "Inspect Individual .rfa Layer...",
+                "category": "BF1942",
+                "icon": "$(layers)"
+            },
+            {
                 "command": "bf1942.explorerCheckLevel",
                 "title": "Check Level",
                 "category": "BF1942",
@@ -265,6 +271,10 @@
                     "when": "false"
                 },
                 {
+                    "command": "bf1942.explorerInspectArchiveLayer",
+                    "when": "false"
+                },
+                {
                     "command": "bf1942.explorerCheckLevel",
                     "when": "false"
                 },
@@ -362,12 +372,17 @@
                 },
                 {
                     "command": "bf1942.explorerOpenVfs",
-                    "when": "view == bf1942.modExplorer && (viewItem == packedLevel || viewItem == packedArchive)",
+                    "when": "view == bf1942.modExplorer && (viewItem == packedLevel || viewItem == packedArchive || viewItem == packedArchiveStack)",
                     "group": "1_actions@1"
                 },
                 {
+                    "command": "bf1942.explorerInspectArchiveLayer",
+                    "when": "view == bf1942.modExplorer && viewItem == packedArchiveStack",
+                    "group": "1_actions@1b"
+                },
+                {
                     "command": "bf1942.explorerRevealFolder",
-                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile || viewItem == packedArchive || viewItem == packedLevel)",
+                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile || viewItem == packedArchive || viewItem == packedArchiveStack || viewItem == packedLevel)",
                     "group": "1_actions@2"
                 },
                 {

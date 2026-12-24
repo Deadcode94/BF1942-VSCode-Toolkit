@@ -4961,6 +4961,87 @@ function createVfsController(vscode, context) {
             progressTitle = `BF1942: Auditing '${singleName}' (${chosenMod})`;
         }
 
+        function spawnAuditWithProgress(spawnArgs, progress, token) {
+            const isMultiPhase = spawnArgs.includes("audit-mod") && spawnArgs.includes("--include-levels");
+            return new Promise((resolve) => {
+                const child = cp.spawn(cfg.pythonPath, spawnArgs, { windowsHide: true });
+                let stdoutBuf = "";
+                let stderrBuf = "";
+                let errTail = "";
+                let lastPct = 0;
+                let lastCur = 0;
+                let lastTot = 0;
+                let phase = 0;
+                let settled = false;
+                let cancelDisp = null;
+
+                const finish = (res) => {
+                    if (settled) return;
+                    settled = true;
+                    if (cancelDisp) {
+                        try { cancelDisp.dispose(); } catch (_e) { /* ignore */ }
+                        cancelDisp = null;
+                    }
+                    resolve(res);
+                };
+
+                cancelDisp = token.onCancellationRequested(() => {
+                    killProcessTree(child);
+                    finish({ cancelled: true, exitCode: -1, stdout: "", stderr: "" });
+                });
+
+                child.stdout.on("data", (chunk) => {
+                    stdoutBuf += chunk.toString("utf8");
+                });
+
+                child.stderr.on("data", (chunk) => {
+                    const text = chunk.toString("utf8");
+                    stderrBuf += text;
+                    const lines = stderrBuf.split(/\r?\n/);
+                    stderrBuf = lines.pop() || "";
+                    for (const ln of lines) {
+                        const pm = /^PROGRESS\s+(\d+)\/(\d+)\s+(.*)$/.exec(ln.trim());
+                        if (pm) {
+                            const cur = parseInt(pm[1], 10);
+                            const tot = Math.max(1, parseInt(pm[2], 10));
+                            if (isMultiPhase && phase === 0 && lastTot > 0 && (tot !== lastTot || cur < lastCur)) {
+                                phase = 1;
+                            }
+                            lastCur = cur;
+                            lastTot = tot;
+                            let pct;
+                            let phaseLabel = "";
+                            if (isMultiPhase) {
+                                if (phase === 0) {
+                                    pct = Math.min(25, Math.round((cur / tot) * 25));
+                                    phaseLabel = "Mod scripts ";
+                                } else {
+                                    pct = Math.min(100, 25 + Math.round((cur / tot) * 75));
+                                    phaseLabel = "Levels ";
+                                }
+                            } else {
+                                pct = Math.min(100, Math.round((cur / tot) * 100));
+                            }
+                            const inc = Math.max(0, pct - lastPct);
+                            lastPct = pct;
+                            progress.report({ increment: inc, message: `${phaseLabel}(${cur}/${tot}) ${pm[3]}` });
+                        } else if (ln.trim()) {
+                            errTail += ln + "\n";
+                        }
+                    }
+                });
+
+                child.on("error", (err) => {
+                    finish({ cancelled: false, exitCode: -1, stdout: "", stderr: err.message });
+                });
+
+                child.on("close", (code) => {
+                    finish({ cancelled: token.isCancellationRequested, exitCode: code, stdout: stdoutBuf, stderr: errTail + stderrBuf });
+                });
+            });
+        }
+
+        let auditPayload = null;
         await vscode.window.withProgress(
             {
                 location: vscode.ProgressLocation.Notification,
@@ -4969,49 +5050,7 @@ function createVfsController(vscode, context) {
             },
             async (progress, token) => {
                 fs.mkdirSync(cacheDir, { recursive: true });
-                const result = await new Promise((resolve) => {
-                    const child = cp.spawn(cfg.pythonPath, args, { windowsHide: true });
-                    let stdoutBuf = "";
-                    let stderrBuf = "";
-                    let errTail = "";
-                    let lastPct = 0;
-
-                    token.onCancellationRequested(() => {
-                        try { child.kill(); } catch (_e) { /* ignore */ }
-                    });
-
-                    child.stdout.on("data", (chunk) => {
-                        stdoutBuf += chunk.toString("utf8");
-                    });
-
-                    child.stderr.on("data", (chunk) => {
-                        const text = chunk.toString("utf8");
-                        stderrBuf += text;
-                        const lines = stderrBuf.split(/\r?\n/);
-                        stderrBuf = lines.pop() || "";
-                        for (const ln of lines) {
-                            const pm = /^PROGRESS\s+(\d+)\/(\d+)\s+(.*)$/.exec(ln.trim());
-                            if (pm) {
-                                const cur = parseInt(pm[1], 10);
-                                const tot = Math.max(1, parseInt(pm[2], 10));
-                                const pct = Math.min(100, Math.round((cur / tot) * 100));
-                                const inc = Math.max(0, pct - lastPct);
-                                lastPct = pct;
-                                progress.report({ increment: inc, message: `(${cur}/${tot}) ${pm[3]}` });
-                            } else if (ln.trim()) {
-                                errTail += ln + "\n";
-                            }
-                        }
-                    });
-
-                    child.on("error", (err) => {
-                        resolve({ cancelled: false, exitCode: -1, stdout: "", stderr: err.message });
-                    });
-
-                    child.on("close", (code) => {
-                        resolve({ cancelled: token.isCancellationRequested, exitCode: code, stdout: stdoutBuf, stderr: errTail + stderrBuf });
-                    });
-                });
+                const result = await spawnAuditWithProgress(args, progress, token);
 
                 if (result.cancelled) {
                     vscode.window.showInformationMessage("BF1942 level audit cancelled.");
@@ -5036,10 +5075,13 @@ function createVfsController(vscode, context) {
                 if (autoApplySingleLevelSquigglies && Array.isArray(payload.results) && payload.results.length === 1) {
                     applyAuditDiagnosticList(payload.results[0].diagnostics || []);
                 }
-
-                showAuditReportPanel(vscode, payload, makeAuditReportCallbacks(payload));
+                auditPayload = payload;
             }
         );
+
+        if (auditPayload) {
+            showAuditReportPanel(vscode, auditPayload, makeAuditReportCallbacks(auditPayload));
+        }
     }
 
     async function validateModCommand() {
@@ -5066,6 +5108,7 @@ function createVfsController(vscode, context) {
         ];
         const progressTitle = `BF1942: Validating entire mod '${chosenMod}'${chosenModRoot ? " (unpacked)" : ""}`;
 
+        let completed = null;
         await vscode.window.withProgress(
             {
                 location: vscode.ProgressLocation.Notification,
@@ -5080,9 +5123,25 @@ function createVfsController(vscode, context) {
                     let stderrBuf = "";
                     let errTail = "";
                     let lastPct = 0;
+                    let lastCur = 0;
+                    let lastTot = 0;
+                    let phase = 0;
+                    let settled = false;
+                    let cancelDisp = null;
 
-                    token.onCancellationRequested(() => {
-                        try { child.kill(); } catch (_e) { /* ignore */ }
+                    const finish = (res) => {
+                        if (settled) return;
+                        settled = true;
+                        if (cancelDisp) {
+                            try { cancelDisp.dispose(); } catch (_e) { /* ignore */ }
+                            cancelDisp = null;
+                        }
+                        resolve(res);
+                    };
+
+                    cancelDisp = token.onCancellationRequested(() => {
+                        killProcessTree(child);
+                        finish({ cancelled: true, exitCode: -1, stdout: "", stderr: "" });
                     });
 
                     child.stdout.on("data", (chunk) => {
@@ -5099,10 +5158,18 @@ function createVfsController(vscode, context) {
                             if (pm) {
                                 const cur = parseInt(pm[1], 10);
                                 const tot = Math.max(1, parseInt(pm[2], 10));
-                                const pct = Math.min(100, Math.round((cur / tot) * 100));
+                                if (phase === 0 && lastTot > 0 && (tot !== lastTot || cur < lastCur)) {
+                                    phase = 1;
+                                }
+                                lastCur = cur;
+                                lastTot = tot;
+                                const pct = phase === 0
+                                    ? Math.min(25, Math.round((cur / tot) * 25))
+                                    : Math.min(100, 25 + Math.round((cur / tot) * 75));
+                                const phaseLabel = phase === 0 ? "Mod scripts " : "Levels ";
                                 const inc = Math.max(0, pct - lastPct);
                                 lastPct = pct;
-                                progress.report({ increment: inc, message: `(${cur}/${tot}) ${pm[3]}` });
+                                progress.report({ increment: inc, message: `${phaseLabel}(${cur}/${tot}) ${pm[3]}` });
                             } else if (ln.trim()) {
                                 errTail += ln + "\n";
                             }
@@ -5110,11 +5177,11 @@ function createVfsController(vscode, context) {
                     });
 
                     child.on("error", (err) => {
-                        resolve({ cancelled: false, exitCode: -1, stdout: "", stderr: err.message });
+                        finish({ cancelled: false, exitCode: -1, stdout: "", stderr: err.message });
                     });
 
                     child.on("close", (code) => {
-                        resolve({ cancelled: token.isCancellationRequested, exitCode: code, stdout: stdoutBuf, stderr: errTail + stderrBuf });
+                        finish({ cancelled: token.isCancellationRequested, exitCode: code, stdout: stdoutBuf, stderr: errTail + stderrBuf });
                     });
                 });
 
@@ -5151,19 +5218,23 @@ function createVfsController(vscode, context) {
                 outputChannel.appendLine(
                     `[BF1942] Validated mod '${chosenMod}' -> ${errCount} error(s), ${warnCount} warning(s) across ${fileCount} file(s)`
                 );
-
-                const buttons = fileCount > 0 ? ["Open Audit Report", "Clear Problems"] : ["Open Audit Report"];
-                const pick = await vscode.window.showInformationMessage(
-                    `BF1942 (${chosenMod}): Validated mod — ${errCount} error(s), ${warnCount} warning(s) across ${fileCount} file(s).`,
-                    ...buttons
-                );
-                if (pick === "Open Audit Report") {
-                    showAuditReportPanel(vscode, payload, makeAuditReportCallbacks(payload));
-                } else if (pick === "Clear Problems") {
-                    clearAuditProblemsCommand();
-                }
+                completed = { payload, fileCount, errCount, warnCount };
             }
         );
+
+        if (completed) {
+            const { payload, fileCount, errCount, warnCount } = completed;
+            const buttons = fileCount > 0 ? ["Open Audit Report", "Clear Problems"] : ["Open Audit Report"];
+            const pick = await vscode.window.showInformationMessage(
+                `BF1942 (${chosenMod}): Validated mod — ${errCount} error(s), ${warnCount} warning(s) across ${fileCount} file(s).`,
+                ...buttons
+            );
+            if (pick === "Open Audit Report") {
+                showAuditReportPanel(vscode, payload, makeAuditReportCallbacks(payload));
+            } else if (pick === "Clear Problems") {
+                clearAuditProblemsCommand();
+            }
+        }
     }
 
     async function handleActiveDocument(doc) {

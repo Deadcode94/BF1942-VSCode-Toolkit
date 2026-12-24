@@ -3357,7 +3357,7 @@ def run_audit_levels(
                     norm_m = item["norm"]
                     orig_m = item["path"]
                     rel = RE_LEVEL_RFA_PREFIX.sub("", norm_m)
-                    if rel.endswith((".con", ".inc", ".rcm")):
+                    if rel.endswith((".con", ".inc", ".rcm", ".ssc", ".rs")):
                         winning[rel] = (rfa_p, orig_m, norm_m)
             chunk_winning_scripts[lvl_name] = winning
             for _, _, norm_m in winning.values():
@@ -3812,7 +3812,7 @@ def run_audit_mod(
                     for item in lvl_rfa_listings.get(rfa_str, []):
                         norm_m = item["norm"]
                         rel = RE_LEVEL_RFA_PREFIX.sub("", norm_m)
-                        if rel.endswith((".con", ".inc", ".rcm")):
+                        if rel.endswith((".con", ".inc", ".rcm", ".ssc", ".rs")):
                             winning[rel] = (rfa_p, norm_m)
                 by_rfa: Dict[Path, Set[str]] = defaultdict(set)
                 for rfa_p, norm_m in winning.values():

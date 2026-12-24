@@ -134,14 +134,28 @@ function buildVirtualFolderTree(entries, stripLevelPrefix) {
     return root;
 }
 
+function getArchiveStackKey(rfaPath) {
+    if (!rfaPath) return "";
+    const resolved = path.resolve(rfaPath);
+    return `${path.dirname(resolved).toLowerCase()}::${stripRfaPatchSuffix(resolved).toLowerCase()}`;
+}
+
+function getRfaPatchNumber(fileName) {
+    const m = /_(\d+)\.rfa$/i.exec(String(fileName || ""));
+    return m ? parseInt(m[1], 10) : 0;
+}
+
 /**
- * List base .rfa archives in Mods/<modFolder>/Archives/ (non-level archives).
+ * List base .rfa archives in Mods/<modFolder>/Archives/ (non-level archives),
+ * grouping sibling patch archives (e.g. texture.rfa + texture_001.rfa,
+ * sound.rfa + sound_001.rfa, bf1942/Game.rfa + bf1942/Game_001.rfa) into
+ * ordered VFS stacks matching Refractor 1 patch resolution order.
  */
 function listModRootArchives(gameInstallPath, modFolder) {
     if (!gameInstallPath || !modFolder) return [];
     const archDir = path.join(gameInstallPath, "Mods", modFolder, "Archives");
     if (!fs.existsSync(archDir)) return [];
-    const out = [];
+    const groups = new Map();
     const scanDir = (dir, labelPrefix = "") => {
         try {
             for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -149,7 +163,16 @@ function listModRootArchives(gameInstallPath, modFolder) {
                 const full = path.join(dir, e.name);
                 let size = 0;
                 try { size = fs.statSync(full).size; } catch (_err) { /* ignore */ }
-                out.push({ name: labelPrefix ? `${labelPrefix}${e.name}` : e.name, fsPath: full, size });
+                const stem = stripRfaPatchSuffix(e.name);
+                const key = `${labelPrefix.toLowerCase()}${stem.toLowerCase()}`;
+                let grp = groups.get(key);
+                if (!grp) {
+                    grp = { labelPrefix, dir, stem, layers: [] };
+                    groups.set(key, grp);
+                }
+                const patchNum = getRfaPatchNumber(e.name);
+                if (patchNum === 0) grp.stem = stem;
+                grp.layers.push({ name: e.name, fsPath: full, size, patchNum });
             }
         } catch (_err) { /* ignore */ }
     };
@@ -158,6 +181,28 @@ function listModRootArchives(gameInstallPath, modFolder) {
     const bfSub = findDirCaseInsensitive(archDir, "bf1942");
     if (bfSub) {
         scanDir(bfSub, "bf1942/");
+    }
+
+    const out = [];
+    for (const grp of groups.values()) {
+        grp.layers.sort((a, b) => (a.patchNum - b.patchNum) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+        const rfaPaths = grp.layers.map((x) => x.fsPath);
+        const rfaNames = grp.layers.map((x) => x.name);
+        const rfaCount = grp.layers.length;
+        const totalSize = grp.layers.reduce((acc, x) => acc + (x.size || 0), 0);
+        const topRfa = rfaPaths[rfaPaths.length - 1];
+        const displayName = rfaCount > 1
+            ? `${grp.labelPrefix}${grp.stem}`
+            : `${grp.labelPrefix}${grp.layers[0].name}`;
+        out.push({
+            name: displayName,
+            fsPath: topRfa,
+            rfaPaths,
+            rfaNames,
+            rfaCount,
+            size: totalSize,
+            stackKey: getArchiveStackKey(rfaPaths[0])
+        });
     }
     out.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
     return out;
@@ -307,11 +352,13 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 addStat(nextRfaDir, `packedLvl::${lvlKey}::${prefix}`, errs, warns);
             }
         } else {
-            addStat(nextArch, rfaNorm, errs, warns);
+            const stackKey = getArchiveStackKey(rfaPath);
+            addStat(nextArch, stackKey, errs, warns);
             const segs = rawMem.split("/").filter(Boolean);
             let prefix = "";
             for (let i = 0; i < segs.length - 1; i++) {
                 prefix = prefix ? `${prefix}/${segs[i]}` : segs[i];
+                addStat(nextRfaDir, `packedArch::${stackKey}::${prefix}`, errs, warns);
                 addStat(nextRfaDir, `packedArch::${rfaNorm}::${prefix}`, errs, warns);
             }
         }
@@ -388,8 +435,8 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         if (node.kind === "packedLevel") {
             return { bucket: "lvl", key: `${(node.modName || "bf1942").toLowerCase()}::${(node.levelName || "").toLowerCase()}` };
         }
-        if (node.kind === "packedArchive" && node.rfaPath) {
-            return { bucket: "arch", key: path.resolve(node.rfaPath).toLowerCase() };
+        if (node.kind === "packedArchive" && (node.stackKey || node.rfaPath)) {
+            return { bucket: "arch", key: node.stackKey || getArchiveStackKey(node.rfaPath) };
         }
         if (node.kind === "rfaFolder" && node.vNode && node.meta) {
             return { bucket: "rfaDir", key: `${node.meta.scopeId}::${String(node.vNode.fullPath || "").toLowerCase()}` };
@@ -508,8 +555,11 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             return t.levelName.toLowerCase() === node.levelName.toLowerCase() &&
                 String(t.modName || "bf1942").toLowerCase() === String(node.modName || "bf1942").toLowerCase();
         }
-        if (node.kind === "packedArchive" && t.kind === "archive" && t.rfaPath && node.rfaPath) {
-            return path.resolve(t.rfaPath).toLowerCase() === path.resolve(node.rfaPath).toLowerCase();
+        if (node.kind === "packedArchive" && t.kind === "archive") {
+            if (t.stackKey && node.stackKey && t.stackKey === node.stackKey) return true;
+            if (t.rfaPath && node.rfaPath) {
+                return path.resolve(t.rfaPath).toLowerCase() === path.resolve(node.rfaPath).toLowerCase();
+            }
         }
         if (node.kind === "unpackedModFolder" && t.kind === "folder" && t.fsPath && node.fsPath) {
             return path.resolve(t.fsPath).toLowerCase() === path.resolve(node.fsPath).toLowerCase();
@@ -541,6 +591,41 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 is_override: false
             }));
             const tree = buildVirtualFolderTree(entries, false);
+            rfaTreeCache.set(key, tree);
+            return tree;
+        })();
+        rfaInFlight.set(key, p);
+        try {
+            return await p;
+        } finally {
+            rfaInFlight.delete(key);
+        }
+    }
+
+    async function loadMergedArchiveStackTree(rfaPaths) {
+        const cleanPaths = (rfaPaths || []).filter((p) => p && fs.existsSync(p));
+        if (cleanPaths.length === 0) return null;
+        if (cleanPaths.length === 1) return await loadSingleRfaTree(cleanPaths[0]);
+        const key = `archStack::${cleanPaths.map((p) => path.resolve(p).toLowerCase()).join("|")}`;
+        if (rfaTreeCache.has(key)) return rfaTreeCache.get(key);
+        if (rfaInFlight.has(key)) return await rfaInFlight.get(key);
+
+        const p = (async () => {
+            const cfg = vfsCtrl.getEffectiveConfig();
+            const args = [];
+            if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
+            if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
+            for (const rp of cleanPaths) {
+                args.push("--rfa", rp);
+            }
+            args.push("rfa-stack", "--json");
+            const res = await vfsCtrl.execTool(args);
+            let payload = null;
+            try { payload = JSON.parse(res.stdout); } catch (_e) { payload = null; }
+            if (!payload || payload.ok === false || !Array.isArray(payload.entries)) {
+                return await loadSingleRfaTree(cleanPaths[cleanPaths.length - 1]);
+            }
+            const tree = buildVirtualFolderTree(payload.entries, false);
             rfaTreeCache.set(key, tree);
             return tree;
         })();
@@ -715,15 +800,19 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         }
         if (node.kind === "packedArchive") {
             const active = isNodeActiveTarget(node);
+            const isStack = Array.isArray(node.rfaPaths) && node.rfaPaths.length > 1;
             const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
             item.id = node.id;
             const sz = formatByteSize(node.size || 0);
-            item.description = active ? `● active · ${sz}` : sz;
-            item.tooltip = `${node.rfaPath}\nClick to browse archive files in Files view`;
+            const baseDesc = isStack ? `${node.rfaPaths.length} .rfa(s) · ${sz}` : sz;
+            item.description = active ? `● active · ${baseDesc}` : baseDesc;
+            item.tooltip = isStack
+                ? `${node.modName} :: ${(node.rfaNames || []).join(" -> ")} (merged VFS)\nClick to browse merged files in Files view\nRight-click to inspect an individual .rfa layer or open Merged Stack Inspector`
+                : `${node.rfaPath}\nClick to browse archive files in Files view`;
             item.iconPath = active
                 ? new vscode.ThemeIcon("package", new vscode.ThemeColor("charts.green"))
                 : new vscode.ThemeIcon("package");
-            item.contextValue = "packedArchive";
+            item.contextValue = isStack ? "packedArchiveStack" : "packedArchive";
             item.command = { command: "bf1942.selectTarget", title: "Open Archive in Files View", arguments: [node] };
             attachRollupDecoration(item, node);
             return item;
@@ -1044,10 +1133,14 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 }
                 if (element.sectionType === "packedArchives") {
                     return (element.archives || []).map((a) => ({
-                        id: `packedArch::${a.fsPath.toLowerCase()}`,
+                        id: `packedArch::${a.stackKey || path.resolve(a.fsPath).toLowerCase()}`,
                         kind: "packedArchive",
                         label: a.name,
                         rfaPath: a.fsPath,
+                        rfaPaths: a.rfaPaths || [a.fsPath],
+                        rfaNames: a.rfaNames || [path.basename(a.fsPath)],
+                        rfaCount: a.rfaCount || 1,
+                        stackKey: a.stackKey || getArchiveStackKey(a.fsPath),
                         size: a.size,
                         modName: element.modName,
                         parent: element
@@ -1081,7 +1174,10 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 return readDiskChildren(element.fsPath, element, element.levelInfo, element.idPrefix || "mod");
             }
             if (element.kind === "packedArchive") {
-                const tree = await loadSingleRfaTree(element.rfaPath);
+                const paths = Array.isArray(element.rfaPaths) && element.rfaPaths.length > 0 ? element.rfaPaths : [element.rfaPath];
+                const tree = paths.length > 1
+                    ? await loadMergedArchiveStackTree(paths)
+                    : await loadSingleRfaTree(paths[0]);
                 if (!tree) return [];
                 const layer = element.modName.toLowerCase() === "bf1942" ? "BF1942" : `MOD:${element.modName}`;
                 return wrapVirtualChildren(tree, element, {
@@ -1141,12 +1237,19 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                         }, "actLvl");
                     }
                 } else if (target.kind === "archive" && target.rfaPath) {
-                    const tree = await loadSingleRfaTree(target.rfaPath);
+                    const paths = Array.isArray(target.rfaPaths) && target.rfaPaths.length > 0 ? target.rfaPaths : [target.rfaPath];
+                    const isStack = paths.length > 1;
+                    const tree = isStack
+                        ? await loadMergedArchiveStackTree(paths)
+                        : await loadSingleRfaTree(paths[0]);
                     if (!tree) return [];
                     const tMod = target.modName || "bf1942";
                     const layer = tMod.toLowerCase() === "bf1942" ? "BF1942" : `MOD:${tMod}`;
+                    const scopeKey = isStack
+                        ? `packedArch::${target.stackKey || getArchiveStackKey(paths[0])}`
+                        : `packedArch::${path.resolve(paths[0]).toLowerCase()}`;
                     return wrapVirtualChildren(tree, null, {
-                        scopeId: `packedArch::${path.resolve(target.rfaPath).toLowerCase()}`,
+                        scopeId: scopeKey,
                         isLevel: false,
                         levelName: "",
                         modName: tMod,
@@ -1264,8 +1367,12 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 ? "Problems Filtered"
                 : (target.levelDir ? "Unpacked" : `Packed · ${target.modName || modName}`);
         } else if (target && target.kind === "archive") {
+            const layerCount = Array.isArray(target.rfaPaths) ? target.rfaPaths.length : 1;
+            const modLbl = target.modName || "bf1942";
             activeLevelView.title = `Archive: ${target.name}`;
-            activeLevelView.description = target.modName || "bf1942";
+            activeLevelView.description = layerCount > 1
+                ? `${modLbl} · merged (${layerCount} .rfa)`
+                : (target.isSingleLayer ? `${modLbl} · single layer` : modLbl);
         } else if (target && target.kind === "folder") {
             activeLevelView.title = `Folder: ${target.name}`;
             activeLevelView.description = target.modName ? `${target.modName} · Unpacked` : "Unpacked";
@@ -1387,8 +1494,11 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             if (curTarget) {
                 const inCurLvl = curTarget.kind === "level" && !curTarget.levelDir && rfaInfo && rfaInfo.isLevelRfa &&
                     stripRfaPatchSuffix(parsed.rfaPath).toLowerCase() === String(curTarget.levelName || "").toLowerCase();
-                const inCurArch = curTarget.kind === "archive" && curTarget.rfaPath &&
-                    path.resolve(curTarget.rfaPath).toLowerCase() === path.resolve(parsed.rfaPath).toLowerCase();
+                const parsedNorm = path.resolve(parsed.rfaPath).toLowerCase();
+                const inCurArch = curTarget.kind === "archive" && (
+                    (Array.isArray(curTarget.rfaPaths) && curTarget.rfaPaths.some((p) => path.resolve(p).toLowerCase() === parsedNorm)) ||
+                    (curTarget.rfaPath && path.resolve(curTarget.rfaPath).toLowerCase() === parsedNorm)
+                );
                 if (inCurLvl || inCurArch) {
                     const hit = await walkActiveVirtual(targetMemberLower);
                     if (hit) {
@@ -1430,7 +1540,10 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 const rfaNorm = path.resolve(parsed.rfaPath).toLowerCase();
                 for (const sec of allSecs.filter((s) => s.sectionType === "packedArchives")) {
                     const archs = await modBrowserProvider.getChildren(sec);
-                    const matchArch = archs.find((a) => path.resolve(a.rfaPath).toLowerCase() === rfaNorm);
+                    const matchArch = archs.find((a) =>
+                        (Array.isArray(a.rfaPaths) && a.rfaPaths.some((p) => path.resolve(p).toLowerCase() === rfaNorm)) ||
+                        (a.rfaPath && path.resolve(a.rfaPath).toLowerCase() === rfaNorm)
+                    );
                     if (matchArch) {
                         await selectTargetCommand(matchArch);
                         const hit = await walkActiveVirtual(targetMemberLower);
@@ -1471,10 +1584,15 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 vfsCtrl.setActiveLevel({ levelName: selectedTarget.levelName, levelDir: null, levelRfa: node.topRfaPath || "" });
             }
         } else if (node.kind === "packedArchive" && node.rfaPath) {
+            const rfaPaths = Array.isArray(node.rfaPaths) && node.rfaPaths.length > 0 ? node.rfaPaths : [node.rfaPath];
             selectedTarget = {
                 kind: "archive",
                 name: node.label || path.basename(node.rfaPath),
                 rfaPath: node.rfaPath,
+                rfaPaths,
+                rfaNames: node.rfaNames || rfaPaths.map((p) => path.basename(p)),
+                stackKey: node.stackKey || getArchiveStackKey(node.rfaPath),
+                isSingleLayer: false,
                 modName: node.modName || "bf1942"
             };
         } else if (node.kind === "unpackedModFolder" && node.fsPath) {
@@ -1601,7 +1719,21 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         const target = getEffectiveTarget();
         if (!target) return;
         if (target.kind === "archive" && target.rfaPath) {
-            await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(target.rfaPath), "bf1942.rfaInspector");
+            const rfaPaths = Array.isArray(target.rfaPaths) && target.rfaPaths.length > 0 ? target.rfaPaths : [target.rfaPath];
+            if (rfaPaths.length > 1) {
+                await vscode.commands.executeCommand("bf1942.openVfsFolder", {
+                    rawPath: target.name,
+                    filterPrefix: "",
+                    isLevelFolder: false,
+                    levelName: target.name,
+                    modName: target.modName || vfsCtrl.getActiveMod() || "bf1942",
+                    explicitRfas: rfaPaths,
+                    rfaPath: target.rfaPath,
+                    absDir: ""
+                });
+            } else {
+                await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(rfaPaths[0]), "bf1942.rfaInspector");
+            }
             return;
         }
         if (target.kind === "level" && !target.levelDir && target.levelName) {
@@ -1644,8 +1776,77 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 absDir: ""
             });
         } else if (node.kind === "packedArchive" && node.rfaPath) {
-            await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(node.rfaPath), "bf1942.rfaInspector");
+            const rfaPaths = Array.isArray(node.rfaPaths) && node.rfaPaths.length > 0 ? node.rfaPaths : [node.rfaPath];
+            if (rfaPaths.length > 1) {
+                await vscode.commands.executeCommand("bf1942.openVfsFolder", {
+                    rawPath: node.label || path.basename(node.rfaPath, ".rfa"),
+                    filterPrefix: "",
+                    isLevelFolder: false,
+                    levelName: node.label || path.basename(node.rfaPath, ".rfa"),
+                    modName: node.modName || vfsCtrl.getActiveMod() || "bf1942",
+                    explicitRfas: rfaPaths,
+                    rfaPath: node.rfaPath,
+                    absDir: ""
+                });
+            } else {
+                await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(rfaPaths[0]), "bf1942.rfaInspector");
+            }
         }
+    });
+    const subInspectArchiveLayer = vscode.commands.registerCommand("bf1942.explorerInspectArchiveLayer", async (node) => {
+        if (!node || node.kind !== "packedArchive") return;
+        const rfaPaths = Array.isArray(node.rfaPaths) && node.rfaPaths.length > 0 ? node.rfaPaths : (node.rfaPath ? [node.rfaPath] : []);
+        if (rfaPaths.length === 0) return;
+
+        const picks = [];
+        if (rfaPaths.length > 1) {
+            picks.push({
+                label: `$(layers) Merged VFS Stack (${rfaPaths.length} layers)`,
+                description: (node.rfaNames || rfaPaths.map((p) => path.basename(p))).join(" -> "),
+                detail: "Combined view showing winning overrides and patched files",
+                isMerged: true
+            });
+        }
+        rfaPaths.forEach((rp, idx) => {
+            let sz = 0;
+            try { sz = fs.statSync(rp).size; } catch (_e) { /* ignore */ }
+            const role = idx === 0 ? "base layer" : `patch layer #${idx}`;
+            picks.push({
+                label: `$(package) ${path.basename(rp)}`,
+                description: `${role} · ${formatByteSize(sz)}`,
+                detail: rp,
+                isMerged: false,
+                rfaPath: rp
+            });
+        });
+
+        const picked = await vscode.window.showQuickPick(picks, {
+            title: `BF1942: Inspect Archive Layer — ${node.label}`,
+            placeHolder: "Choose an individual raw .rfa layer or the merged VFS stack..."
+        });
+        if (!picked) return;
+
+        if (picked.isMerged) {
+            await selectTargetCommand(node);
+            return;
+        }
+
+        selectedTarget = {
+            kind: "archive",
+            name: path.basename(picked.rfaPath),
+            rfaPath: picked.rfaPath,
+            rfaPaths: [picked.rfaPath],
+            rfaNames: [path.basename(picked.rfaPath)],
+            stackKey: node.stackKey || getArchiveStackKey(picked.rfaPath),
+            isSingleLayer: true,
+            modName: node.modName || "bf1942"
+        };
+        syncHeaders();
+        modChangeEmitter.fire();
+        activeLevelEmitter.fire();
+        try {
+            await vscode.commands.executeCommand("bf1942.activeLevel.focus");
+        } catch (_e) { /* best-effort */ }
     });
     const subCheckNode = vscode.commands.registerCommand("bf1942.explorerCheckLevel", async (node) => {
         if (!node) return;
@@ -1706,7 +1907,7 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         subExplorerDiagDeco, subDiagWatcher, subCtx, subActiveEd, subTextEdit,
         subSelectTarget, subSelectLevel, subRefresh, subReveal, subJumpOutline,
         subActiveLevelCheck, subActiveLevelFilter, subActiveLevelOpenVfs, subActiveLevelRevealFolder,
-        subExplorerFilterLevel, subOpenNodeVfs, subCheckNode, subRevealFolder
+        subExplorerFilterLevel, subOpenNodeVfs, subInspectArchiveLayer, subCheckNode, subRevealFolder
     );
 
     return { refresh, revealActiveFile: revealActiveFileCommand };

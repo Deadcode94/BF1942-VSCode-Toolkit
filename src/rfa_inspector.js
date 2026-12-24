@@ -1980,15 +1980,17 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         return { ok: true, payload };
     }
 
-    async function populateMergedStackPanel(panel, { levelName, modName, explicitRfas, initialFilter }) {
+    async function populateMergedStackPanel(panel, { levelName, modName, explicitRfas, initialFilter, isArchiveStack }) {
         const displayName = levelName || (explicitRfas && explicitRfas[0] ? path.basename(explicitRfas[0], ".rfa") : "Level");
+        const archiveMode = Boolean(isArchiveStack);
         const persistPayload = {
             levelName: levelName || "",
             modName: modName || "bf1942",
             explicitRfas: Array.isArray(explicitRfas) ? explicitRfas : null,
-            initialFilter: initialFilter || ""
+            initialFilter: initialFilter || "",
+            isArchiveStack: archiveMode
         };
-        const stackKey = `${(modName || "bf1942").toLowerCase()}::${displayName.toLowerCase()}`;
+        const stackKey = `${archiveMode ? "arch::" : ""}${(modName || "bf1942").toLowerCase()}::${displayName.toLowerCase()}`;
         activeMergedPanels.set(stackKey, panel);
         panel.onDidChangeViewState((ev) => {
             if (ev.webviewPanel.visible) {
@@ -2002,7 +2004,7 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                 activeMergedPanels.delete(stackKey);
             }
         });
-        panel.title = `BF1942 Level VFS: ${displayName}`;
+        panel.title = archiveMode ? `BF1942 Archive VFS: ${displayName}` : `BF1942 Level VFS: ${displayName}`;
         panel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-rfa.svg"));
         panel.webview.options = { enableScripts: true };
         panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Merging VFS archive stack for ${escapeHtml(displayName)}...</body></html>`;
@@ -2024,10 +2026,10 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                 return;
             }
             if (msg.type === "openMember" && msg.rfaPath && msg.member) {
-                const layerTag = msg.rfaName ? path.basename(msg.rfaName, ".rfa") : "LEVEL";
+                const layerTag = msg.rfaName ? path.basename(msg.rfaName, ".rfa") : (archiveMode ? (modName || "BF1942") : "LEVEL");
                 await vfsCtrl.openRfaMember(msg.rfaPath, msg.member, layerTag);
             } else if (msg.type === "previewMember" && msg.rfaPath && msg.member) {
-                const layerTag = msg.rfaName ? path.basename(msg.rfaName, ".rfa") : "LEVEL";
+                const layerTag = msg.rfaName ? path.basename(msg.rfaName, ".rfa") : (archiveMode ? (modName || "BF1942") : "LEVEL");
                 await vscode.commands.executeCommand("bf1942.previewAsset", {
                     kind: msg.kind || (/\.wav$/i.test(msg.member) ? "audio" : "image"),
                     rfaPath: msg.rfaPath,
@@ -2035,13 +2037,14 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
                     absPath: "",
                     relPath: msg.member,
                     layer: layerTag,
-                    isLevelFolder: true,
-                    levelName: displayName,
+                    isLevelFolder: !archiveMode,
+                    levelName: archiveMode ? "" : displayName,
                     modName: modName || vfsCtrl.getActiveMod() || "bf1942"
                 });
             } else if (msg.type === "compareBase" && msg.baseRfaPath && msg.baseMember && msg.rfaPath && msg.member) {
-                const leftUri = vscode.Uri.from(buildRfaUriComponents(msg.baseRfaPath, msg.baseMember, "LEVEL"));
-                const rightUri = vscode.Uri.from(buildRfaUriComponents(msg.rfaPath, msg.member, "LEVEL"));
+                const diffLayer = archiveMode ? (modName || "BF1942") : "LEVEL";
+                const leftUri = vscode.Uri.from(buildRfaUriComponents(msg.baseRfaPath, msg.baseMember, diffLayer));
+                const rightUri = vscode.Uri.from(buildRfaUriComponents(msg.rfaPath, msg.member, diffLayer));
                 const title = `${path.basename(msg.member)} (${msg.baseRfaName} <-> ${msg.rfaName})`;
                 await vscode.commands.executeCommand("vscode.diff", leftUri, rightUri, title);
             } else if (msg.type === "switchLevel") {
@@ -2091,9 +2094,10 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         );
     }
 
-    async function openMergedStackPanel({ levelName, modName, explicitRfas, initialFilter }) {
+    async function openMergedStackPanel({ levelName, modName, explicitRfas, initialFilter, isArchiveStack }) {
         const displayName = levelName || (explicitRfas && explicitRfas[0] ? path.basename(explicitRfas[0], ".rfa") : "Level");
-        const stackKey = `${(modName || "bf1942").toLowerCase()}::${displayName.toLowerCase()}`;
+        const archiveMode = Boolean(isArchiveStack);
+        const stackKey = `${archiveMode ? "arch::" : ""}${(modName || "bf1942").toLowerCase()}::${displayName.toLowerCase()}`;
         const existing = activeMergedPanels.get(stackKey);
         if (existing) {
             existing.reveal(vscode.ViewColumn.Active);
@@ -2104,11 +2108,11 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         }
         const panel = vscode.window.createWebviewPanel(
             "bf1942.levelVfsInspector",
-            `BF1942 Level VFS: ${displayName}`,
+            archiveMode ? `BF1942 Archive VFS: ${displayName}` : `BF1942 Level VFS: ${displayName}`,
             vscode.ViewColumn.Active,
             { enableScripts: true, retainContextWhenHidden: true }
         );
-        await populateMergedStackPanel(panel, { levelName, modName, explicitRfas, initialFilter });
+        await populateMergedStackPanel(panel, { levelName, modName, explicitRfas, initialFilter, isArchiveStack: archiveMode });
     }
 
     async function pickModArchiveToInspect(modFolder) {
@@ -2173,6 +2177,16 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
         if (!arg || typeof arg !== "object") return;
         if (arg.absDir && fs.existsSync(arg.absDir)) {
             await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(arg.absDir));
+            return;
+        }
+        if (Array.isArray(arg.explicitRfas) && arg.explicitRfas.length > 1) {
+            await openMergedStackPanel({
+                levelName: arg.levelName || arg.rawPath || path.basename(arg.explicitRfas[0], ".rfa"),
+                modName: arg.modName || vfsCtrl.getActiveMod() || "bf1942",
+                explicitRfas: arg.explicitRfas,
+                initialFilter: arg.filterPrefix || "",
+                isArchiveStack: !arg.isLevelFolder
+            });
             return;
         }
         if (arg.isLevelFolder && arg.levelName) {
