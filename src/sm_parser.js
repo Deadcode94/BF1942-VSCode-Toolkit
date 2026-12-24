@@ -63,10 +63,27 @@ function parseCollisionSection(buf, startOffset, sectionSize) {
         off += 8;
     }
 
+    // Parse trailing collision BSP block header (immediately follows faces table):
+    //   u32 totalFaceListCount, u32 numBspNodes, u32 bspNumFaces,
+    //   followed by bspNumFaces * 32-byte faceNormal records:
+    //     3x f32 normal (12B), u32 pad (4B), 3x u32 vertexIndices (12B), u32 materialID (4B @ +28)
+    let bspFaceNormalsStartOffset = -1;
+    let bspNumFaces = 0;
+    if (off + 12 <= endOffset) {
+        const candidateNumFaces = buf.readUInt32LE(off + 8);
+        const normalsStart = off + 12;
+        if (candidateNumFaces === numFaces && normalsStart + candidateNumFaces * 32 <= endOffset) {
+            bspFaceNormalsStartOffset = normalsStart;
+            bspNumFaces = candidateNumFaces;
+        }
+    }
+
     return {
         numVertices: numVerts,
         numTriangles: numFaces,
         facesStartOffset,
+        bspFaceNormalsStartOffset,
+        bspNumFaces,
         positions: Array.from(positions),
         indices: Array.from(indices),
         matIds: Array.from(matIds)
@@ -489,6 +506,32 @@ function patchSmCollisionMatIds(buffer, edits) {
 
     const out = Buffer.from(buffer);
     let patchedFaces = 0;
+    let patchedBspRecords = 0;
+
+    const writeFaceMatId = (col, faceIdx, newId) => {
+        const bytePos = col.facesStartOffset + faceIdx * 8 + 6;
+        if (bytePos + 2 > out.length) return false;
+        out.writeUInt16LE(newId, bytePos);
+        patchedFaces++;
+        // Also mirror the updated materialID into the BSP faceNormal record (uint32LE @ +28)
+        // after verifying its vertex indices match faces[faceIdx] so BF1942's in-game BSP queries see it!
+        if (col.bspFaceNormalsStartOffset >= 0 && faceIdx < col.bspNumFaces) {
+            const recOff = col.bspFaceNormalsStartOffset + faceIdx * 32;
+            if (recOff + 32 <= out.length) {
+                const fv0 = out.readUInt16LE(col.facesStartOffset + faceIdx * 8);
+                const fv1 = out.readUInt16LE(col.facesStartOffset + faceIdx * 8 + 2);
+                const fv2 = out.readUInt16LE(col.facesStartOffset + faceIdx * 8 + 4);
+                const bv0 = out.readUInt32LE(recOff + 16);
+                const bv1 = out.readUInt32LE(recOff + 20);
+                const bv2 = out.readUInt32LE(recOff + 24);
+                if (bv0 === fv0 && bv1 === fv1 && bv2 === fv2) {
+                    out.writeUInt32LE(newId, recOff + 28);
+                    patchedBspRecords++;
+                }
+            }
+        }
+        return true;
+    };
 
     for (const ed of (edits || [])) {
         if (!ed || typeof ed !== "object") continue;
@@ -497,11 +540,7 @@ function patchSmCollisionMatIds(buffer, edits) {
             if (!col || typeof col.facesStartOffset !== "number") continue;
             if (ed.faceIdx < 0 || ed.faceIdx >= col.numTriangles) continue;
             const newId = Math.max(0, Math.min(65535, Math.round(Number(ed.matId) || 0)));
-            const bytePos = col.facesStartOffset + ed.faceIdx * 8 + 6;
-            if (bytePos + 2 <= out.length) {
-                out.writeUInt16LE(newId, bytePos);
-                patchedFaces++;
-            }
+            writeFaceMatId(col, ed.faceIdx, newId);
         } else if (Number.isFinite(Number(ed.fromMatId)) && Number.isFinite(Number(ed.toMatId))) {
             const fromId = Math.max(0, Math.min(65535, Math.round(Number(ed.fromMatId))));
             const toId = Math.max(0, Math.min(65535, Math.round(Number(ed.toMatId))));
@@ -513,8 +552,7 @@ function patchSmCollisionMatIds(buffer, edits) {
                 for (let f = 0; f < col.numTriangles; f++) {
                     const bytePos = col.facesStartOffset + f * 8 + 6;
                     if (bytePos + 2 <= out.length && out.readUInt16LE(bytePos) === fromId) {
-                        out.writeUInt16LE(toId, bytePos);
-                        patchedFaces++;
+                        writeFaceMatId(col, f, toId);
                     }
                 }
             }
@@ -528,7 +566,7 @@ function patchSmCollisionMatIds(buffer, edits) {
     if (!verify.ok || (verify.collisionMeshes || []).length !== cols.length) {
         return { ok: false, error: "Post-patch .sm round-trip verification failed." };
     }
-    return { ok: true, buffer: out, patchedFaces };
+    return { ok: true, buffer: out, patchedFaces, patchedBspRecords };
 }
 
 /**

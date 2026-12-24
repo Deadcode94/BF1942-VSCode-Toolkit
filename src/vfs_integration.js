@@ -574,6 +574,7 @@ function findExternalSymbolLocations(symbols, lineText, charIndex) {
         { re: /^\s*ObjectTemplate\.create\s+\S+\s+(\S+)/i, reg: "object_templates", group: 1, isCreate: true },
         { re: /^\s*ObjectTemplate\.(?:active|addTemplate|(?:set)?Template|(?:set)?ProjectileTemplate)\s+(\S+)/i, reg: "object_templates", group: 1 },
         { re: /^\s*ObjectTemplate\.(?:setObjectTemplate|addArmorEffect)\s+\S+\s+(\S+)/i, reg: "object_templates", group: 1 },
+        { re: /^\s*MaterialManager\.(?:setEffectTemplate|createEffect)\s+(\S+)/i, reg: "object_templates", group: 1 },
         { re: /^\s*game\.setKit\s+\S+\s+\S+\s+(\S+)/i, reg: "object_templates", group: 1 },
         { re: /^\s*Object\.create\s+(\S+)/i, reg: "object_templates", group: 1 },
         { re: /^\s*GeometryTemplate\.create\s+\S+\s+(\S+)/i, reg: "geometry_templates", group: 1, isCreate: true },
@@ -761,6 +762,7 @@ function findExternalAssetLocation(symbols, lineText, charIndex, ctxInfo = {}) {
         { re: /^(\s*game\.(?:(?:set)?(?:LoadPicture|ServerInfoIcon)|addModServerInfoIcon)\s+)("[^"]+"|\S+)/i, kind: "menuTexture" },
         { re: /^(\s*game\.(?:set)?(?:BackgroundMusic|MenuMusicFilename|LoadMusicFilename|WinMusicFilename|LoseMusicFilename|CampaignLoseMusicFilename|DebriefingMusicFilename)\s+)("[^"]+"|\S+)/i, kind: "music" },
         { re: /^(\s*menu\.setIntroMoviePath\s+\S+\s+)("[^"]+"|\S+)/i, kind: "movie" },
+        { re: /^(\s*renderer\.playBink\s+)("[^"]+"|\S+)/i, kind: "movie" },
         { re: /^(\s*ObjectTemplate\.(?:set)?Texture\s+)("[^"]+"|\S+)/i, kind: "texture" },
         { re: /^(\s*ObjectTemplate\.set(?:CoronaTexture|FlareTexture)\s+)("[^"]+"|\S+)/i, kind: "texture" },
         { re: /^(\s*ShaderManager\.setTextureParam\s+\S+\s+)("[^"]+"|\S+)/i, kind: "texture" },
@@ -1262,7 +1264,7 @@ function findSscWavAsset(symbols, lineText, charIndex, currentRelOrFsPath = "", 
 
     const cleaned = rawPath.replace(/\\/g, "/");
     const hasRtd = /@rtd\b/i.test(cleaned);
-    const hasLang = /@lang\b/i.test(cleaned);
+    const hasLang = /@lang(?:uage)?\b/i.test(cleaned);
     const rtdRates = hasRtd ? ["44khz", "22khz", "11khz", ""] : [""];
     const langs = hasLang ? ["english", "german", "russian", "japanese", "italian", "french", ""] : [""];
 
@@ -1303,7 +1305,7 @@ function findSscWavAsset(symbols, lineText, charIndex, currentRelOrFsPath = "", 
             let expanded = cleaned
                 .replace(/^@root\/?/i, "")
                 .replace(/@rtd\/?/gi, rate ? `${rate}/` : "")
-                .replace(/@lang\/?/gi, lang ? `${lang}/` : "");
+                .replace(/@lang(?:uage)?\/?/gi, lang ? `${lang}/` : "");
             const lowExp = expanded.replace(/^\/+/, "").toLowerCase();
             pushCand(lowExp);
             const strippedLvl = lowExp.replace(/^(?:\.\.\/)*bf1942\/levels\/[^/]+\//i, "");
