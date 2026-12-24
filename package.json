@@ -2,7 +2,7 @@
     "name": "bf1942-toolkit",
     "displayName": "Battlefield 1942 Toolkit",
     "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts, sound scripts, and shaders.",
-    "version": "0.8.0",
+    "version": "0.8.1",
     "publisher": "local-dev",
     "license": "MIT",
     "engines": {
@@ -111,6 +111,11 @@
             {
                 "command": "bf1942.browseSymbols",
                 "title": "Explore: Templates & Symbols...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.inspectEntity",
+                "title": "Explore: Inspect Entity & Assets...",
                 "category": "BF1942"
             },
             {
@@ -365,6 +370,13 @@
                     "group": "1_actions@1"
                 }
             ],
+            "editor/context": [
+                {
+                    "command": "bf1942.inspectEntity",
+                    "when": "editorLangId == bf1942",
+                    "group": "navigation@1"
+                }
+            ],
             "editor/title": [
                 {
                     "command": "bf1942.checkLevel",
@@ -415,7 +427,13 @@
                 },
                 "bf1942.backupsMode": {
                     "type": "string",
-                    "enum": ["ask", "workspace", "system", "custom", "disabled"],
+                    "enum": [
+                        "ask",
+                        "workspace",
+                        "system",
+                        "custom",
+                        "disabled"
+                    ],
                     "default": "ask",
                     "description": "Backup policy when overwriting an existing .rfa in your game directory: ask on first overwrite (Git-aware), save in workspace/backup, VS Code system storage, custom folder, or disable."
                 },
@@ -433,7 +451,13 @@
                 },
                 "bf1942.operationLogMode": {
                     "type": "string",
-                    "enum": ["ask", "workspace", "system", "custom", "disabled"],
+                    "enum": [
+                        "ask",
+                        "workspace",
+                        "system",
+                        "custom",
+                        "disabled"
+                    ],
                     "default": "ask",
                     "description": "Where to write the BF1942 Toolkit persistent Operation Audit Log (packs, patches, deploys, backup restores)."
                 },

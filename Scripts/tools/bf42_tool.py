@@ -688,7 +688,7 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                 continue
             if cur_geom is not None:
                 cur_geom["end"] = line_no
-                if method_name == "file" and len(args) >= 1:
+                if method_name in ("file", "setfile") and len(args) >= 1:
                     cur_geom["mf"].append([args[0], line_no])
 
         elif cls_name == "networkableinfo":
@@ -1978,7 +1978,7 @@ class BF42Analyzer:
                                 )
                             )
 
-                    if method_name == "file" and len(args) >= 1:
+                    if method_name in ("file", "setfile") and len(args) >= 1:
                         current_geom.mesh_files.append((args[0], disp, line_no, abs_str, rfa_str, rfa_mem))
 
             elif cls_name == "networkableinfo":
@@ -2741,6 +2741,57 @@ class BF42Analyzer:
                 rlist = refs_map.get(key)
                 if rlist:
                     item["r"] = rlist
+                if rec.children:
+                    c_out: List[List[str]] = []
+                    c_seen: Set[str] = set()
+                    for c_key, _, _, rel_lbl, _, _, _ in rec.children:
+                        if c_key not in c_seen:
+                            c_seen.add(c_key)
+                            c_out.append([c_key, rel_lbl])
+                    if c_out:
+                        item["c"] = c_out
+                if rec.geometries:
+                    g_out: List[str] = []
+                    g_seen: Set[str] = set()
+                    for g_key, _, _, _, _, _ in rec.geometries:
+                        if g_key not in g_seen:
+                            g_seen.add(g_key)
+                            g_out.append(g_key)
+                    if g_out:
+                        item["g"] = g_out
+                if rec.mesh_files:
+                    m_out: List[str] = []
+                    m_seen: Set[str] = set()
+                    for mf_name, _, _, _, _, _ in rec.mesh_files:
+                        ml = mf_name.lower()
+                        if ml not in m_seen:
+                            m_seen.add(ml)
+                            m_out.append(mf_name)
+                    if m_out:
+                        item["m"] = m_out
+                if rec.sound_scripts:
+                    s_out: List[List[str]] = []
+                    s_seen: Set[Tuple[str, str]] = set()
+                    for raw_sc, _, _, src_ent in rec.sound_scripts:
+                        src_rel = src_ent.rel_path if src_ent is not None else ""
+                        sig_s = (raw_sc.lower(), src_rel)
+                        if sig_s not in s_seen:
+                            s_seen.add(sig_s)
+                            s_out.append([raw_sc, src_rel])
+                    if s_out:
+                        item["s"] = s_out
+                if rec.networkables:
+                    nt_out = list(dict.fromkeys(n_key for n_key, _, _, _, _, _ in rec.networkables))
+                    if nt_out:
+                        item["nt"] = nt_out
+                if rec.lod_selectors:
+                    ld_out = list(dict.fromkeys(l_key for l_key, _, _, _, _, _ in rec.lod_selectors))
+                    if ld_out:
+                        item["ld"] = ld_out
+                if rec.ai_templates:
+                    ai_out = list(dict.fromkeys(a_key for a_key, _, _, _, _, _ in rec.ai_templates))
+                    if ai_out:
+                        item["ai"] = ai_out
                 out[key] = item
             return out
 

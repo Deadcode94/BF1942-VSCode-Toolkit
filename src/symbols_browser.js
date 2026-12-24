@@ -43,6 +43,38 @@ function classifyLayerGroup(layer) {
     return "bf1942";
 }
 
+const VEHICLE_TYPES = new Set([
+    "playercontrolobject", "engine", "wing", "landinggear", "spring",
+    "floatingbundle", "hovercraft", "airbrake"
+]);
+const WEAPON_TYPES = new Set([
+    "handfirearms", "firearms", "kit", "projectile", "clusterprojectile",
+    "remotecontrolledobject", "supplydepot", "hook", "grapplinghook", "targetobject"
+]);
+const SOLDIER_TYPES = new Set([
+    "soldier", "animatedbundle", "animatedmesh", "skinnedmesh", "skeleton", "kitpart"
+]);
+const EFFECT_TYPES = new Set([
+    "effectbundle", "emitter", "particle", "spriteparticle", "lightsource", "particlesystem"
+]);
+const GAMEPLAY_TYPES = new Set([
+    "objectspawner", "controlpoint", "spawnpoint", "entrypoint", "camera",
+    "seatobject", "flag", "areaobject", "triggerabletarget", "overheadcamera",
+    "freecamera", "flagbase"
+]);
+
+function classifySymbolCategory(kind, typeName) {
+    if (kind === "ai" || kind === "aip" || kind === "net" || kind === "lod") return "ai";
+    const t = String(typeName || "").toLowerCase();
+    if (t.includes("lodselector")) return "ai";
+    if (VEHICLE_TYPES.has(t)) return "vehicles";
+    if (WEAPON_TYPES.has(t)) return "weapons";
+    if (SOLDIER_TYPES.has(t)) return "soldiers";
+    if (EFFECT_TYPES.has(t)) return "effects";
+    if (GAMEPLAY_TYPES.has(t)) return "gameplay";
+    return "statics";
+}
+
 /**
  * Flatten indexed bf42_tool.py symbols into a compact array for the Symbols Browser webview.
  */
@@ -80,7 +112,6 @@ function prepareSymbolsViewData(symbols, meta = {}) {
             const rfaPath = (rfaIdx >= 0 && rfaIdx < rfaTable.length) ? String(rfaTable[rfaIdx] || "") : "";
             const rfaMember = String(first[5] || "");
 
-            // Detect multi-layer overrides (e.g. LEVEL overriding MOD/BF1942, or MOD overriding BF1942)
             const distinctLayerGroups = new Set();
             for (const tup of locs) {
                 if (Array.isArray(tup) && tup[0]) {
@@ -92,16 +123,21 @@ function prepareSymbolsViewData(symbols, meta = {}) {
 
             const relPath = deriveCleanRelPath(absPath, rfaMember, modRoot, levelDir);
             const refCount = Array.isArray(rec.r) ? rec.r.length : 0;
+            const childCount = Array.isArray(rec.c) ? rec.c.length : 0;
+            const typeStr = String(rec.t || r.kindLabel);
 
             items.push({
+                id: key,
                 n: String(rec.n || key),
                 k: r.kind,
                 kl: r.kindLabel,
-                t: String(rec.t || r.kindLabel),
+                cat: classifySymbolCategory(r.kind, typeStr),
+                t: typeStr,
                 ly: layer,
                 lg: classifyLayerGroup(layer),
                 ov: isOverride ? 1 : 0,
                 rc: refCount,
+                cc: childCount,
                 p: relPath,
                 ln: line,
                 abs: absPath,
@@ -121,25 +157,30 @@ function prepareSymbolsViewData(symbols, meta = {}) {
     };
 }
 
-function buildSymbolsBrowserHtml(viewData) {
+function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
     const nonce = crypto.randomBytes(16).toString("hex");
-    const safeJson = JSON.stringify(viewData).replace(/</g, "\\u003c");
-    const envDesc = viewData.modRoot
-        ? `Unpacked Mod · ${viewData.modRoot}`
-        : `Installed Mod: ${viewData.mod}`;
-    const lvlTag = viewData.levelName ? ` · Active Level: ${viewData.levelName}` : "";
+    const safeJson = JSON.stringify({
+        mod: viewData.mod,
+        levelName: viewData.levelName,
+        totalCount: viewData.totalCount,
+        overrideCount: viewData.overrideCount,
+        items: viewData.items,
+        initialInspect: initialInspect || null
+    }).replace(/</g, "\\u003c");
+
+    const envDesc = viewData.modRoot ? `Unpacked (${viewData.modRoot})` : "Installed Mod";
+    const lvlTag = viewData.levelName ? ` · Level: ${viewData.levelName}` : "";
 
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>BF1942 Symbols Browser — ${escapeHtml(viewData.mod)}</title>
 <style nonce="${nonce}">
     html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
     body {
-        font-family: var(--vscode-font-family, system-ui, sans-serif);
+        font-family: var(--vscode-font-family);
         font-size: var(--vscode-font-size, 13px);
         color: var(--vscode-foreground);
         background: var(--vscode-editor-background);
@@ -147,175 +188,171 @@ function buildSymbolsBrowserHtml(viewData) {
         flex-direction: column;
     }
     .top {
-        padding: 12px 18px 8px;
-        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.25));
         flex: 0 0 auto;
+        padding: 10px 14px 8px 14px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.28));
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.05));
     }
     .hdr {
         display: flex;
         flex-wrap: wrap;
-        align-items: flex-start;
+        align-items: center;
         justify-content: space-between;
-        gap: 10px;
-        margin-bottom: 10px;
+        gap: 8px;
+        margin-bottom: 8px;
     }
-    h1 { font-size: 16px; margin: 0 0 3px; font-weight: 600; }
-    .meta { font-size: 11.5px; color: var(--vscode-descriptionForeground); }
-    .hdr-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-    button {
+    h1 { font-size: 15px; margin: 0; font-weight: 600; }
+    .meta { font-size: 11.5px; color: var(--vscode-descriptionForeground); margin-top: 2px; }
+    .hdr-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    button, select {
         background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2));
         color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
         border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3));
         border-radius: 3px;
         padding: 4px 9px;
         cursor: pointer;
-        font-size: 12px;
+        font-size: 11.5px;
+        font-family: inherit;
     }
-    button:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,0.34)); }
+    select {
+        background: var(--vscode-dropdown-background, var(--vscode-input-background));
+        color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
+        border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, rgba(128,128,128,0.4)));
+        padding: 4px 8px;
+        max-width: 240px;
+    }
+    button:hover { background: var(--vscode-button-secondaryHoverBackground, rgba(128,128,128,0.35)); }
     .controls {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 6px;
         align-items: center;
         margin-bottom: 7px;
     }
     input[type="search"] {
-        flex: 1 1 250px;
+        flex: 1 1 220px;
         padding: 5px 9px;
+        border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.4));
         background: var(--vscode-input-background);
         color: var(--vscode-input-foreground);
-        border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.35));
         border-radius: 3px;
-        font-size: 13px;
-        outline: none;
+        font-size: 12px;
     }
-    input[type="search"]:focus { border-color: var(--vscode-focusBorder); }
     .view-toggle {
         display: inline-flex;
         border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35));
-        border-radius: 4px;
+        border-radius: 3px;
         overflow: hidden;
     }
-    .view-btn {
-        border: none;
-        border-radius: 0;
-        padding: 4px 10px;
-        font-size: 11.5px;
-        background: transparent;
-        color: var(--vscode-descriptionForeground);
-    }
-    .view-btn + .view-btn { border-left: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35)); }
+    .view-btn { border: none; border-radius: 0; padding: 4px 9px; font-size: 11.5px; }
     .view-btn.active {
         background: var(--vscode-button-background);
         color: var(--vscode-button-foreground);
-        font-weight: 600;
     }
     .chip-row {
         display: flex;
         flex-wrap: wrap;
         gap: 5px;
         align-items: center;
-        margin-bottom: 4px;
     }
     .chip {
         padding: 2px 8px;
         border-radius: 11px;
-        font-size: 11.5px;
-        background: var(--vscode-editorWidget-background, rgba(128,128,128,0.1));
-        color: var(--vscode-foreground);
-        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.32));
-        opacity: 0.78;
+        font-size: 11px;
+        background: rgba(128,128,128,0.14);
+        border: 1px solid transparent;
     }
-    .chip:hover { opacity: 1; }
     .chip.active {
-        opacity: 1;
         background: var(--vscode-button-background);
         color: var(--vscode-button-foreground);
-        border-color: var(--vscode-button-background);
-        font-weight: 600;
     }
     .chip-ov.active {
-        background: rgba(210, 153, 34, 0.22);
-        border-color: rgba(210, 153, 34, 0.65);
-        color: var(--vscode-editorWarning-foreground, #d29922);
+        background: rgba(204, 167, 0, 0.25);
+        color: var(--vscode-editorWarning-foreground, #cca700);
+        border-color: rgba(204, 167, 0, 0.55);
     }
     .chip-sep {
         width: 1px;
-        height: 16px;
+        height: 14px;
         background: var(--vscode-panel-border, rgba(128,128,128,0.35));
-        margin: 0 3px;
+        margin: 0 2px;
     }
     .count-bar {
-        padding: 5px 18px;
-        font-size: 11.5px;
-        color: var(--vscode-descriptionForeground);
-        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.15));
         flex: 0 0 auto;
+        padding: 4px 14px;
+        font-size: 11px;
+        color: var(--vscode-descriptionForeground);
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.18));
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    .main-split {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        overflow: hidden;
     }
     #tree-scroll {
         flex: 1 1 auto;
-        min-height: 0;
+        min-width: 260px;
         overflow-y: auto;
-        padding: 4px 10px 28px;
+        padding: 4px 10px 18px 10px;
     }
-    table {
-        width: 100%;
-        border-collapse: collapse;
-        font-family: var(--vscode-editor-font-family, monospace);
-        font-size: 12px;
-    }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
     td {
-        padding: 4px 8px;
-        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.12));
+        padding: 4px 6px;
+        border-bottom: 1px solid rgba(128,128,128,0.10);
         vertical-align: middle;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
     tr.node-row {
         cursor: pointer;
         user-select: none;
-        background: var(--vscode-sideBar-background, rgba(128,128,128,0.05));
+        background: rgba(128,128,128,0.06);
     }
-    tr.node-row:hover { background: var(--vscode-list-hoverBackground); }
+    tr.node-row:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.15)); }
+    .node-cell { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; }
+    .chev { display: inline-block; width: 12px; text-align: center; font-size: 10px; color: var(--vscode-descriptionForeground); }
+    .node-title { font-family: var(--vscode-editor-font-family, monospace); }
+    .node-cnt { font-size: 11px; font-weight: normal; color: var(--vscode-descriptionForeground); }
     tr.sym-row { cursor: pointer; }
-    tr.sym-row:hover { background: var(--vscode-list-hoverBackground); }
-    .node-cell { display: flex; align-items: center; gap: 6px; }
-    .chev { display: inline-block; width: 12px; font-size: 10px; opacity: 0.78; text-align: center; flex: 0 0 auto; }
-    .node-title { font-weight: 600; }
-    .node-cnt { font-family: var(--vscode-font-family, sans-serif); font-size: 11px; color: var(--vscode-descriptionForeground); margin-left: 4px; }
-    .sym-name { font-weight: 600; color: var(--vscode-textLink-foreground, #3794ff); }
+    tr.sym-row:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.14)); }
+    tr.sym-row.selected { background: var(--vscode-list-activeSelectionBackground, rgba(55, 148, 255, 0.22)); }
+    .sym-name {
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 12px;
+        color: var(--vscode-textLink-foreground, #3794ff);
+    }
     .type-pill {
         display: inline-block;
-        padding: 0 6px;
+        margin-left: 6px;
+        padding: 0 5px;
         border-radius: 3px;
         font-size: 10.5px;
-        background: var(--vscode-badge-background, rgba(128,128,128,0.22));
-        color: var(--vscode-badge-foreground, var(--vscode-foreground));
-        margin-left: 7px;
-        opacity: 0.9;
+        background: rgba(128,128,128,0.16);
+        color: var(--vscode-descriptionForeground);
     }
     .ov-pill {
         display: inline-block;
+        margin-left: 5px;
         padding: 0 5px;
         border-radius: 3px;
         font-size: 10px;
-        margin-left: 6px;
-        background: rgba(210, 153, 34, 0.18);
-        border: 1px solid rgba(210, 153, 34, 0.45);
-        color: var(--vscode-editorWarning-foreground, #d29922);
         font-weight: 600;
+        background: rgba(204, 167, 0, 0.22);
+        color: var(--vscode-editorWarning-foreground, #cca700);
     }
     .col-meta {
-        white-space: nowrap;
-        width: 1%;
-        text-align: right;
+        width: 32%;
         font-size: 11px;
         color: var(--vscode-descriptionForeground);
-    }
-    .col-layer {
-        white-space: nowrap;
-        width: 1%;
+        font-family: var(--vscode-editor-font-family, monospace);
         text-align: right;
-        font-size: 11px;
     }
+    .col-layer { width: 108px; text-align: right; }
     .ly-badge {
         display: inline-block;
         padding: 1px 6px;
@@ -326,15 +363,152 @@ function buildSymbolsBrowserHtml(viewData) {
     }
     .ly-level { background: rgba(63, 185, 80, 0.16); color: var(--vscode-testing-iconPassed, #3fb950); }
     .ly-mod { background: rgba(55, 148, 255, 0.16); color: var(--vscode-textLink-foreground, #3794ff); }
+    .jump-mini {
+        margin-left: 5px;
+        padding: 0 5px;
+        font-size: 10.5px;
+        opacity: 0.72;
+    }
+    .jump-mini:hover { opacity: 1; }
     .more-row td { text-align: center; padding: 6px; }
     .empty { padding: 28px; text-align: center; color: var(--vscode-descriptionForeground); }
+
+    /* Right-hand Entity & Asset Inspector Drawer */
+    #inspector {
+        flex: 0 0 43%;
+        min-width: 340px;
+        max-width: 640px;
+        border-left: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35));
+        background: var(--vscode-sideBar-background, rgba(128,128,128,0.04));
+        display: none;
+        flex-direction: column;
+        overflow: hidden;
+    }
+    #inspector.open { display: flex; }
+    .insp-hdr {
+        flex: 0 0 auto;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.28));
+        background: rgba(128,128,128,0.06);
+    }
+    .insp-title-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+    }
+    .insp-title {
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 14px;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .insp-btns { display: flex; gap: 5px; flex: 0 0 auto; }
+    .insp-sub {
+        margin-top: 4px;
+        font-size: 11px;
+        color: var(--vscode-descriptionForeground);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        align-items: center;
+    }
+    .insp-body {
+        flex: 1 1 auto;
+        overflow-y: auto;
+        padding: 8px 12px 20px 12px;
+    }
+    .insp-loading {
+        padding: 28px 12px;
+        text-align: center;
+        color: var(--vscode-descriptionForeground);
+    }
+    details.insp-sec {
+        margin-bottom: 10px;
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.22));
+        border-radius: 4px;
+        background: var(--vscode-editor-background);
+    }
+    details.insp-sec > summary {
+        cursor: pointer;
+        user-select: none;
+        padding: 6px 9px;
+        font-weight: 600;
+        font-size: 12px;
+        background: rgba(128,128,128,0.07);
+        border-bottom: 1px solid transparent;
+    }
+    details.insp-sec[open] > summary {
+        border-bottom-color: var(--vscode-panel-border, rgba(128,128,128,0.18));
+    }
+    .insp-list { padding: 4px 6px; }
+    .insp-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 6px;
+        border-radius: 3px;
+        font-size: 11.5px;
+        cursor: pointer;
+    }
+    .insp-item:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.14)); }
+    .insp-item.missing { opacity: 0.68; cursor: default; }
+    .insp-item-main {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-family: var(--vscode-editor-font-family, monospace);
+    }
+    .insp-item-meta {
+        flex: 0 0 auto;
+        font-size: 10.5px;
+        color: var(--vscode-descriptionForeground);
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+    }
+    .tag-miss {
+        padding: 0 4px;
+        border-radius: 3px;
+        font-size: 9.5px;
+        font-weight: 600;
+        background: rgba(241, 76, 76, 0.2);
+        color: var(--vscode-errorForeground, #f14c4c);
+    }
+    .tag-act {
+        padding: 1px 5px;
+        border-radius: 3px;
+        font-size: 10px;
+        background: rgba(55, 148, 255, 0.16);
+        color: var(--vscode-textLink-foreground, #3794ff);
+    }
+    .hier-node {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 3px 6px;
+        border-radius: 3px;
+        font-size: 11.5px;
+        cursor: pointer;
+    }
+    .hier-node:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.14)); }
+    .hier-rel {
+        font-size: 10px;
+        color: var(--vscode-descriptionForeground);
+        margin-right: 4px;
+    }
 </style>
 </head>
 <body>
 <div class="top">
     <div class="hdr">
         <div>
-            <h1>BF1942 Symbols Browser &mdash; <code>${escapeHtml(viewData.mod)}</code></h1>
+            <h1>BF1942 Symbols &amp; Entity Browser &mdash; <code>${escapeHtml(viewData.mod)}</code></h1>
             <div class="meta">${escapeHtml(envDesc)}${escapeHtml(lvlTag)} &middot; ${viewData.totalCount.toLocaleString()} indexed symbol(s)${viewData.overrideCount > 0 ? ` &middot; ${viewData.overrideCount.toLocaleString()} multi-layer override(s)` : ""}</div>
         </div>
         <div class="hdr-actions">
@@ -344,7 +518,10 @@ function buildSymbolsBrowserHtml(viewData) {
         </div>
     </div>
     <div class="controls">
-        <input id="search" type="search" placeholder="Search symbol name, type (e.g. PlayerControlObject, FireArms, StandardMesh), folder, or file..." />
+        <input id="search" type="search" placeholder="Search symbol name, type (e.g. PlayerControlObject, Bundle, FireArms), folder, or file..." />
+        <select id="type-filter" title="Filter by exact template subtype (e.g. Bundle, PlayerControlObject, FireArms)">
+            <option value="all">All Types</option>
+        </select>
         <div class="view-toggle" id="group-toggle" role="group" aria-label="Group symbols by">
             <button class="view-btn active" data-group="type" title="Group by ObjectTemplate / GeometryTemplate / subtype">By Type</button>
             <button class="view-btn" data-group="layer" title="Group by VFS layer (LEVEL -> MOD -> BF1942)">By Layer</button>
@@ -352,12 +529,14 @@ function buildSymbolsBrowserHtml(viewData) {
         </div>
     </div>
     <div class="chip-row" id="kind-chips">
-        <button class="chip active" data-kind="all">All <span id="kcnt-all"></span></button>
-        <button class="chip" data-kind="obj">ObjectTemplate <span id="kcnt-obj"></span></button>
-        <button class="chip" data-kind="geom">GeometryTemplate <span id="kcnt-geom"></span></button>
-        <button class="chip" data-kind="net">Networkable <span id="kcnt-net"></span></button>
-        <button class="chip" data-kind="lod">LodSelector <span id="kcnt-lod"></span></button>
-        <button class="chip" data-kind="ai">AI <span id="kcnt-ai"></span></button>
+        <button class="chip active" data-cat="all">All <span id="ccnt-all"></span></button>
+        <button class="chip" data-cat="vehicles" title="PlayerControlObject, Engine, Wing, Spring, LandingGear, FloatingBundle">Vehicles <span id="ccnt-vehicles"></span></button>
+        <button class="chip" data-cat="weapons" title="HandFireArms, FireArms, Kit, Projectile, SupplyDepot">Weapons &amp; Kits <span id="ccnt-weapons"></span></button>
+        <button class="chip" data-cat="soldiers" title="Soldier, AnimatedBundle, AnimatedMesh, SkinnedMesh">Soldiers <span id="ccnt-soldiers"></span></button>
+        <button class="chip" data-cat="statics" title="SimpleObject, Bundle, RotationalBundle, DestroyableObject, StandardMesh, TreeMesh">Statics &amp; Parts <span id="ccnt-statics"></span></button>
+        <button class="chip" data-cat="effects" title="EffectBundle, Emitter, Particle, LightSource">Effects <span id="ccnt-effects"></span></button>
+        <button class="chip" data-cat="gameplay" title="ObjectSpawner, ControlPoint, SpawnPoint, EntryPoint, Camera, SeatObject, Flag">Gameplay <span id="ccnt-gameplay"></span></button>
+        <button class="chip" data-cat="ai" title="aiTemplate, aiTemplatePlugIn, NetworkableInfo, LodSelectorTemplate">AI &amp; Network <span id="ccnt-ai"></span></button>
         <span class="chip-sep" aria-hidden="true"></span>
         <button class="chip active" data-layer="all">All Layers</button>
         <button class="chip" data-layer="level">Level</button>
@@ -366,9 +545,28 @@ function buildSymbolsBrowserHtml(viewData) {
         <button class="chip chip-ov" id="chip-ov" title="Show only symbols that override a lower layer (e.g. Level/Mod overriding vanilla BF1942)">Overrides (${viewData.overrideCount})</button>
     </div>
 </div>
-<div class="count-bar" id="count-bar"></div>
-<div id="tree-scroll">
-    <table><tbody id="rows"></tbody></table>
+<div class="count-bar">
+    <span id="count-bar"></span>
+    <span>Click row: Inspect entity &amp; assets &middot; Double-click / ↗: Open definition</span>
+</div>
+<div class="main-split">
+    <div id="tree-scroll">
+        <table><tbody id="rows"></tbody></table>
+    </div>
+    <aside id="inspector" aria-label="Entity and Asset Inspector">
+        <div class="insp-hdr">
+            <div class="insp-title-row">
+                <div class="insp-title" id="insp-title">Entity Inspector</div>
+                <div class="insp-btns">
+                    <button id="insp-back" style="display:none" title="Back to previous entity">&larr; Back</button>
+                    <button id="insp-jump" style="display:none" title="Open definition in editor">Open Def &nearr;</button>
+                    <button id="insp-close" title="Close Entity Inspector">&times;</button>
+                </div>
+            </div>
+            <div class="insp-sub" id="insp-sub"></div>
+        </div>
+        <div class="insp-body" id="insp-body"></div>
+    </aside>
 </div>
 <script nonce="${nonce}">
 (function () {
@@ -379,9 +577,17 @@ function buildSymbolsBrowserHtml(viewData) {
     const rowsEl = document.getElementById("rows");
     const countEl = document.getElementById("count-bar");
     const searchEl = document.getElementById("search");
+    const typeFilterEl = document.getElementById("type-filter");
+    const inspEl = document.getElementById("inspector");
+    const inspTitleEl = document.getElementById("insp-title");
+    const inspSubEl = document.getElementById("insp-sub");
+    const inspBodyEl = document.getElementById("insp-body");
+    const inspBackBtn = document.getElementById("insp-back");
+    const inspJumpBtn = document.getElementById("insp-jump");
 
     let groupBy = "type"; // "type" | "layer" | "folder"
-    let activeKind = "all";
+    let activeCat = "all";
+    let activeType = "all";
     let activeLayer = "all";
     let onlyOverrides = false;
     let expandedNodes = new Set();
@@ -396,11 +602,17 @@ function buildSymbolsBrowserHtml(viewData) {
     let scrollLockUntil = 0;
     let lastUserScrollAt = 0;
 
+    let selectedKey = "";
+    let selectedKind = "";
+    let currentInspLoc = null;
+    let inspReqId = 0;
+    const inspHistory = [];
+
     function saveUiState() {
         try {
             const prev = vscode.getState() || {};
             vscode.setState(Object.assign({}, prev, {
-                groupBy, activeKind, activeLayer, onlyOverrides,
+                groupBy, activeCat, activeType, activeLayer, onlyOverrides,
                 search: searchEl.value || "",
                 hasCustomExpand,
                 expandedNodes: Array.from(expandedNodes),
@@ -426,7 +638,8 @@ function buildSymbolsBrowserHtml(viewData) {
         const prev = vscode.getState();
         if (prev && typeof prev === "object") {
             if (prev.groupBy === "folder" || prev.groupBy === "type" || prev.groupBy === "layer") groupBy = prev.groupBy;
-            if (typeof prev.activeKind === "string") activeKind = prev.activeKind;
+            if (typeof prev.activeCat === "string") activeCat = prev.activeCat;
+            if (typeof prev.activeType === "string") activeType = prev.activeType;
             if (typeof prev.activeLayer === "string") activeLayer = prev.activeLayer;
             if (typeof prev.onlyOverrides === "boolean") onlyOverrides = prev.onlyOverrides;
             if (typeof prev.search === "string") searchEl.value = prev.search;
@@ -439,32 +652,397 @@ function buildSymbolsBrowserHtml(viewData) {
         }
     } catch (_e) {}
 
-    // Count symbols by kind
-    const kCounts = { all: ALL.length, obj: 0, geom: 0, net: 0, lod: 0, ai: 0 };
+    // Category counts
+    const cCounts = { all: ALL.length, vehicles: 0, weapons: 0, soldiers: 0, statics: 0, effects: 0, gameplay: 0, ai: 0 };
     for (const s of ALL) {
-        if (s.k === "obj") kCounts.obj++;
-        else if (s.k === "geom") kCounts.geom++;
-        else if (s.k === "net") kCounts.net++;
-        else if (s.k === "lod") kCounts.lod++;
-        else kCounts.ai++;
+        if (cCounts[s.cat] !== undefined) cCounts[s.cat]++;
     }
-    for (const k of Object.keys(kCounts)) {
-        const el = document.getElementById("kcnt-" + k);
-        if (el) el.textContent = "(" + kCounts[k].toLocaleString() + ")";
+    for (const c of Object.keys(cCounts)) {
+        const el = document.getElementById("ccnt-" + c);
+        if (el) el.textContent = "(" + cCounts[c].toLocaleString() + ")";
+    }
+
+    function rebuildTypeDropdown() {
+        const counts = new Map();
+        for (const s of ALL) {
+            if (activeCat !== "all" && s.cat !== activeCat) continue;
+            if (activeLayer !== "all" && s.lg !== activeLayer) continue;
+            if (onlyOverrides && !s.ov) continue;
+            counts.set(s.t, (counts.get(s.t) || 0) + 1);
+        }
+        const sorted = Array.from(counts.entries()).sort((a, b) => (b[1] - a[1]) || a[0].toLowerCase().localeCompare(b[0].toLowerCase()));
+        if (activeType !== "all" && !counts.has(activeType)) {
+            activeType = "all";
+        }
+        typeFilterEl.innerHTML = "";
+        const optAll = document.createElement("option");
+        optAll.value = "all";
+        optAll.textContent = "All Types (" + sorted.length + ")";
+        typeFilterEl.appendChild(optAll);
+        for (const [tName, cnt] of sorted) {
+            const o = document.createElement("option");
+            o.value = tName;
+            o.textContent = tName + " (" + cnt.toLocaleString() + ")";
+            typeFilterEl.appendChild(o);
+        }
+        typeFilterEl.value = activeType;
     }
 
     function syncControls() {
         for (const b of document.querySelectorAll(".view-btn[data-group]")) {
             b.classList.toggle("active", b.getAttribute("data-group") === groupBy);
         }
-        for (const c of document.querySelectorAll(".chip[data-kind]")) {
-            c.classList.toggle("active", c.getAttribute("data-kind") === activeKind);
+        for (const c of document.querySelectorAll(".chip[data-cat]")) {
+            c.classList.toggle("active", c.getAttribute("data-cat") === activeCat);
         }
         for (const c of document.querySelectorAll(".chip[data-layer]")) {
             c.classList.toggle("active", c.getAttribute("data-layer") === activeLayer);
         }
         const ovEl = document.getElementById("chip-ov");
         if (ovEl) ovEl.classList.toggle("active", onlyOverrides);
+    }
+
+    function openSymbolDef(loc) {
+        if (!loc) return;
+        savedScrollY = scrollWrap.scrollTop || savedScrollY;
+        scrollLockUntil = Date.now() + 700;
+        saveUiState();
+        vscode.postMessage({
+            type: "openSymbol",
+            absPath: loc.absPath || loc.abs || "",
+            rfaPath: loc.rfaPath || loc.rfa || "",
+            rfaMember: loc.rfaMember || loc.mem || "",
+            layer: loc.layer || loc.ly || "",
+            line: loc.line || loc.ln || 1
+        });
+    }
+
+    function requestInspect(kind, key, pushHistory = true) {
+        if (!key) return;
+        if (pushHistory && selectedKey && (selectedKey !== key || selectedKind !== kind)) {
+            inspHistory.push({ kind: selectedKind, key: selectedKey });
+            if (inspHistory.length > 25) inspHistory.shift();
+        }
+        selectedKind = kind || "obj";
+        selectedKey = String(key).toLowerCase();
+        inspBackBtn.style.display = inspHistory.length > 0 ? "" : "none";
+        inspJumpBtn.style.display = "none";
+        currentInspLoc = null;
+        inspEl.classList.add("open");
+        inspTitleEl.textContent = key;
+        inspSubEl.textContent = "Resolving entity hierarchy & assets...";
+        inspBodyEl.innerHTML = '<div class="insp-loading">Scanning scripts, meshes, shaders, textures, and sounds...</div>';
+        const reqId = ++inspReqId;
+        vscode.postMessage({ type: "inspectEntity", reqId, kind: selectedKind, key: selectedKey });
+        highlightSelectedRow();
+    }
+
+    function highlightSelectedRow() {
+        for (const tr of rowsEl.querySelectorAll("tr.sym-row.selected")) {
+            tr.classList.remove("selected");
+        }
+        if (!selectedKey) return;
+        const hit = rowsEl.querySelector('tr.sym-row[data-key="' + CSS.escape(selectedKind + ":" + selectedKey) + '"]');
+        if (hit) hit.classList.add("selected");
+    }
+
+    function makeSection(title, count, openByDefault, bodyEl) {
+        const det = document.createElement("details");
+        det.className = "insp-sec";
+        if (openByDefault) det.open = true;
+        const sum = document.createElement("summary");
+        sum.textContent = title + " (" + count + ")";
+        det.appendChild(sum);
+        det.appendChild(bodyEl);
+        return det;
+    }
+
+    function renderInspectorData(res) {
+        inspBodyEl.innerHTML = "";
+        if (!res || !res.ok) {
+            inspSubEl.textContent = "";
+            inspBodyEl.innerHTML = '<div class="insp-loading">' + String((res && res.error) || "Could not inspect symbol.").replace(/</g, "&lt;") + '</div>';
+            return;
+        }
+        const ent = res.entity || {};
+        inspTitleEl.textContent = ent.name || selectedKey;
+        currentInspLoc = ent.loc || null;
+        inspJumpBtn.style.display = currentInspLoc ? "" : "none";
+
+        inspSubEl.innerHTML = "";
+        const tp = document.createElement("span");
+        tp.className = "type-pill";
+        tp.style.marginLeft = "0";
+        tp.textContent = ent.type || ent.kind || "";
+        inspSubEl.appendChild(tp);
+        if (ent.layer) {
+            const lb = document.createElement("span");
+            lb.className = "ly-badge" + (ent.layer === "LEVEL" ? " ly-level" : (ent.layer.startsWith("MOD") ? " ly-mod" : ""));
+            lb.textContent = ent.layer;
+            inspSubEl.appendChild(lb);
+        }
+        const sumTxt = document.createElement("span");
+        const parts = [];
+        if ((res.scripts || []).length) parts.push(res.scripts.length + " scripts");
+        if ((res.meshes || []).length) parts.push(res.meshes.length + " meshes");
+        if ((res.textures || []).length) parts.push(res.textures.length + " textures");
+        if ((res.sounds || []).length) parts.push(res.sounds.length + " sounds");
+        if ((res.animations || []).length) parts.push(res.animations.length + " anims");
+        sumTxt.textContent = parts.join(" · ");
+        inspSubEl.appendChild(sumTxt);
+
+        // 1. Component Hierarchy
+        if (res.hierarchy && (res.hierarchy.children || []).length > 0) {
+            const hWrap = document.createElement("div");
+            hWrap.className = "insp-list";
+            let totalNodes = 0;
+            function walkH(node, depth) {
+                totalNodes++;
+                const row = document.createElement("div");
+                row.className = "hier-node" + (node.missing ? " missing" : "");
+                row.style.paddingLeft = (6 + depth * 14) + "px";
+                const left = document.createElement("span");
+                left.className = "insp-item-main";
+                if (depth > 0 && node.relation) {
+                    const rel = document.createElement("span");
+                    rel.className = "hier-rel";
+                    rel.textContent = node.relation + " → ";
+                    left.appendChild(rel);
+                }
+                const nm = document.createElement("span");
+                nm.className = node.missing ? "" : "sym-name";
+                nm.textContent = node.name;
+                left.appendChild(nm);
+                if (node.type) {
+                    const t = document.createElement("span");
+                    t.className = "type-pill";
+                    t.textContent = node.type;
+                    left.appendChild(t);
+                }
+                row.appendChild(left);
+
+                const right = document.createElement("span");
+                right.className = "insp-item-meta";
+                if (node.missing) {
+                    const ms = document.createElement("span");
+                    ms.className = "tag-miss";
+                    ms.textContent = "MISSING";
+                    right.appendChild(ms);
+                } else {
+                    if (node.cycle) right.textContent = "(cycle)";
+                    if (node.loc) {
+                        const jb = document.createElement("button");
+                        jb.className = "jump-mini";
+                        jb.textContent = "↗";
+                        jb.title = "Open definition in editor";
+                        jb.addEventListener("click", (ev) => { ev.stopPropagation(); openSymbolDef(node.loc); });
+                        right.appendChild(jb);
+                    }
+                    row.addEventListener("click", () => {
+                        if (node.key !== selectedKey) requestInspect("obj", node.key, true);
+                        else if (node.loc) openSymbolDef(node.loc);
+                    });
+                }
+                row.appendChild(right);
+                hWrap.appendChild(row);
+                for (const ch of (node.children || [])) walkH(ch, depth + 1);
+            }
+            walkH(res.hierarchy, 0);
+            inspBodyEl.appendChild(makeSection("Component Hierarchy", totalNodes, true, hWrap));
+        }
+
+        // 2. Scripts (.con / .inc)
+        if ((res.scripts || []).length > 0) {
+            const list = document.createElement("div");
+            list.className = "insp-list";
+            for (const s of res.scripts) {
+                const row = document.createElement("div");
+                row.className = "insp-item";
+                row.title = s.label + ":" + s.line + " (" + s.templateName + ")";
+                const left = document.createElement("span");
+                left.className = "insp-item-main";
+                left.textContent = "📄 " + s.label + ":" + s.line;
+                const right = document.createElement("span");
+                right.className = "insp-item-meta";
+                right.textContent = s.templateName + " (" + s.action + ")";
+                row.appendChild(left);
+                row.appendChild(right);
+                row.addEventListener("click", () => openSymbolDef(s));
+                list.appendChild(row);
+            }
+            inspBodyEl.appendChild(makeSection("Scripts (.con / .inc)", res.scripts.length, true, list));
+        }
+
+        // 3. 3D Meshes & .rs Shaders
+        const meshShaderCount = (res.meshes || []).length + (res.shaders || []).length;
+        if (meshShaderCount > 0) {
+            const list = document.createElement("div");
+            list.className = "insp-list";
+            for (const m of (res.meshes || [])) {
+                const row = document.createElement("div");
+                row.className = "insp-item" + (m.missing ? " missing" : "");
+                row.title = (m.rfaMember || m.absPath || m.rawPath) + " (" + m.geomName + ")";
+                const left = document.createElement("span");
+                left.className = "insp-item-main";
+                left.textContent = "🧊 " + m.name;
+                const right = document.createElement("span");
+                right.className = "insp-item-meta";
+                if (m.missing) {
+                    const ms = document.createElement("span");
+                    ms.className = "tag-miss";
+                    ms.textContent = "MISSING";
+                    right.appendChild(ms);
+                } else if (m.isSm) {
+                    const act = document.createElement("span");
+                    act.className = "tag-act";
+                    act.textContent = "3D Preview";
+                    right.appendChild(act);
+                    row.addEventListener("click", () => vscode.postMessage({ type: "previewAsset", kind: "mesh", ...m }));
+                }
+                row.appendChild(left);
+                row.appendChild(right);
+                list.appendChild(row);
+            }
+            for (const sh of (res.shaders || [])) {
+                const row = document.createElement("div");
+                row.className = "insp-item";
+                row.title = sh.rfaMember || sh.absPath || sh.name;
+                const left = document.createElement("span");
+                left.className = "insp-item-main";
+                left.textContent = "🎨 " + sh.name;
+                const right = document.createElement("span");
+                right.className = "insp-item-meta";
+                right.textContent = "shader";
+                row.appendChild(left);
+                row.appendChild(right);
+                row.addEventListener("click", () => openSymbolDef(sh));
+                list.appendChild(row);
+            }
+            inspBodyEl.appendChild(makeSection("Meshes & Shaders (.sm / .tm / .rs)", meshShaderCount, true, list));
+        }
+
+        // 4. Textures (.dds / .tga)
+        if ((res.textures || []).length > 0) {
+            const list = document.createElement("div");
+            list.className = "insp-list";
+            for (const t of res.textures) {
+                const row = document.createElement("div");
+                row.className = "insp-item" + (t.missing ? " missing" : "");
+                row.title = t.rfaMember || t.absPath || t.rawPath;
+                const left = document.createElement("span");
+                left.className = "insp-item-main";
+                left.textContent = "🖼️ " + t.name;
+                const right = document.createElement("span");
+                right.className = "insp-item-meta";
+                if (t.missing) {
+                    const ms = document.createElement("span");
+                    ms.className = "tag-miss";
+                    ms.textContent = "MISSING";
+                    right.appendChild(ms);
+                } else {
+                    const act = document.createElement("span");
+                    act.className = "tag-act";
+                    act.textContent = "Preview";
+                    right.appendChild(act);
+                    row.addEventListener("click", () => vscode.postMessage({ type: "previewAsset", kind: "image", ...t }));
+                }
+                row.appendChild(left);
+                row.appendChild(right);
+                list.appendChild(row);
+            }
+            inspBodyEl.appendChild(makeSection("Textures (.dds / .tga)", res.textures.length, true, list));
+        }
+
+        // 5. Sounds (.ssc & .wav)
+        const sndCount = (res.soundScripts || []).length + (res.sounds || []).length;
+        if (sndCount > 0) {
+            const list = document.createElement("div");
+            list.className = "insp-list";
+            for (const sc of (res.soundScripts || [])) {
+                const row = document.createElement("div");
+                row.className = "insp-item" + (sc.missing ? " missing" : "");
+                row.title = sc.rfaMember || sc.absPath || sc.rawPath;
+                const left = document.createElement("span");
+                left.className = "insp-item-main";
+                left.textContent = "📜 " + sc.name;
+                const right = document.createElement("span");
+                right.className = "insp-item-meta";
+                right.textContent = sc.missing ? "MISSING" : ".ssc";
+                if (!sc.missing) row.addEventListener("click", () => openSymbolDef(sc));
+                row.appendChild(left);
+                row.appendChild(right);
+                list.appendChild(row);
+            }
+            for (const w of (res.sounds || [])) {
+                const row = document.createElement("div");
+                row.className = "insp-item" + (w.missing ? " missing" : "");
+                row.title = w.rfaMember || w.absPath || w.rawPath;
+                const left = document.createElement("span");
+                left.className = "insp-item-main";
+                left.textContent = "🔊 " + w.name;
+                const right = document.createElement("span");
+                right.className = "insp-item-meta";
+                if (w.missing) {
+                    const ms = document.createElement("span");
+                    ms.className = "tag-miss";
+                    ms.textContent = "MISSING";
+                    right.appendChild(ms);
+                } else {
+                    const act = document.createElement("span");
+                    act.className = "tag-act";
+                    act.textContent = "Play";
+                    right.appendChild(act);
+                    row.addEventListener("click", () => vscode.postMessage({ type: "previewAsset", kind: "audio", ...w }));
+                }
+                row.appendChild(left);
+                row.appendChild(right);
+                list.appendChild(row);
+            }
+            inspBodyEl.appendChild(makeSection("Sounds (.ssc / .wav)", sndCount, false, list));
+        }
+
+        // 6. Animations & Skeletons (.ske / .skn / .baf)
+        if ((res.animations || []).length > 0) {
+            const list = document.createElement("div");
+            list.className = "insp-list";
+            for (const a of res.animations) {
+                const row = document.createElement("div");
+                row.className = "insp-item" + (a.missing ? " missing" : "");
+                row.title = a.rfaMember || a.absPath || a.rawPath;
+                const left = document.createElement("span");
+                left.className = "insp-item-main";
+                left.textContent = "🦴 " + a.name;
+                const right = document.createElement("span");
+                right.className = "insp-item-meta";
+                right.textContent = a.missing ? "MISSING" : (a.layer || a.geomType || "");
+                row.appendChild(left);
+                row.appendChild(right);
+                list.appendChild(row);
+            }
+            inspBodyEl.appendChild(makeSection("Animations & Skeletons (.ske / .skn / .baf)", res.animations.length, false, list));
+        }
+
+        // 7. Used By (Reverse references)
+        if ((res.usedBy || []).length > 0) {
+            const list = document.createElement("div");
+            list.className = "insp-list";
+            for (const u of res.usedBy) {
+                const row = document.createElement("div");
+                row.className = "insp-item";
+                row.title = u.label + ":" + u.line;
+                const left = document.createElement("span");
+                left.className = "insp-item-main";
+                left.textContent = "↳ " + u.label + ":" + u.line;
+                row.appendChild(left);
+                row.addEventListener("click", () => openSymbolDef(u));
+                list.appendChild(row);
+            }
+            inspBodyEl.appendChild(makeSection("Used By (References)", res.usedBy.length, false, list));
+        }
+
+        if (inspBodyEl.childNodes.length === 0) {
+            inspBodyEl.innerHTML = '<div class="insp-loading">No linked scripts or external assets found for this symbol.</div>';
+        }
     }
 
     const markUserScroll = () => { lastUserScrollAt = Date.now(); };
@@ -495,6 +1073,12 @@ function buildSymbolsBrowserHtml(viewData) {
         } else if (m.type === "restoreScroll") {
             isPanelHidden = false;
             restoreScroll();
+        } else if (m.type === "inspectResult") {
+            if (m.reqId === inspReqId) {
+                renderInspectorData(m.result);
+            }
+        } else if (m.type === "inspectTarget" && m.key) {
+            requestInspect(m.kind || "obj", m.key, true);
         }
     });
 
@@ -504,11 +1088,8 @@ function buildSymbolsBrowserHtml(viewData) {
         const out = [];
         for (let i = 0; i < ALL.length; i++) {
             const s = ALL[i];
-            if (activeKind !== "all") {
-                if (activeKind === "ai") {
-                    if (s.k !== "ai" && s.k !== "aip") continue;
-                } else if (s.k !== activeKind) continue;
-            }
+            if (activeCat !== "all" && s.cat !== activeCat) continue;
+            if (activeType !== "all" && s.t !== activeType) continue;
             if (activeLayer !== "all" && s.lg !== activeLayer) continue;
             if (onlyOverrides && !s.ov) continue;
             if (terms.length > 0) {
@@ -580,67 +1161,49 @@ function buildSymbolsBrowserHtml(viewData) {
 
     function buildTypeTree(items) {
         const root = { key: "type", name: "", children: [], items: [], count: items.length };
-        const byKind = new Map();
+        const byType = new Map();
         for (const s of items) {
-            let kNode = byKind.get(s.kl);
-            if (!kNode) {
-                kNode = { key: "type:" + s.kl.toLowerCase(), name: s.kl, icon: "🧩", subMap: new Map(), items: [], count: 0 };
-                byKind.set(s.kl, kNode);
+            const tName = s.t || s.kl;
+            let tNode = byType.get(tName.toLowerCase());
+            if (!tNode) {
+                tNode = { key: "type:" + tName.toLowerCase(), name: tName, icon: "🏷️", children: [], items: [], count: 0 };
+                byType.set(tName.toLowerCase(), tNode);
             }
-            kNode.count++;
-            const subName = s.t || s.kl;
-            if (subName.toLowerCase() === s.kl.toLowerCase()) {
-                kNode.items.push(s);
-            } else {
-                let tNode = kNode.subMap.get(subName.toLowerCase());
-                if (!tNode) {
-                    tNode = { key: kNode.key + ":" + subName.toLowerCase(), name: subName, icon: "🏷️", children: [], items: [], count: 0 };
-                    kNode.subMap.set(subName.toLowerCase(), tNode);
-                }
-                tNode.count++;
-                tNode.items.push(s);
-            }
+            tNode.count++;
+            tNode.items.push(s);
         }
-        const kindOrder = ["ObjectTemplate", "GeometryTemplate", "NetworkableInfo", "LodSelectorTemplate", "aiTemplate", "aiTemplatePlugIn"];
-        for (const kl of kindOrder) {
-            const kNode = byKind.get(kl);
-            if (!kNode) continue;
-            const subs = Array.from(kNode.subMap.values()).sort((a, b) => (b.count - a.count) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-            for (const sub of subs) sub.items.sort((a, b) => a.n.toLowerCase().localeCompare(b.n.toLowerCase()));
-            kNode.items.sort((a, b) => a.n.toLowerCase().localeCompare(b.n.toLowerCase()));
-            kNode.children = subs;
-            root.children.push(kNode);
+        root.children = Array.from(byType.values()).sort((a, b) => (b.count - a.count) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+        for (const tNode of root.children) {
+            tNode.items.sort((a, b) => a.n.toLowerCase().localeCompare(b.n.toLowerCase()));
         }
         return root;
     }
 
     function buildLayerTree(items) {
         const root = { key: "layer", name: "", children: [], items: [], count: items.length };
-        const buckets = new Map();
-        const rankOf = (ly) => {
-            const up = String(ly || "").toUpperCase();
-            if (up === "LEVEL" || up === "FILE") return 0;
-            if (up.startsWith("MOD") || up.startsWith("BASE")) return 1;
+        const layerRank = (ly) => {
+            const u = String(ly || "").toUpperCase();
+            if (u === "LEVEL" || u === "FILE") return 0;
+            if (u.startsWith("MOD") || u.startsWith("BASE")) return 1;
             return 2;
         };
+        const byLayer = new Map();
         for (const s of items) {
-            let b = buckets.get(s.ly);
-            if (!b) {
-                b = { layer: s.ly, rank: rankOf(s.ly), items: [] };
-                buckets.set(s.ly, b);
-            }
-            b.items.push(s);
+            let arr = byLayer.get(s.ly);
+            if (!arr) { arr = []; byLayer.set(s.ly, arr); }
+            arr.push(s);
         }
-        const sorted = Array.from(buckets.values()).sort((a, b) => (a.rank - b.rank) || a.layer.localeCompare(b.layer));
-        for (const b of sorted) {
-            const subTree = buildFolderTree(b.items, "layer:" + b.layer.toLowerCase());
+        const layerNames = Array.from(byLayer.keys()).sort((a, b) => (layerRank(a) - layerRank(b)) || a.localeCompare(b));
+        for (const ly of layerNames) {
+            const subItems = byLayer.get(ly);
+            const subTree = buildFolderTree(subItems, "layer:" + ly.toLowerCase());
             root.children.push({
-                key: "layer:" + b.layer.toLowerCase(),
-                name: b.layer,
-                icon: b.rank === 0 ? "🗺️" : (b.rank === 1 ? "📦" : "🏛️"),
+                key: "layer:" + ly.toLowerCase(),
+                name: ly,
+                icon: layerRank(ly) === 0 ? "🗺️" : (layerRank(ly) === 1 ? "📦" : "🎮"),
                 children: subTree.children,
                 items: subTree.items,
-                count: b.items.length
+                count: subItems.length
             });
         }
         return root;
@@ -648,20 +1211,14 @@ function buildSymbolsBrowserHtml(viewData) {
 
     function makeSymRow(s, indentPx, showPath) {
         const tr = document.createElement("tr");
-        tr.className = "sym-row";
-        tr.title = s.n + " (" + s.t + ") — " + s.p + ":" + s.ln;
+        tr.className = "sym-row" + (selectedKind === s.k && selectedKey === s.id ? " selected" : "");
+        tr.setAttribute("data-key", s.k + ":" + s.id);
+        tr.title = s.n + " (" + s.t + ") — " + s.p + ":" + s.ln + " · Click to inspect, double-click to open";
         tr.addEventListener("click", () => {
-            savedScrollY = scrollWrap.scrollTop || savedScrollY;
-            scrollLockUntil = Date.now() + 700;
-            saveUiState();
-            vscode.postMessage({
-                type: "openSymbol",
-                absPath: s.abs,
-                rfaPath: s.rfa,
-                rfaMember: s.mem,
-                layer: s.ly,
-                line: s.ln
-            });
+            requestInspect(s.k, s.id, true);
+        });
+        tr.addEventListener("dblclick", () => {
+            openSymbolDef(s);
         });
 
         const td1 = document.createElement("td");
@@ -690,6 +1247,7 @@ function buildSymbolsBrowserHtml(viewData) {
         const parts = [];
         if (showPath) parts.push(s.p + ":" + s.ln);
         else parts.push(":" + s.ln);
+        if (s.cc > 0) parts.push(s.cc + (s.cc === 1 ? " child" : " children"));
         if (s.rc > 0) parts.push(s.rc + (s.rc === 1 ? " ref" : " refs"));
         tdMeta.textContent = parts.join(" · ");
         tr.appendChild(tdMeta);
@@ -700,6 +1258,15 @@ function buildSymbolsBrowserHtml(viewData) {
         lb.className = "ly-badge" + (s.lg === "level" ? " ly-level" : (s.lg === "mod" ? " ly-mod" : ""));
         lb.textContent = s.ly;
         tdLy.appendChild(lb);
+        const jb = document.createElement("button");
+        jb.className = "jump-mini";
+        jb.textContent = "↗";
+        jb.title = "Open definition in editor";
+        jb.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            openSymbolDef(s);
+        });
+        tdLy.appendChild(jb);
         tr.appendChild(tdLy);
 
         return tr;
@@ -707,6 +1274,7 @@ function buildSymbolsBrowserHtml(viewData) {
 
     function render() {
         syncControls();
+        rebuildTypeDropdown();
         const filtered = getFiltered();
         const q = (searchEl.value || "").trim();
         countEl.textContent = "Showing " + filtered.length.toLocaleString() + " of " + ALL.length.toLocaleString() + " indexed symbols (" + (groupBy === "folder" ? "Folder Tree" : (groupBy === "type" ? "By Type" : "By Layer")) + ").";
@@ -834,10 +1402,25 @@ function buildSymbolsBrowserHtml(viewData) {
         saveUiState();
     });
 
+    typeFilterEl.addEventListener("change", () => {
+        activeType = typeFilterEl.value || "all";
+        hasCustomExpand = false;
+        expandedNodes.clear();
+        collapsedNodes.clear();
+        savedScrollY = 0;
+        render();
+        scrollWrap.scrollTop = 0;
+        saveUiState();
+    });
+
     document.getElementById("kind-chips").addEventListener("click", (ev) => {
-        const kb = ev.target.closest(".chip[data-kind]");
-        if (kb) {
-            activeKind = kb.getAttribute("data-kind") || "all";
+        const cb = ev.target.closest(".chip[data-cat]");
+        if (cb) {
+            activeCat = cb.getAttribute("data-cat") || "all";
+            activeType = "all";
+            hasCustomExpand = false;
+            expandedNodes.clear();
+            collapsedNodes.clear();
             savedScrollY = 0;
             render();
             scrollWrap.scrollTop = 0;
@@ -890,8 +1473,25 @@ function buildSymbolsBrowserHtml(viewData) {
         vscode.postMessage({ type: "refresh" });
     });
 
+    inspBackBtn.addEventListener("click", () => {
+        const prev = inspHistory.pop();
+        if (prev) requestInspect(prev.kind, prev.key, false);
+    });
+    inspJumpBtn.addEventListener("click", () => {
+        if (currentInspLoc) openSymbolDef(currentInspLoc);
+    });
+    document.getElementById("insp-close").addEventListener("click", () => {
+        inspEl.classList.remove("open");
+        selectedKey = "";
+        selectedKind = "";
+        highlightSelectedRow();
+    });
+
     render();
     restoreScroll();
+    if (DATA.initialInspect && DATA.initialInspect.key) {
+        requestInspect(DATA.initialInspect.kind || "obj", DATA.initialInspect.key, false);
+    }
 })();
 </script>
 </body>
@@ -901,17 +1501,17 @@ function buildSymbolsBrowserHtml(viewData) {
 function createSymbolsBrowserController(vscode, callbacks) {
     let panel = null;
 
-    function populate(symbols, meta) {
+    function populate(symbols, meta, initialInspect = null) {
         if (!panel) return;
         const viewData = prepareSymbolsViewData(symbols, meta);
         panel.title = `BF1942 Symbols: ${viewData.mod}`;
-        panel.webview.html = buildSymbolsBrowserHtml(viewData);
+        panel.webview.html = buildSymbolsBrowserHtml(viewData, initialInspect);
     }
 
-    function open(symbols, meta) {
+    function open(symbols, meta, initialInspect = null) {
         if (panel) {
             panel.reveal(vscode.ViewColumn.Active);
-            populate(symbols, meta);
+            populate(symbols, meta, initialInspect);
             return panel;
         }
         panel = vscode.window.createWebviewPanel(
@@ -931,11 +1531,26 @@ function createSymbolsBrowserController(vscode, callbacks) {
             if (!msg || typeof msg !== "object") return;
             if (msg.type === "openSymbol" && callbacks && typeof callbacks.openSymbol === "function") {
                 await callbacks.openSymbol(msg);
+            } else if (msg.type === "previewAsset" && callbacks && typeof callbacks.previewAsset === "function") {
+                await callbacks.previewAsset(msg);
+            } else if (msg.type === "inspectEntity" && callbacks && typeof callbacks.inspectEntity === "function") {
+                try {
+                    const result = await callbacks.inspectEntity(msg);
+                    if (panel) panel.webview.postMessage({ type: "inspectResult", reqId: msg.reqId, result });
+                } catch (err) {
+                    if (panel) {
+                        panel.webview.postMessage({
+                            type: "inspectResult",
+                            reqId: msg.reqId,
+                            result: { ok: false, error: err && err.message ? err.message : String(err) }
+                        });
+                    }
+                }
             } else if (msg.type === "refresh" && callbacks && typeof callbacks.refresh === "function") {
                 await callbacks.refresh();
             }
         });
-        populate(symbols, meta);
+        populate(symbols, meta, initialInspect);
         return panel;
     }
 
@@ -943,6 +1558,7 @@ function createSymbolsBrowserController(vscode, callbacks) {
 }
 
 module.exports = {
+    classifySymbolCategory,
     prepareSymbolsViewData,
     buildSymbolsBrowserHtml,
     createSymbolsBrowserController

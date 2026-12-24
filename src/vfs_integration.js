@@ -7,6 +7,7 @@ const { showAuditReportPanel, attachAuditReportPanel } = require("./audit_report
 const { createConfigPanelController } = require("./config_panel");
 const { createMediaPreviewController } = require("./media_preview");
 const { createSymbolsBrowserController } = require("./symbols_browser");
+const { parseRsMaterials } = require("./sm_parser");
 const backupMgr = require("./backup_manager");
 
 const RFA_URI_SCHEME = "bf1942-rfa";
@@ -3233,9 +3234,414 @@ function createVfsController(vscode, context) {
         };
     }
 
+    async function inspectEntityAssets(regKind, symKey) {
+        const syms = state.symbols;
+        if (!syms) return { ok: false, error: "No symbols loaded." };
+        const regMap = {
+            obj: "object_templates",
+            geom: "geometry_templates",
+            net: "networkable_infos",
+            lod: "lod_selectors",
+            ai: "ai_templates",
+            aip: "ai_plugins"
+        };
+        const regName = regMap[regKind] || "object_templates";
+        const reg = syms[regName] || {};
+        const keyLow = String(symKey || "").toLowerCase();
+        const rootRec = reg[keyLow];
+        if (!rootRec) return { ok: false, error: `Symbol '${symKey}' not found in current index.` };
+
+        const objReg = syms.object_templates || {};
+        const geomReg = syms.geometry_templates || {};
+        const netReg = syms.networkable_infos || {};
+        const lodReg = syms.lod_selectors || {};
+        const aiReg = syms.ai_templates || {};
+        const curLvlName = state.currentLevelName || "";
+        const ctxInfo = {
+            currentLevelName: curLvlName,
+            levelDir: state.currentLevelDir || "",
+            modRoot: state.currentModRoot || ""
+        };
+
+        const scriptMap = new Map();
+        const geomKeys = new Set();
+        const soundScriptMap = new Map();
+        const netKeys = new Set();
+        const lodKeys = new Set();
+        const aiKeys = new Set();
+
+        const recordBlocks = (rec, tplLabel) => {
+            if (!rec || !Array.isArray(rec.l)) return;
+            for (const tup of rec.l) {
+                const loc = unpackSymbolLocation(syms, tup);
+                if (!loc) continue;
+                const fileKey = loc.rfaPath && loc.rfaMember
+                    ? `rfa::${loc.rfaPath.toLowerCase()}::${loc.rfaMember.toLowerCase()}`
+                    : (loc.absPath ? `disk::${path.resolve(loc.absPath).toLowerCase()}` : "");
+                if (!fileKey) continue;
+                const entryKey = `${fileKey}::${loc.line}`;
+                if (scriptMap.has(entryKey)) continue;
+                const relLabel = loc.rfaMember
+                    ? `${path.basename(loc.rfaPath)} :: ${loc.rfaMember}`
+                    : (state.currentModRoot && loc.absPath.toLowerCase().startsWith(path.resolve(state.currentModRoot).toLowerCase() + path.sep)
+                        ? path.relative(state.currentModRoot, loc.absPath).replace(/\\/g, "/")
+                        : loc.absPath);
+                scriptMap.set(entryKey, {
+                    fileKey,
+                    label: relLabel,
+                    baseName: path.posix.basename(String(loc.rfaMember || loc.absPath || "").replace(/\\/g, "/")),
+                    layer: loc.layer || "BASE",
+                    line: loc.line || 1,
+                    action: loc.action || "create",
+                    templateName: tplLabel || rec.n || "",
+                    absPath: loc.absPath || "",
+                    rfaPath: loc.rfaPath || "",
+                    rfaMember: loc.rfaMember || ""
+                });
+            }
+        };
+
+        // 1. Recursive ObjectTemplate hierarchy walk (cycle-safe, capped)
+        const visitedObjs = new Set();
+        let nodeBudget = 220;
+
+        function walkObj(k, relation) {
+            const lk = String(k || "").toLowerCase();
+            const rec = objReg[lk];
+            if (!rec) {
+                return { key: lk, name: k, type: "", relation, missing: true, children: [] };
+            }
+            const firstLoc = Array.isArray(rec.l) && rec.l.length > 0 ? unpackSymbolLocation(syms, rec.l[0]) : null;
+            if (visitedObjs.has(lk) || nodeBudget <= 0) {
+                return {
+                    key: lk, name: rec.n || k, type: rec.t || "ObjectTemplate",
+                    relation, cycle: visitedObjs.has(lk), loc: firstLoc, children: []
+                };
+            }
+            visitedObjs.add(lk);
+            nodeBudget--;
+            recordBlocks(rec, rec.n || k);
+            for (const g of (rec.g || [])) geomKeys.add(String(g).toLowerCase());
+            for (const n of (rec.nt || [])) netKeys.add(String(n).toLowerCase());
+            for (const l of (rec.ld || [])) lodKeys.add(String(l).toLowerCase());
+            for (const a of (rec.ai || [])) aiKeys.add(String(a).toLowerCase());
+            for (const sc of (rec.s || [])) {
+                if (Array.isArray(sc) && sc[0]) {
+                    const sk = `${String(sc[0]).toLowerCase()}::${String(sc[1] || "").toLowerCase()}`;
+                    if (!soundScriptMap.has(sk)) soundScriptMap.set(sk, { raw: String(sc[0]), srcRel: String(sc[1] || "") });
+                }
+            }
+
+            const kids = [];
+            for (const ch of (rec.c || [])) {
+                if (!Array.isArray(ch) || !ch[0]) continue;
+                kids.push(walkObj(ch[0], ch[1] || "addTemplate"));
+            }
+            return {
+                key: lk,
+                name: rec.n || k,
+                type: rec.t || "ObjectTemplate",
+                relation,
+                layer: firstLoc ? firstLoc.layer : "",
+                loc: firstLoc,
+                children: kids
+            };
+        }
+
+        let hierarchy = null;
+        if (regKind === "obj") {
+            hierarchy = walkObj(keyLow, "root");
+        } else {
+            recordBlocks(rootRec, rootRec.n || keyLow);
+            if (regKind === "geom") geomKeys.add(keyLow);
+        }
+
+        // Collect blocks of referenced GeometryTemplates, Networkables, LodSelectors, aiTemplates
+        const meshRefs = [];
+        const seenMeshNames = new Set();
+        for (const gk of geomKeys) {
+            const gRec = geomReg[gk];
+            if (!gRec) continue;
+            recordBlocks(gRec, gRec.n || gk);
+            for (const mf of (gRec.m || [])) {
+                const ml = String(mf || "").toLowerCase();
+                if (ml && !seenMeshNames.has(ml)) {
+                    seenMeshNames.add(ml);
+                    meshRefs.push({ name: String(mf), geomName: gRec.n || gk, geomType: gRec.t || "GeometryTemplate" });
+                }
+            }
+        }
+        for (const nk of netKeys) { if (netReg[nk]) recordBlocks(netReg[nk], netReg[nk].n || nk); }
+        for (const lk of lodKeys) { if (lodReg[lk]) recordBlocks(lodReg[lk], lodReg[lk].n || lk); }
+        for (const ak of aiKeys) { if (aiReg[ak]) recordBlocks(aiReg[ak], aiReg[ak].n || ak); }
+
+        // 2. Resolve 3D Meshes, .rs Shaders, Skeletons/Skins, and .rs Textures
+        const meshes = [];
+        const shaders = [];
+        const animations = [];
+        const textureMap = new Map();
+        const seenAssetKeys = new Set();
+
+        const addTextureRec = (rawTex, assetObj) => {
+            const clean = String(rawTex || "").trim();
+            if (!clean) return;
+            const tk = clean.toLowerCase();
+            if (textureMap.has(tk)) return;
+            const name = path.posix.basename(String((assetObj && (assetObj.rfaMember || assetObj.absPath)) || clean).replace(/\\/g, "/"));
+            textureMap.set(tk, {
+                name,
+                rawPath: clean,
+                layer: (assetObj && assetObj.layer) || "",
+                absPath: (assetObj && assetObj.absPath) || "",
+                rfaPath: (assetObj && assetObj.rfaPath) || "",
+                rfaMember: (assetObj && assetObj.rfaMember) || "",
+                missing: !assetObj,
+                kind: "image"
+            });
+        };
+
+        const rsToParse = [];
+        for (const mr of meshRefs) {
+            const hit = findExternalAssetLocation(syms, `GeometryTemplate.file ${mr.name}`, null, ctxInfo);
+            const asset = hit && hit.asset ? hit.asset : null;
+            const targetPath = (asset && (asset.rfaMember || asset.absPath)) || mr.name;
+            const lowTarget = String(targetPath).toLowerCase();
+            const aKey = `mesh::${lowTarget}`;
+            if (!seenAssetKeys.has(aKey)) {
+                seenAssetKeys.add(aKey);
+                const rec = {
+                    name: path.posix.basename(String(targetPath).replace(/\\/g, "/")),
+                    rawPath: mr.name,
+                    geomName: mr.geomName,
+                    geomType: mr.geomType,
+                    layer: (asset && asset.layer) || "",
+                    absPath: (asset && asset.absPath) || "",
+                    rfaPath: (asset && asset.rfaPath) || "",
+                    rfaMember: (asset && asset.rfaMember) || "",
+                    missing: !asset,
+                    isSm: lowTarget.endsWith(".sm")
+                };
+                if (/\.(?:ske|skn|baf)$/i.test(lowTarget)) {
+                    animations.push(rec);
+                } else {
+                    meshes.push(rec);
+                    if (asset && lowTarget.endsWith(".sm")) {
+                        rsToParse.push(rec);
+                    }
+                }
+            }
+        }
+
+        // Resolve .rs shaders (bounded concurrency 4) and parse their texture references
+        const seenRsKeys = new Set();
+        let rsIdx = 0;
+        const rsWorkers = Array.from({ length: Math.min(4, rsToParse.length) }, async () => {
+            while (rsIdx < rsToParse.length) {
+                const mRec = rsToParse[rsIdx++];
+                try {
+                    const rsRes = await resolveRsForMesh({
+                        absPath: mRec.absPath,
+                        rfaPath: mRec.rfaPath,
+                        rfaMember: mRec.rfaMember,
+                        relPath: mRec.rfaMember || mRec.rawPath,
+                        layer: mRec.layer
+                    });
+                    if (!rsRes || !rsRes.text) continue;
+                    const rp = rsRes.rsPayload || {};
+                    const rk = rp.rfaPath && rp.rfaMember
+                        ? `rfa::${rp.rfaPath.toLowerCase()}::${rp.rfaMember.toLowerCase()}`
+                        : (rp.absPath ? `disk::${path.resolve(rp.absPath).toLowerCase()}` : mRec.name);
+                    if (!seenRsKeys.has(rk)) {
+                        seenRsKeys.add(rk);
+                        shaders.push({
+                            name: path.posix.basename(String(rp.rfaMember || rp.absPath || `${mRec.rawPath}.rs`).replace(/\\/g, "/")),
+                            forMesh: mRec.name,
+                            layer: rp.layer || mRec.layer || "",
+                            absPath: rp.absPath || "",
+                            rfaPath: rp.rfaPath || "",
+                            rfaMember: rp.rfaMember || "",
+                            line: 1
+                        });
+                    }
+                    const mats = parseRsMaterials(rsRes.text);
+                    for (const mat of Object.values(mats)) {
+                        const rawTex = String(mat.texture || "").trim();
+                        if (!rawTex) continue;
+                        const thit = findRsTextureAsset(syms, `texture "${rawTex}"`, 10, curLvlName, ctxInfo);
+                        const tAsset = thit && !thit.isBinkVideo ? thit.asset : null;
+                        addTextureRec(rawTex, tAsset);
+                    }
+                } catch (_e) { /* skip broken .rs */ }
+            }
+        });
+        await Promise.all(rsWorkers);
+
+        // 3. Resolve Sound Scripts (.ssc) and .wav files referenced inside them
+        const soundScripts = [];
+        const soundWavMap = new Map();
+        const scList = Array.from(soundScriptMap.values()).slice(0, 24);
+        let scIdx = 0;
+        const scWorkers = Array.from({ length: Math.min(4, scList.length) }, async () => {
+            while (scIdx < scList.length) {
+                const item = scList[scIdx++];
+                const entry = resolveVfsScriptEntry(syms, item.srcRel, item.raw, state.currentLevelDir || "", false);
+                const sscRec = {
+                    name: path.posix.basename(String((entry && (entry.rfaMember || entry.absPath)) || item.raw).replace(/\\/g, "/")),
+                    rawPath: item.raw,
+                    layer: (entry && entry.layer) || "",
+                    absPath: (entry && entry.absPath) || "",
+                    rfaPath: (entry && entry.rfaPath) || "",
+                    rfaMember: (entry && entry.rfaMember) || "",
+                    line: 1,
+                    missing: !entry
+                };
+                soundScripts.push(sscRec);
+                if (!entry) continue;
+                try {
+                    const buf = await readAssetBinaryBytes(entry);
+                    if (!buf || buf.length === 0) continue;
+                    const text = buf.toString("utf8");
+                    const sscRel = entry.rfaMember || entry.absPath || item.srcRel;
+                    for (const line of text.split(/\r?\n/)) {
+                        if (!/^\s*load\s+/i.test(line)) continue;
+                        const mLoad = /^(\s*load\s+)("[^"]+"|\S+)/i.exec(line);
+                        if (!mLoad) continue;
+                        const wavHit = findSscWavAsset(syms, line, mLoad[1].length + 1, sscRel, state.currentLevelDir || "");
+                        const wAsset = wavHit && wavHit.asset ? wavHit.asset : null;
+                        const rawWav = mLoad[2].replace(/^"|"$/g, "");
+                        const wk = rawWav.toLowerCase();
+                        if (soundWavMap.has(wk)) continue;
+                        soundWavMap.set(wk, {
+                            name: path.posix.basename(String((wAsset && (wAsset.rfaMember || wAsset.absPath)) || rawWav).replace(/\\/g, "/")),
+                            rawPath: rawWav,
+                            fromSsc: sscRec.name,
+                            layer: (wAsset && wAsset.layer) || "",
+                            absPath: (wAsset && wAsset.absPath) || "",
+                            rfaPath: (wAsset && wAsset.rfaPath) || "",
+                            rfaMember: (wAsset && wAsset.rfaMember) || "",
+                            missing: !wAsset,
+                            kind: "audio"
+                        });
+                    }
+                } catch (_e) { /* skip unreadable .ssc */ }
+            }
+        });
+        await Promise.all(scWorkers);
+
+        // 4. Scan unique defining .con files (up to 12) for skeletons, skins, animations, HUD/particle icons & textures
+        const uniqueConFiles = [];
+        const seenConFileKeys = new Set();
+        for (const s of scriptMap.values()) {
+            if (seenConFileKeys.has(s.fileKey)) continue;
+            seenConFileKeys.add(s.fileKey);
+            uniqueConFiles.push(s);
+            if (uniqueConFiles.length >= 12) break;
+        }
+        let cfIdx = 0;
+        const cfWorkers = Array.from({ length: Math.min(4, uniqueConFiles.length) }, async () => {
+            while (cfIdx < uniqueConFiles.length) {
+                const sf = uniqueConFiles[cfIdx++];
+                try {
+                    const buf = await readAssetBinaryBytes(sf);
+                    if (!buf || buf.length === 0) continue;
+                    const text = buf.toString("utf8");
+                    for (const line of text.split(/\r?\n/)) {
+                        if (!/(?:createSkeleton|setSkin|addAnimation|Icon\b|Texture\b|AmmoBar|HealthBar|CrossHair|ScopeIcon|SightIcon)/i.test(line)) continue;
+                        const hit = findExternalAssetLocation(syms, line, null, ctxInfo);
+                        if (!hit || !hit.asset) continue;
+                        const a = hit.asset;
+                        const targetPath = a.rfaMember || a.absPath || hit.rawPath || "";
+                        const lowP = String(targetPath).toLowerCase();
+                        if (/\.(?:ske|skn|baf)$/i.test(lowP)) {
+                            const ak = `anim::${lowP}`;
+                            if (!seenAssetKeys.has(ak)) {
+                                seenAssetKeys.add(ak);
+                                animations.push({
+                                    name: path.posix.basename(String(targetPath).replace(/\\/g, "/")),
+                                    rawPath: hit.rawPath || targetPath,
+                                    geomName: sf.baseName,
+                                    geomType: hit.kind || "animation",
+                                    layer: a.layer || "",
+                                    absPath: a.absPath || "",
+                                    rfaPath: a.rfaPath || "",
+                                    rfaMember: a.rfaMember || "",
+                                    missing: false
+                                });
+                            }
+                        } else if (/\.(?:dds|tga|bmp|png)$/i.test(lowP)) {
+                            addTextureRec(hit.rawPath || targetPath, a);
+                        }
+                    }
+                } catch (_e) { /* skip unreadable .con */ }
+            }
+        });
+        await Promise.all(cfWorkers);
+
+        // 5. Used By (reverse references on root symbol)
+        const rfaTable = Array.isArray(syms.rfa_table) ? syms.rfa_table : [];
+        const usedBy = [];
+        for (const rt of (rootRec.r || [])) {
+            if (!Array.isArray(rt) || rt.length < 4) continue;
+            const [ln, absStr, rid, rfaMem] = rt;
+            const rfaPath = (typeof rid === "number" && rid >= 0 && rid < rfaTable.length) ? rfaTable[rid] : "";
+            const label = rfaMem
+                ? `${path.basename(rfaPath)} :: ${rfaMem}`
+                : (state.currentModRoot && absStr && absStr.toLowerCase().startsWith(path.resolve(state.currentModRoot).toLowerCase() + path.sep)
+                    ? path.relative(state.currentModRoot, absStr).replace(/\\/g, "/")
+                    : absStr);
+            usedBy.push({
+                label: label || "(unknown)",
+                line: Number(ln) || 1,
+                absPath: absStr || "",
+                rfaPath: rfaPath || "",
+                rfaMember: rfaMem || "",
+                layer: rfaPath ? "RFA" : "DISK"
+            });
+        }
+
+        const firstRootLoc = Array.isArray(rootRec.l) && rootRec.l.length > 0 ? unpackSymbolLocation(syms, rootRec.l[0]) : null;
+        return {
+            ok: true,
+            entity: {
+                key: keyLow,
+                kind: regKind,
+                name: rootRec.n || symKey,
+                type: rootRec.t || regKind,
+                layer: firstRootLoc ? firstRootLoc.layer : "",
+                loc: firstRootLoc
+            },
+            hierarchy,
+            scripts: Array.from(scriptMap.values()),
+            meshes,
+            shaders,
+            textures: Array.from(textureMap.values()),
+            soundScripts,
+            sounds: Array.from(soundWavMap.values()),
+            animations,
+            usedBy
+        };
+    }
+
     const symbolsBrowser = createSymbolsBrowserController(vscode, {
         openSymbol: async (msg) => {
             await openAuditLocation(msg, vscode.ViewColumn.Active);
+        },
+        previewAsset: async (msg) => {
+            if (!msg || typeof msg !== "object") return;
+            await mediaPreview.openPreview({
+                kind: msg.kind || (String(msg.name || "").toLowerCase().endsWith(".sm") ? "mesh" : "image"),
+                absPath: msg.absPath || "",
+                rfaPath: msg.rfaPath || "",
+                rfaMember: msg.rfaMember || "",
+                relPath: msg.rfaMember || msg.rawPath || msg.name || "",
+                layer: msg.layer || (msg.rfaPath ? "RFA" : "DISK"),
+                levelName: state.currentLevelName || "",
+                modName: state.activeMod || "bf1942"
+            });
+        },
+        inspectEntity: async (msg) => {
+            if (!msg || !msg.key) return { ok: false, error: "Missing symbol key." };
+            return await inspectEntityAssets(msg.kind || "obj", msg.key);
         },
         refresh: async () => {
             const activeEditor = vscode.window.activeTextEditor;
@@ -3250,7 +3656,7 @@ function createVfsController(vscode, context) {
         }
     });
 
-    async function browseSymbolsCommand() {
+    async function ensureSymbolsLoadedForUi() {
         const activeEditor = vscode.window.activeTextEditor;
         const activeDoc = activeEditor ? activeEditor.document : null;
         const devCtx = resolveDevContextForDoc(activeDoc);
@@ -3266,12 +3672,62 @@ function createVfsController(vscode, context) {
                 () => runCheck(activeDoc, { silent: true })
             );
         }
-        if (!state.symbols) {
+        return Boolean(state.symbols);
+    }
+
+    async function browseSymbolsCommand() {
+        if (!(await ensureSymbolsLoadedForUi())) {
+            vscode.window.showInformationMessage("No BF1942 symbols loaded yet. Configure your BF1942 folder or select a mod first.");
+            return;
+        }
+        symbolsBrowser.open(state.symbols, buildSymbolsMeta());
+    }
+
+    async function inspectEntityCommand() {
+        const activeEditor = vscode.window.activeTextEditor;
+        const activeDoc = activeEditor ? activeEditor.document : null;
+        if (!(await ensureSymbolsLoadedForUi())) {
             vscode.window.showInformationMessage("No BF1942 symbols loaded yet. Configure your BF1942 folder or select a mod first.");
             return;
         }
 
-        symbolsBrowser.open(state.symbols, buildSymbolsMeta());
+        let targetKind = "";
+        let targetKey = "";
+        if (activeEditor && activeDoc && isBfDocument(activeDoc)) {
+            const pos = activeEditor.selection.active;
+            const wordRange = activeDoc.getWordRangeAtPosition(pos, /[A-Za-z0-9_.-]+/);
+            const word = wordRange ? activeDoc.getText(wordRange).toLowerCase() : "";
+            if (word && state.symbols.object_templates && state.symbols.object_templates[word]) {
+                targetKind = "obj";
+                targetKey = word;
+            } else if (word && state.symbols.geometry_templates && state.symbols.geometry_templates[word]) {
+                targetKind = "geom";
+                targetKey = word;
+            } else {
+                // Walk upward to find the enclosing ObjectTemplate.create / .active or GeometryTemplate.create / .active
+                for (let ln = pos.line; ln >= 0; ln--) {
+                    const txt = activeDoc.lineAt(ln).text.trim();
+                    let m;
+                    if ((m = /^ObjectTemplate\.(?:create\s+\S+\s+|active\s+)(\S+)/i.exec(txt))) {
+                        const k = m[1].toLowerCase();
+                        if (state.symbols.object_templates && state.symbols.object_templates[k]) {
+                            targetKind = "obj";
+                            targetKey = k;
+                            break;
+                        }
+                    } else if ((m = /^GeometryTemplate\.(?:create\s+\S+\s+|active\s+)(\S+)/i.exec(txt))) {
+                        const k = m[1].toLowerCase();
+                        if (state.symbols.geometry_templates && state.symbols.geometry_templates[k]) {
+                            targetKind = "geom";
+                            targetKey = k;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        symbolsBrowser.open(state.symbols, buildSymbolsMeta(), targetKey ? { kind: targetKind, key: targetKey } : null);
     }
 
     async function pickAndSaveGameDir() {
@@ -4846,6 +5302,7 @@ function createVfsController(vscode, context) {
     const subCmdFilterProblems = vscode.commands.registerCommand("bf1942.filterProblemsByLevel", (arg) => filterProblemsToLevelCommand(arg || null));
     const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
+    const subCmdInspectEntity = vscode.commands.registerCommand("bf1942.inspectEntity", inspectEntityCommand);
     const subCmdShowCallers = vscode.commands.registerCommand("bf1942.showFileCallers", showFileCallersCommand);
     const subCmdOpenEnclosingVfs = vscode.commands.registerCommand("bf1942.openEnclosingVfs", openEnclosingVfsCommand);
     const subCmdOpenRfaLink = vscode.commands.registerCommand("bf1942.openRfaLink", async (arg) => {
@@ -5261,7 +5718,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdShowCallers, subCmdOpenEnclosingVfs,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
