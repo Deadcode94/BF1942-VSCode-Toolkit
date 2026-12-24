@@ -523,6 +523,8 @@ function buildAssembledEntityHtml(assembly) {
     }
     .col-pill:hover { background: rgba(128,128,128,0.28); }
     .col-pill.active-pill { background: rgba(55, 148, 255, 0.28); box-shadow: 0 0 0 1px rgba(100, 190, 255, 0.8); }
+    .col-pill.undef-col { background: rgba(240, 165, 30, 0.16); }
+    .undef-tag { color: #ffc857; font-weight: 600; font-size: 10px; margin-left: 2px; }
     .pill-act {
         background: transparent;
         border: none;
@@ -1286,6 +1288,7 @@ function buildAssembledEntityHtml(assembly) {
                 }
                 if (isolatedColMatId !== null && !agg.has(isolatedColMatId)) isolatedColMatId = null;
                 const colDefs = SCENE.collisionMaterials || {};
+                const hasColDefs = Object.keys(colDefs).length > 0;
                 legendEl.innerHTML = "";
                 const sorted = Array.from(agg.entries()).sort((a, b) => a[0] - b[0]);
                 if (sorted.length === 0) {
@@ -1293,14 +1296,25 @@ function buildAssembledEntityHtml(assembly) {
                 } else {
                     for (const [mid, info] of sorted) {
                         const def = colDefs[String(mid)];
+                        const isUndef = hasColDefs && !def;
                         const sp = document.createElement("span");
-                        sp.className = "col-pill" + (isolatedColMatId === mid ? " active-pill" : "");
-                        sp.style.border = "1px solid " + rgbCss(info.color);
-                        sp.title = (def ? ("Material #" + mid + ": " + def.name) : ("Material #" + mid)) + "\\nClick to isolate/highlight in 3D";
+                        sp.className = "col-pill" + (isolatedColMatId === mid ? " active-pill" : "") + (isUndef ? " undef-col" : "");
+                        sp.style.border = "1px solid " + (isUndef ? "#f0a51e" : rgbCss(info.color));
+                        sp.title = (def
+                            ? ("Material #" + mid + ": " + def.name)
+                            : (isUndef
+                                ? ("⚠ Material #" + mid + " is NOT defined in Game.rfa — faces are solid but take 0 damage with no FX/sound")
+                                : ("Material #" + mid))) + "\\nClick to isolate/highlight in 3D";
                         const dot = document.createElement("span");
                         dot.style.cssText = "width:7px;height:7px;border-radius:50%;background:" + rgbCss(info.color);
                         sp.appendChild(dot);
                         sp.appendChild(document.createTextNode("#" + mid + (def && def.name ? " " + def.name : "") + " (" + info.triCount + "t)"));
+                        if (isUndef) {
+                            const ut = document.createElement("span");
+                            ut.className = "undef-tag";
+                            ut.textContent = "⚠ undef";
+                            sp.appendChild(ut);
+                        }
                         sp.addEventListener("click", () => {
                             isolatedColMatId = (isolatedColMatId === mid) ? null : mid;
                             updateStats();

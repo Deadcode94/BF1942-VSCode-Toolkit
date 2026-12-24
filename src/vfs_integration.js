@@ -5823,6 +5823,18 @@ function createVfsController(vscode, context) {
 
     async function openAuditLocation(loc, viewColumn = vscode.ViewColumn.Beside) {
         if (!loc || typeof loc !== "object") return;
+        const targetPathCheck = String(loc.rfaMember || loc.absPath || "").toLowerCase();
+        if (targetPathCheck.endsWith(".sm")) {
+            await mediaPreview.openPreview({
+                kind: "mesh",
+                absPath: loc.absPath || "",
+                rfaPath: loc.rfaPath || "",
+                rfaMember: loc.rfaMember || "",
+                relPath: loc.rfaMember || loc.absPath || "",
+                layer: loc.layer || (loc.rfaPath ? "BF1942" : "DISK")
+            });
+            return;
+        }
         const lineIdx = Math.max(0, (Number(loc.line) || 1) - 1);
         const sel = new vscode.Range(lineIdx, 0, lineIdx, 0);
         let uri = null;
@@ -6807,6 +6819,15 @@ function createVfsController(vscode, context) {
                     } else {
                         vscode.window.showInformationMessage(`Template '${msg.name}' was not found in the indexed mod symbols.`);
                     }
+                } else if (msg.type === "openMesh") {
+                    await mediaPreview.openPreview({
+                        kind: "mesh",
+                        absPath: msg.absPath || "",
+                        rfaPath: msg.rfaPath || "",
+                        rfaMember: msg.rfaMember || "",
+                        relPath: msg.rfaMember || msg.name || "",
+                        layer: msg.layer || (msg.rfaPath ? "BF1942" : "DISK")
+                    });
                 } else if (msg.type === "indexSymbols") {
                     await runCheck(null, { silent: false, forceSymbolsMod: state.activeMod || "bf1942" });
                     await openMaterialMatrixCommand({ matId: msg.matId, forceReload: true, skipAutoIndex: true });
@@ -6821,8 +6842,8 @@ function createVfsController(vscode, context) {
         panel.title = `BF1942 Material Matrix: ${modName}`;
         panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Loading Bf1942/Game MaterialManager scripts &amp; template usage for ${String(modName).replace(/</g, "&lt;")}...</body></html>`;
 
-        // Auto-hydrate mod symbols silently if not yet loaded (fast on cache hit) so Used By & Footsteps appear immediately
-        if ((!state.symbols || !state.symbols.material_users) && !opts.skipAutoIndex) {
+        // Auto-hydrate mod symbols silently if not yet loaded (fast on cache hit) so Used By, .sm COLs & Footsteps appear immediately
+        if ((!state.symbols || !state.symbols.material_users || !state.symbols.sm_col_materials) && !opts.skipAutoIndex) {
             try {
                 await runCheck(null, { silent: true, forceSymbolsMod: state.currentModRoot ? undefined : modName });
             } catch (_e) { /* non-fatal */ }
@@ -6857,13 +6878,31 @@ function createVfsController(vscode, context) {
             });
         }
         const materialSounds = (state.symbols && state.symbols.material_sounds) || {};
+        const smColMaterials = {};
+        const rawSmCols = (state.symbols && state.symbols.sm_col_materials) || {};
+        for (const [midKey, list] of Object.entries(rawSmCols)) {
+            if (!Array.isArray(list)) continue;
+            smColMaterials[midKey] = list.map((item) => {
+                const [name, colIdx, layer, absPath, rfaIdx, rfaMember] = item;
+                const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+                return {
+                    name: name || "",
+                    colIdx: Number(colIdx) || 0,
+                    layer: layer || "BF1942",
+                    absPath: absPath || "",
+                    rfaPath,
+                    rfaMember: rfaMember || ""
+                };
+            });
+        }
 
         panel.webview.html = buildMaterialMatrixHtml(loaded.matrixData, {
             modName: loaded.modName,
             initialMatId,
             hasSymbols: Boolean(state.symbols && state.symbols.material_users),
             materialUsers,
-            materialSounds
+            materialSounds,
+            smColMaterials
         });
     }
 

@@ -345,7 +345,8 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         defGroups: matrixData.defGroups || {},
         executedFiles: matrixData.executedFiles || [],
         materialUsers: opts.materialUsers || {},
-        materialSounds: opts.materialSounds || {}
+        materialSounds: opts.materialSounds || {},
+        smColMaterials: opts.smColMaterials || {}
     };
     const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
 
@@ -508,6 +509,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
     .tag-armor   { background: rgba(55,148,255,0.22); color: #7cc4ff; }
     .tag-world   { background: rgba(168,142,102,0.24); color: #dfc297; }
     .tag-weapon  { background: rgba(241,90,76,0.24); color: #ff9185; }
+    .tag-undef   { background: rgba(240,165,30,0.28); color: #ffc857; }
     .tag-mod     { background: rgba(197,134,192,0.25); color: #e2a8df; }
     .tag-alias   { background: rgba(240,165,30,0.22); color: #ffc857; }
     .tag-sound   { background: rgba(78,201,176,0.20); color: #73e2cb; }
@@ -531,6 +533,17 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
     }
     .user-chip.splash { border-color: rgba(240,165,30,0.5); }
     .user-chip.emitter { border-color: rgba(78,201,176,0.5); }
+    .user-chip.sm-chip { border-color: rgba(160,130,245,0.55); background: rgba(160,130,245,0.14); }
+    .user-chip.sm-chip:hover { background: rgba(160,130,245,0.28); }
+    .warn-box {
+        margin: 8px 0 10px 0;
+        padding: 7px 9px;
+        border-radius: 4px;
+        background: rgba(240,165,30,0.14);
+        border-left: 3px solid #f0a51e;
+        font-size: 11.5px;
+        line-height: 1.4;
+    }
     .mod-badge {
         display: inline-block;
         padding: 1px 6px;
@@ -731,6 +744,11 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         return Array.isArray(list) ? list : [];
     }
 
+    function getSmMeshesForId(id) {
+        const list = DATA.smColMaterials[String(id)];
+        return Array.isArray(list) ? list : [];
+    }
+
     function getUsersForGroup(groupMap, grp) {
         const info = groupMap[String(grp)];
         const ids = (info && Array.isArray(info.ids) && info.ids.length > 0) ? info.ids : [grp];
@@ -765,21 +783,59 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
     }
 
     const ROLE_META = {
-        terrain: { label: "Terrain", cls: "tag-terrain" },
-        armor:   { label: "Armor & Target", cls: "tag-armor" },
-        world:   { label: "Prop & World", cls: "tag-world" },
-        weapon:  { label: "Weapon / Splash", cls: "tag-weapon" }
+        terrain:   { label: "Terrain", cls: "tag-terrain" },
+        armor:     { label: "Armor & Target", cls: "tag-armor" },
+        world:     { label: "Prop & World", cls: "tag-world" },
+        weapon:    { label: "Weapon / Splash", cls: "tag-weapon" },
+        undefined: { label: "⚠ Undefined in Game.rfa", cls: "tag-undef" }
     };
 
-    const roleCounts = { all: 0, terrain: 0, armor: 0, world: 0, weapon: 0 };
+    const roleCounts = { all: 0, terrain: 0, armor: 0, world: 0, weapon: 0, undefined: 0 };
     let overrideCount = 0;
-    for (const m of DATA.materials) {
-        m._role = classifyMaterialRole(m);
+    const allMaterials = DATA.materials.slice();
+    const definedIdSet = new Set(allMaterials.map((m) => m.id));
+
+    // Synthesize virtual entries for any IDs used on .sm COL meshes (or .con templates) missing from Game.rfa
+    const extraIds = new Set();
+    for (const k of Object.keys(DATA.smColMaterials || {})) {
+        const n = Number(k);
+        if (Number.isFinite(n) && !definedIdSet.has(n)) extraIds.add(n);
+    }
+    for (const k of Object.keys(DATA.materialUsers || {})) {
+        const n = Number(k);
+        if (Number.isFinite(n) && !definedIdSet.has(n)) extraIds.add(n);
+    }
+    for (const uid of Array.from(extraIds).sort((a, b) => a - b)) {
+        allMaterials.push({
+            id: uid,
+            name: "Undefined Material #" + uid,
+            category: "Undefined",
+            attGroup: uid,
+            defGroup: uid,
+            damage: 0,
+            friction: null,
+            elasticity: null,
+            resistance: null,
+            sourceFile: "",
+            sourceLine: 1,
+            absPath: "",
+            rfaPath: "",
+            rfaMember: "",
+            layer: "",
+            _undefined: true
+        });
+    }
+    allMaterials.sort((a, b) => a.id - b.id);
+
+    for (const m of allMaterials) {
+        m._undefined = Boolean(m._undefined);
+        m._role = m._undefined ? "undefined" : classifyMaterialRole(m);
         m._users = getUsersForId(m.id);
+        m._smMeshes = getSmMeshesForId(m.id);
         m._sound = DATA.materialSounds[String(m.id)] || "";
         m._outRules = rulesByAtt.get(m.attGroup) || [];
         m._inRules = rulesByDef.get(m.defGroup) || [];
-        m._isOverride = Boolean(m.layer && m.layer !== "BF1942");
+        m._isOverride = Boolean(!m._undefined && m.layer && m.layer !== "BF1942");
         if (m._isOverride) overrideCount++;
         matById.set(m.id, m);
         roleCounts.all++;
@@ -787,9 +843,12 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
     }
 
     const mappedUsersCount = Object.keys(DATA.materialUsers || {}).length;
-    hdrSub.textContent = DATA.materials.length + " materials · " + DATA.rules.length.toLocaleString() +
+    const mappedSmCount = Object.keys(DATA.smColMaterials || {}).length;
+    hdrSub.textContent = DATA.materials.length + " defined materials · " + DATA.rules.length.toLocaleString() +
         " rules · " + DATA.executedFiles.length + " Game/*.con scripts" +
-        (mappedUsersCount > 0 ? (" · " + mappedUsersCount + " IDs linked to templates") : "");
+        (mappedUsersCount > 0 ? (" · " + mappedUsersCount + " IDs in .con") : "") +
+        (mappedSmCount > 0 ? (" · " + mappedSmCount + " IDs in .sm COL") : "") +
+        (roleCounts.undefined > 0 ? (" · ⚠ " + roleCounts.undefined + " undefined") : "");
 
     function escapeStr(s) {
         return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -860,6 +919,18 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         vscode.postMessage({ type: "openSymbol", name: String(name), inspect: Boolean(preferInspect) });
     }
 
+    function openMesh(smRec) {
+        if (!smRec) return;
+        vscode.postMessage({
+            type: "openMesh",
+            name: smRec.name || "",
+            absPath: smRec.absPath || "",
+            rfaPath: smRec.rfaPath || "",
+            rfaMember: smRec.rfaMember || "",
+            layer: smRec.layer || "BF1942"
+        });
+    }
+
     function jumpToMaterial(id) {
         const num = Number(id);
         if (!Number.isFinite(num)) return;
@@ -890,6 +961,9 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
                 ["terrain", "Terrain (" + roleCounts.terrain + ")"],
                 ["world", "Props & World (" + roleCounts.world + ")"]
             ];
+            if (roleCounts.undefined > 0) {
+                defs.push(["undefined", "⚠ Undefined (" + roleCounts.undefined + ")"]);
+            }
             for (const [key, lbl] of defs) {
                 const p = document.createElement("button");
                 p.className = "pill" + (roleFilter === key ? " active" : "");
@@ -968,12 +1042,13 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
 
     function renderExplorer() {
         const q = expSearch.trim().toLowerCase();
-        const rows = DATA.materials.filter((m) => {
+        const rows = allMaterials.filter((m) => {
             if (roleFilter !== "all" && m._role !== roleFilter) return false;
             if (layerFilter === "overrides" && !m._isOverride) return false;
             if (!q) return true;
             const userNames = m._users.map((u) => u.name).join(" ");
-            const hay = (m.id + " " + m.name + " " + m.category + " " + m._sound + " " + userNames).toLowerCase();
+            const smNames = m._smMeshes.map((s) => s.name).join(" ");
+            const hay = (m.id + " " + m.name + " " + m.category + " " + m._sound + " " + userNames + " " + smNames).toLowerCase();
             return hay.includes(q);
         });
 
@@ -1025,11 +1100,17 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             tdName.innerHTML = '<div><strong>' + escapeStr(m.name) + '</strong>' + aliasHtml + '</div>' +
                 '<div style="margin-top:2px"><span class="tag ' + rm.cls + '">' + rm.label + '</span></div>';
 
-            // Used By chips
+            // Used By chips (.con templates + .sm COL meshes)
             const tdUsers = document.createElement("td");
-            if (m._users.length > 0) {
-                const top = m._users.slice(0, 3);
-                for (const u of top) {
+            const uniqueSm = [];
+            const seenSm = new Set();
+            for (const s of m._smMeshes) {
+                const sk = (s.name || "").toLowerCase();
+                if (!seenSm.has(sk)) { seenSm.add(sk); uniqueSm.push(s); }
+            }
+            if (m._users.length > 0 || uniqueSm.length > 0) {
+                let shown = 0;
+                for (const u of m._users.slice(0, 3)) {
                     const chip = document.createElement("span");
                     chip.className = "user-chip" + (u.role === "splash" ? " splash" : (u.role === "emitter" ? " emitter" : ""));
                     chip.textContent = u.name;
@@ -1039,11 +1120,30 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
                         openLoc(u);
                     });
                     tdUsers.appendChild(chip);
+                    shown++;
                 }
-                if (m._users.length > 3) {
+                const smSlots = Math.max(0, 3 - shown);
+                for (const s of uniqueSm.slice(0, smSlots)) {
+                    const chip = document.createElement("span");
+                    chip.className = "user-chip sm-chip";
+                    chip.textContent = s.name;
+                    chip.title = "3D Preview: " + (s.rfaMember || s.absPath || s.name) + " (COL" + s.colIdx + ", " + s.layer + ")";
+                    chip.addEventListener("click", (ev) => {
+                        ev.stopPropagation();
+                        openMesh(s);
+                    });
+                    tdUsers.appendChild(chip);
+                    shown++;
+                }
+                const remCon = Math.max(0, m._users.length - Math.min(3, m._users.length));
+                const remSm = Math.max(0, uniqueSm.length - Math.min(smSlots, uniqueSm.length));
+                if (remCon > 0 || remSm > 0) {
                     const more = document.createElement("span");
                     more.className = "muted mono";
-                    more.textContent = "+" + (m._users.length - 3);
+                    const bits = [];
+                    if (remCon > 0) bits.push("+" + remCon + " tpl");
+                    if (remSm > 0) bits.push("+" + remSm + " .sm");
+                    more.textContent = " " + bits.join(", ");
                     tdUsers.appendChild(more);
                 }
             } else if (m._role === "armor") {
@@ -1142,8 +1242,11 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         const outNZ = m._outRules.filter((r) => r.damageMod > 0).length;
         const inNZ = m._inRules.filter((r) => r.damageMod > 0).length;
         const sum = document.createElement("div");
-        sum.className = "summary-box";
-        if (m._role === "weapon") {
+        sum.className = m._undefined ? "warn-box" : "summary-box";
+        if (m._undefined) {
+            sum.innerHTML = '<strong>⚠ Not defined in Game.rfa!</strong> Collision faces using <code>#' + m.id +
+                '</code> are physically solid, but take <strong>0 weapon damage</strong> with no impact FX or sound. Add <code>MaterialManager.material ' + m.id + '</code> in <code>Game.rfa</code> or remap these COL faces in the 3D Viewer.';
+        } else if (m._role === "weapon") {
             sum.innerHTML = 'Deals <strong>' + fmtNum(m.damage) + ' × damageMod</strong> HP against <strong>' + outNZ + '</strong> target group(s).';
         } else if (m._role === "terrain") {
             sum.innerHTML = 'Terrain surface (Materialmap ID <strong>' + m.id + '</strong>). Friction <strong>' + fmtNum(m.friction) +
@@ -1158,15 +1261,17 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         detailPane.appendChild(sum);
 
         // Compact definition link + stats
-        const defRow = document.createElement("div");
-        defRow.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:6px";
-        defRow.innerHTML = '<span class="muted">Defined in:</span>';
-        const defLink = document.createElement("button");
-        defLink.className = "link-btn";
-        defLink.textContent = m.sourceFile.replace(/^bf1942\\/game\\//i, "") + ":" + m.sourceLine;
-        defLink.addEventListener("click", () => openLoc(m));
-        defRow.appendChild(defLink);
-        detailPane.appendChild(defRow);
+        if (!m._undefined && m.sourceFile) {
+            const defRow = document.createElement("div");
+            defRow.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:6px";
+            defRow.innerHTML = '<span class="muted">Defined in:</span>';
+            const defLink = document.createElement("button");
+            defLink.className = "link-btn";
+            defLink.textContent = m.sourceFile.replace(/^bf1942\\/game\\//i, "") + ":" + m.sourceLine;
+            defLink.addEventListener("click", () => openLoc(m));
+            defRow.appendChild(defLink);
+            detailPane.appendChild(defRow);
+        }
 
         const stats = [];
         if (m.damage > 0 || m._role === "weapon") stats.push(["Base Damage", fmtNum(m.damage)]);
@@ -1233,6 +1338,30 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
                 }
                 detailPane.appendChild(chipBox);
             }
+        }
+
+        // 3D Collision Meshes (.sm COL) section
+        if (m._smMeshes.length > 0) {
+            const smSec = document.createElement("div");
+            smSec.className = "sec-h";
+            smSec.innerHTML = '<span>3D Collision Meshes (.sm COL) (' + m._smMeshes.length + ')</span>';
+            detailPane.appendChild(smSec);
+            const smBox = document.createElement("div");
+            for (const s of m._smMeshes.slice(0, 60)) {
+                const chip = document.createElement("span");
+                chip.className = "user-chip sm-chip";
+                chip.textContent = s.name + " · COL" + s.colIdx + (s.layer && s.layer !== "BF1942" ? (" [" + s.layer + "]") : "");
+                chip.title = "Open 3D .sm Viewer: " + (s.rfaMember || s.absPath || s.name);
+                chip.addEventListener("click", () => openMesh(s));
+                smBox.appendChild(chip);
+            }
+            if (m._smMeshes.length > 60) {
+                const more = document.createElement("span");
+                more.className = "muted mono";
+                more.textContent = " +" + (m._smMeshes.length - 60) + " more";
+                smBox.appendChild(more);
+            }
+            detailPane.appendChild(smBox);
         }
 
         // Sub-tabs: As Attacker vs As Defender

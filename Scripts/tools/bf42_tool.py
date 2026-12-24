@@ -12,6 +12,7 @@ import json
 import os
 import posixpath
 import re
+import struct
 import sys
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
@@ -46,7 +47,39 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 7
+CACHE_SCHEMA_VERSION = 8
+
+_SM_COL_MAGIC = b"\xfa\xc2\x97\xeb\x05\x00\x00\x00"
+
+
+def _scan_sm_bytes_col_mats(raw: bytes) -> List[List[int]]:
+    """Extract sorted unique material IDs per COL block from a StandardMesh (.sm) binary buffer."""
+    if not raw:
+        return []
+    pos = 0
+    cols: List[List[int]] = []
+    nlen = len(raw)
+    while True:
+        idx = raw.find(_SM_COL_MAGIC, pos)
+        if idx < 0:
+            break
+        off = idx + 8
+        if off + 4 > nlen:
+            break
+        nv = struct.unpack_from("<I", raw, off)[0]
+        off += 4 + nv * 16
+        if nv > 500000 or off + 4 > nlen:
+            pos = idx + 4
+            continue
+        nf = struct.unpack_from("<I", raw, off)[0]
+        off += 4
+        if nf > 1000000 or off + nf * 8 > nlen:
+            pos = idx + 4
+            continue
+        mats = sorted({struct.unpack_from("<H", raw, off + fi * 8 + 6)[0] for fi in range(nf)})
+        cols.append(mats)
+        pos = off + nf * 8
+    return cols
 
 # --- Regex Patterns ---
 
@@ -578,6 +611,7 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
     mat_eff_refs: List[List[Any]] = []
     mat_refs: List[List[Any]] = []
     mat_sounds: List[List[Any]] = []
+    mat_defs: List[int] = []
 
     in_block_comment = False
     cur_obj: Optional[Dict[str, Any]] = None
@@ -837,7 +871,9 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
             ai_strat_refs.append([args[1].lower(), line_no])
 
         elif cls_name == "materialmanager":
-            if method_name == "seteffecttemplate" and len(args) >= 1:
+            if method_name == "material" and len(args) >= 1 and RE_INT.match(args[0]):
+                mat_defs.append(int(args[0]))
+            elif method_name == "seteffecttemplate" and len(args) >= 1:
                 mat_eff_refs.append([args[0].lower(), line_no])
             elif method_name == "setcell" and len(args) >= 3:
                 mat_eff_refs.append([args[2].lower(), line_no])
@@ -872,6 +908,8 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
         out["mr"] = mat_refs
     if mat_sounds:
         out["ms"] = mat_sounds
+    if mat_defs:
+        out["md"] = sorted(set(mat_defs))
     return out
 
 
@@ -943,6 +981,19 @@ class LayerCacheManager:
                 content = texts.get(rel, "")
                 parsed_files[rel] = parse_con_text_to_summary(content)
 
+        # Scan winning .sm collision meshes in 1 batched call per layer (cached on disk!)
+        sm_by_rfa: Dict[Path, List[str]] = defaultdict(list)
+        for rel, (rfa_str, _) in files_map.items():
+            if rel.endswith(".sm"):
+                sm_by_rfa[Path(rfa_str)].append(rel)
+        sm_col_mats: Dict[str, List[List[int]]] = {}
+        if sm_by_rfa:
+            scanned_sm = bridge.scan_sm_col_mats_multi(sm_by_rfa)
+            for _rfa_str, rel_map in scanned_sm.items():
+                for rel, cols in rel_map.items():
+                    if cols:
+                        sm_col_mats[rel] = cols
+
         payload: Dict[str, Any] = {
             "schema_version": CACHE_SCHEMA_VERSION,
             "layer": layer_label,
@@ -952,6 +1003,7 @@ class LayerCacheManager:
             "mesh_stems": sorted(mesh_stems),
             "mesh_relpaths": sorted(mesh_relpaths),
             "parsed": parsed_files,
+            "sm_col_mats": sm_col_mats,
         }
 
         if self.enabled:
@@ -1033,6 +1085,9 @@ class VFSIndex:
         # Pre-parsed per-file summaries loaded from per-layer RFA caches: (layer, rel_lower) -> summary
         self.cached_parsed: Dict[Tuple[str, str], Dict[str, Any]] = preloaded_base.cached_parsed if preloaded_base else {}
         self.cache_stats: List[Dict[str, Any]] = list(preloaded_base.cache_stats) if preloaded_base else []
+        # Winning .sm collision material IDs per COL block: rel_lower -> [[col0_mats], [col1_mats], ...]
+        self.sm_col_mats: Dict[str, List[List[int]]] = dict(preloaded_base.sm_col_mats) if preloaded_base else {}
+        self.level_sm_col_mats: Dict[str, List[List[int]]] = {}
 
         # Mesh lookup by lowercase stem (e.g. "willy_m1") and relative path under standardmesh/treemesh/aimeshes
         self.mesh_stems: Set[str] = set(preloaded_base.mesh_stems) if preloaded_base else set()
@@ -1082,6 +1137,9 @@ class VFSIndex:
                 for rel, summary in layer_data.get("parsed", {}).items():
                     self.cached_parsed[(layer_label, rel)] = summary
 
+                for rel, cols in layer_data.get("sm_col_mats", {}).items():
+                    self.sm_col_mats[rel] = cols
+
             # 2. Unpacked --base / --mod-root directories (layered on top of .rfa base layers)
             for label, bdir in self.base_dir_layers:
                 if not bdir.exists():
@@ -1113,6 +1171,15 @@ class VFSIndex:
                             vfs_entry = VFSEntry(layer=label, rel_path=rel, source_kind="disk", disk_path=fpath)
                             self._record_entry(self.base_files, rel, vfs_entry)
                             _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
+                            if rel.endswith(".sm"):
+                                try:
+                                    cols = _scan_sm_bytes_col_mats(fpath.read_bytes())
+                                    if cols:
+                                        self.sm_col_mats[rel] = cols
+                                    else:
+                                        self.sm_col_mats.pop(rel, None)
+                                except OSError:
+                                    pass
 
         # 3. Packed level .rfa archives (e.g., aberdeen.rfa -> aberdeen_003.rfa)
         if self.level_rfas:
@@ -1174,6 +1241,13 @@ class VFSIndex:
                     self._record_entry(self.level_files, rel, vfs_entry)
                     _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
                     _collect_mesh_from_rel(rel, self.level_mesh_stems, self.level_mesh_relpaths)
+                    if rel.endswith(".sm"):
+                        try:
+                            cols = _scan_sm_bytes_col_mats(fpath.read_bytes())
+                            if cols:
+                                self.level_sm_col_mats[rel] = cols
+                        except OSError:
+                            pass
 
     def read_entry_text(self, entry: VFSEntry) -> str:
         if entry.source_kind == "disk" and entry.disk_path:
@@ -1401,6 +1475,7 @@ class BF42Analyzer:
             self.material_effect_refs: List[Tuple[str, int, str, str, str]] = list(base_snapshot.material_effect_refs)
             self.material_users: List[Tuple[int, str, str, str, str, int, str, str, str]] = list(base_snapshot.material_users)
             self.material_sounds: Dict[int, str] = dict(base_snapshot.material_sounds)
+            self.defined_material_ids: Set[int] = set(base_snapshot.defined_material_ids)
             self._created_sites: Dict[Tuple[str, str], List[Tuple[str, str, str, int, str]]] = {
                 k: list(v) for k, v in base_snapshot._created_sites.items()
             }
@@ -1421,6 +1496,7 @@ class BF42Analyzer:
             self.material_effect_refs = []
             self.material_users = []
             self.material_sounds = {}
+            self.defined_material_ids = set()
             self._created_sites = defaultdict(list)
             self._shared_records = set()
 
@@ -1622,6 +1698,9 @@ class BF42Analyzer:
 
         for mid, surf in summary.get("ms", []):
             self.material_sounds[int(mid)] = str(surf)
+
+        for mid in summary.get("md", []):
+            self.defined_material_ids.add(int(mid))
 
     def load_standalone_files(self, files: List[Path]) -> None:
         """Parses and validates one or more standalone .con/.inc files."""
@@ -2329,7 +2408,9 @@ class BF42Analyzer:
                 self.ai_strategy_refs.append((args[1].lower(), line_no, abs_str, rfa_str, rfa_mem))
 
             elif cls_name == "materialmanager":
-                if method_name == "seteffecttemplate" and len(args) >= 1:
+                if method_name == "material" and len(args) >= 1 and RE_INT.match(args[0]):
+                    self.defined_material_ids.add(int(args[0]))
+                elif method_name == "seteffecttemplate" and len(args) >= 1:
                     self.material_effect_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
                 elif method_name == "setcell" and len(args) >= 3:
                     self.material_effect_refs.append((args[2].lower(), line_no, abs_str, rfa_str, rfa_mem))
@@ -2597,6 +2678,7 @@ class BF42Analyzer:
         self._validate_envmaps_and_rcms()
         self._validate_menu_textures()
         self._validate_alternative_paths()
+        self._validate_sm_col_materials(target_layers)
 
     def _validate_alternative_paths(self) -> None:
         """Warn when a level-specific textureManager.alternativePath folder contains 0 textures in VFS."""
@@ -2653,6 +2735,40 @@ class BF42Analyzer:
                         rfa_mem,
                     )
                 )
+
+    def _validate_sm_col_materials(self, target_layers: Tuple[str, ...]) -> None:
+        """Flag .sm collision meshes whose COL face material IDs are not defined in Game.rfa."""
+        if not self.defined_material_ids:
+            return
+
+        def _check_sm_col_map(entry_map: Dict[str, VFSEntry], col_map: Dict[str, List[List[int]]]) -> None:
+            for rel, cols in sorted(col_map.items()):
+                ent = entry_map.get(rel)
+                if ent is None or ent.layer not in target_layers:
+                    continue
+                bad_parts: List[str] = []
+                for ci, mats in enumerate(cols):
+                    missing_ids = [mid for mid in mats if mid not in self.defined_material_ids]
+                    if missing_ids:
+                        bad_parts.append(f"COL{ci}: {', '.join(f'#{m}' for m in missing_ids)}")
+                if bad_parts:
+                    sev = "INFO" if ent.layer == "BF1942" else "WARN"
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "UNDEFINED_COL_MATERIAL",
+                            sev,
+                            ent.display_path(),
+                            1,
+                            f"Collision mesh uses material ID(s) not defined in Game.rfa ({'; '.join(bad_parts)}) — faces are solid but take 0 damage with no FX/sound.",
+                            ent.abs_path_str(),
+                            ent.rfa_path_str(),
+                            ent.rfa_member or "",
+                        )
+                    )
+
+        _check_sm_col_map(self.vfs.base_files, self.vfs.sm_col_mats)
+        if "LEVEL" in target_layers and self.vfs.level_sm_col_mats:
+            _check_sm_col_map(self.vfs.level_files, self.vfs.level_sm_col_mats)
 
     def _resolve_loose_disk_bik(self, resolved_norm: str) -> Optional[Path]:
         """Resolve a loose Bink (.bik) video texture on disk relative to the BF1942 install root.
@@ -3193,6 +3309,25 @@ class BF42Analyzer:
             mat_users_out[str(mid)].append(rec_arr)
         mat_sounds_out: Dict[str, str] = {str(k): v for k, v in sorted(self.material_sounds.items())}
 
+        # Compact per-material .sm COL mesh map: matId -> [[meshName, colIdx, layer, absPath, rfaIdx, rfaMember], ...]
+        sm_col_out: Dict[str, List[List[Any]]] = defaultdict(list)
+        def _pack_sm_cols(entry_map: Dict[str, VFSEntry], col_map: Dict[str, List[List[int]]]) -> None:
+            for rel, cols in sorted(col_map.items()):
+                ent = entry_map.get(rel)
+                if ent is None:
+                    continue
+                mesh_name = (ent.rfa_member or ent.rel_path).replace("\\", "/").rsplit("/", 1)[-1]
+                abs_s = ent.abs_path_str()
+                rid = rfa_id(ent.rfa_path_str())
+                rmem = ent.rfa_member or ""
+                for ci, mats in enumerate(cols):
+                    for mid in mats:
+                        sm_col_out[str(mid)].append([mesh_name, ci, ent.layer, abs_s, rid, rmem])
+
+        _pack_sm_cols(self.vfs.base_files, self.vfs.sm_col_mats)
+        if self.vfs.level_sm_col_mats:
+            _pack_sm_cols(self.vfs.level_files, self.vfs.level_sm_col_mats)
+
         return {
             "rfa_table": rfa_table,
             "object_templates": pack_registry(self.object_templates, obj_refs, include_type=True),
@@ -3208,6 +3343,7 @@ class BF42Analyzer:
             "entry_files": entry_files_out,
             "material_users": dict(mat_users_out),
             "material_sounds": mat_sounds_out,
+            "sm_col_materials": dict(sm_col_out),
         }
 
     def trace_template_data(self, root_name: str) -> Dict[str, Any]:

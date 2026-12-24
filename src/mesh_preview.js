@@ -236,6 +236,13 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
     .mat-pill.active-pill { background: rgba(55, 148, 255, 0.28); box-shadow: 0 0 0 1px rgba(100, 190, 255, 0.8); }
     .mat-pill.has-tex { border-color: rgba(46, 160, 67, 0.55); }
     .mat-pill.no-tex { border-color: rgba(204, 167, 0, 0.55); }
+    .mat-pill.undef-col { background: rgba(240, 165, 30, 0.16); }
+    .undef-tag {
+        color: #ffc857;
+        font-weight: 600;
+        font-size: 10px;
+        margin-left: 2px;
+    }
     .pill-act {
         background: transparent;
         border: none;
@@ -1218,19 +1225,29 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             }
             if (isolatedColMatId !== null && !agg.has(isolatedColMatId)) isolatedColMatId = null;
             const colDefs = SCENE.collisionMaterials || {};
+            const hasColDefs = Object.keys(colDefs).length > 0;
             for (const [mid, info] of Array.from(agg.entries()).sort((a, b) => a[0] - b[0])) {
                 const def = colDefs[String(mid)];
+                const isUndef = hasColDefs && !def;
                 const sp = document.createElement("span");
-                sp.className = "mat-pill" + (isolatedColMatId === mid ? " active-pill" : "");
-                sp.style.borderColor = rgbCss(info.color);
+                sp.className = "mat-pill" + (isolatedColMatId === mid ? " active-pill" : "") + (isUndef ? " undef-col" : "");
+                sp.style.borderColor = isUndef ? "#f0a51e" : rgbCss(info.color);
                 const dot = document.createElement("span");
                 dot.style.cssText = "display:inline-block;width:8px;height:8px;border-radius:50%;background:" + rgbCss(info.color);
                 sp.appendChild(dot);
                 const label = def && def.name ? ("COL #" + mid + " " + def.name) : ("COL #" + mid);
                 sp.appendChild(document.createTextNode(label + " (" + info.triCount + "t)"));
+                if (isUndef) {
+                    const ut = document.createElement("span");
+                    ut.className = "undef-tag";
+                    ut.textContent = "⚠ undef";
+                    sp.appendChild(ut);
+                }
                 sp.title = (def
                     ? ("MaterialManager ID " + mid + ": " + def.name + " (AttGroup " + def.attGroup + ", DefGroup " + def.defGroup + ", Dmg " + def.damage + ")")
-                    : ("Collision Material ID " + mid)) + "\\nClick to isolate/highlight in 3D";
+                    : (isUndef
+                        ? ("⚠ Material #" + mid + " is NOT defined in Game.rfa — faces are solid but take 0 damage with no FX/sound")
+                        : ("Collision Material ID " + mid))) + "\\nClick to isolate/highlight in 3D";
                 sp.addEventListener("click", () => {
                     isolatedColMatId = (isolatedColMatId === mid) ? null : mid;
                     updateFooter();

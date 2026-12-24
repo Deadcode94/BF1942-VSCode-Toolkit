@@ -27,7 +27,7 @@ RE_RFA_PATCH_STEM = re.compile(r"^(.*?)(?:_(\d{1,4}))?$")
 # Inline runner executed ONLY inside the external subprocess using the user's
 # configured Python interpreter + external BF1942-Extraction-Readout-Scripts dir.
 _SUBPROCESS_WORKER = r"""
-import base64, hashlib, importlib, json, os, sys, types
+import base64, hashlib, importlib, json, os, struct, sys, types
 
 _orig_stdout = sys.stdout
 sys.stdout = sys.stderr
@@ -206,6 +206,57 @@ try:
                     raw = False
                 if raw is not False:
                     rfa_out[norm] = hashlib.sha256(raw).hexdigest()
+            out[rfa_path] = rfa_out
+        _emit({"ok": True, "data": out})
+    elif op == "scan_sm_col_mats":
+        MAGIC = b"\xfa\xc2\x97\xeb\x05\x00\x00\x00"
+        out = {}
+        for rfa_path, wanted_list in req["jobs"].items():
+            try:
+                rfa = RefractorFlatArchive(rfa_path, read=True)
+            except Exception:
+                out[rfa_path] = {}
+                continue
+            by_norm = {}
+            for fe in rfa.file_list:
+                by_norm[fe.path.replace("\\", "/").lstrip("/").lower()] = fe
+            rfa_out = {}
+            for wanted in wanted_list:
+                norm = wanted.replace("\\", "/").lstrip("/").lower()
+                fe = by_norm.get(norm)
+                if fe is None:
+                    continue
+                try:
+                    raw = rfa.extract_block(fe.file_info, destination_path=None, as_bytes=True)
+                except Exception:
+                    raw = False
+                if not isinstance(raw, (bytes, bytearray)) or not raw:
+                    continue
+                pos = 0
+                cols = []
+                nlen = len(raw)
+                while True:
+                    idx = raw.find(MAGIC, pos)
+                    if idx < 0:
+                        break
+                    off = idx + 8
+                    if off + 4 > nlen:
+                        break
+                    nv = struct.unpack_from("<I", raw, off)[0]
+                    off += 4 + nv * 16
+                    if nv > 500000 or off + 4 > nlen:
+                        pos = idx + 4
+                        continue
+                    nf = struct.unpack_from("<I", raw, off)[0]
+                    off += 4
+                    if nf > 1000000 or off + nf * 8 > nlen:
+                        pos = idx + 4
+                        continue
+                    mats = sorted({struct.unpack_from("<H", raw, off + fi * 8 + 6)[0] for fi in range(nf)})
+                    cols.append(mats)
+                    pos = off + nf * 8
+                if cols:
+                    rfa_out[norm] = cols
             out[rfa_path] = rfa_out
         _emit({"ok": True, "data": out})
     elif op == "pack_files":
@@ -866,6 +917,15 @@ class RfaBridge:
         if not serialized:
             return {}
         return dict(self._invoke({"op": "hash_multi", "jobs": serialized}))
+
+    def scan_sm_col_mats_multi(self, jobs: Dict[Path, List[str]]) -> Dict[str, Dict[str, List[List[int]]]]:
+        """Scan winning .sm members across one or more .rfa archives and return {rfa: {norm_rel: [[col0_mats], ...]}}."""
+        if not jobs:
+            return {}
+        serialized = {str(p.resolve()): list(paths) for p, paths in jobs.items() if paths}
+        if not serialized:
+            return {}
+        return dict(self._invoke({"op": "scan_sm_col_mats", "jobs": serialized}))
 
     def pack_files(
         self,
