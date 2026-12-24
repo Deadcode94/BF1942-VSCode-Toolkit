@@ -1454,12 +1454,16 @@ class BF42Analyzer:
             caller_layer=caller_entry.layer,
         )
 
-    def load_base_objects(self, skip_disk_paths: Optional[Set[str]] = None) -> None:
+    def load_base_objects(
+        self,
+        skip_disk_paths: Optional[Set[str]] = None,
+        skip_rfa_members: Optional[Set[Tuple[str, str]]] = None,
+    ) -> None:
         """Loads all winning base/mod .con/.inc scripts (hydrating cached RFA summaries instantly).
 
-        When ``skip_disk_paths`` is provided (lowercase resolved disk paths for ``--file`` targets),
-        those disk entries are skipped here so ``load_standalone_files`` parses them once under the
-        ``FILE`` layer with full validation instead of self-colliding against ``MOD``.
+        When ``skip_disk_paths`` or ``skip_rfa_members`` is provided (for ``--file`` / ``--rfa-member`` targets),
+        those entries are skipped here so they are parsed once under the ``FILE`` layer with full validation
+        instead of self-colliding against ``MOD`` / ``BF1942``.
         """
         for rel, entry in sorted(self.vfs.base_files.items()):
             if not _is_base_script_rel(rel):
@@ -1469,6 +1473,17 @@ class BF42Analyzer:
                 and entry.source_kind == "disk"
                 and entry.disk_path is not None
                 and str(entry.disk_path.resolve()).lower() in skip_disk_paths
+            ):
+                continue
+            if (
+                skip_rfa_members
+                and entry.source_kind == "rfa"
+                and entry.rfa_path is not None
+                and (
+                    str(entry.rfa_path.resolve()).lower(),
+                    (entry.rfa_member or "").replace("\\", "/").lstrip("/").lower(),
+                )
+                in skip_rfa_members
             ):
                 continue
             if entry.source_kind == "rfa":
@@ -1587,6 +1602,21 @@ class BF42Analyzer:
                     rel_path = resolved.relative_to(bdir).as_posix().lower()
                     break
             entry = VFSEntry(layer="FILE", rel_path=rel_path, source_kind="disk", disk_path=resolved)
+            self._execute_recursive(entry, visited=visited, record_warnings=True)
+
+    def load_rfa_members(self, members: List[Tuple[Path, str]]) -> None:
+        """Parses and validates one or more packed .rfa .con/.inc members under the FILE layer."""
+        visited: Set[str] = set()
+        for rfa_path, raw_member in members:
+            resolved_rfa = rfa_path.resolve()
+            norm_rel = raw_member.replace("\\", "/").lstrip("/").lower()
+            entry = VFSEntry(
+                layer="FILE",
+                rel_path=norm_rel,
+                source_kind="rfa",
+                rfa_path=resolved_rfa,
+                rfa_member=raw_member.replace("\\", "/").lstrip("/"),
+            )
             self._execute_recursive(entry, visited=visited, record_warnings=True)
 
     def load_level(self) -> None:
@@ -4139,6 +4169,7 @@ def main() -> int:
     parser.add_argument("--use-local-paths", action="store_true", help="Auto-load 'BF1942-Game-Install' (or fallback 'bf-dev') from gitignored local-paths.json.")
     parser.add_argument("--level", type=Path, default=None, help="Path to unpacked level directory.")
     parser.add_argument("--file", type=Path, action="append", default=[], help="Standalone .con/.inc file(s) to check.")
+    parser.add_argument("--rfa-member", action="append", default=[], help="Packed .rfa script member(s) to check, formatted as '<rfa_path>::<member_path>'.")
     parser.add_argument("--readout-dir", type=Path, default=None, help="Path to external BF1942-Extraction-Readout-Scripts directory.")
     parser.add_argument("--rfa-python", type=str, default=None, help="Python interpreter with python-lzo for .rfa subprocesses.")
     parser.add_argument("--cache-dir", type=Path, default=None, help="Directory for per-layer .rfa symbol caches (default: <repo>/.cache).")
@@ -4720,8 +4751,8 @@ def main() -> int:
     if args.rfa:
         rfa_layers.append(("RFA", sort_rfa_paths([p.resolve() for p in args.rfa])))
 
-    if not rfa_layers and not base_dir_layers and not level_rfas and not args.level and not args.file:
-        parser.error("Provide at least one of --game-dir, --mod-root, --base, --rfa, --level-rfa, --level, --file, or --use-local-paths.")
+    if not rfa_layers and not base_dir_layers and not level_rfas and not args.level and not args.file and not args.rfa_member:
+        parser.error("Provide at least one of --game-dir, --mod-root, --base, --rfa, --level-rfa, --level, --file, --rfa-member, or --use-local-paths.")
 
     cache_mgr = LayerCacheManager(cache_dir=args.cache_dir, enabled=not args.no_cache)
     try:
@@ -4771,13 +4802,26 @@ def main() -> int:
     ref = ReferenceData()
     analyzer = BF42Analyzer(vfs, ref=ref, check_class_methods=args.check_class_methods)
     standalone_disk_paths = {str(p.resolve()).lower() for p in args.file} if args.file else None
+    parsed_rfa_members: List[Tuple[Path, str]] = []
+    for spec in (args.rfa_member or []):
+        if "::" in spec:
+            rp_str, mem_str = spec.split("::", 1)
+            if rp_str.strip() and mem_str.strip():
+                parsed_rfa_members.append((Path(rp_str.strip()), mem_str.strip()))
+    skip_rfa_members = (
+        {(str(rp.resolve()).lower(), mem.replace("\\", "/").lstrip("/").lower()) for rp, mem in parsed_rfa_members}
+        if parsed_rfa_members
+        else None
+    )
     if vfs.base_files:
-        analyzer.load_base_objects(skip_disk_paths=standalone_disk_paths)
+        analyzer.load_base_objects(skip_disk_paths=standalone_disk_paths, skip_rfa_members=skip_rfa_members)
     if vfs.level_files:
         analyzer.load_level()
     if args.file:
         analyzer.load_standalone_files(args.file)
-    if vfs.level_files or args.file:
+    if parsed_rfa_members:
+        analyzer.load_rfa_members(parsed_rfa_members)
+    if vfs.level_files or args.file or parsed_rfa_members:
         analyzer.validate_references()
 
     if args.command == "symbols":

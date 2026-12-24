@@ -2510,13 +2510,25 @@ function createVfsController(vscode, context) {
         const byUri = new Map();
         const items = Array.isArray(diags) ? diags : [];
 
+        // Index open bf1942-rfa:// documents by (rfaPath, rfaMember) so diagnostics bind
+        // to the exact open tab URI even if layer labels or drive-letter casing differ.
+        const openRfaUriMap = new Map();
+        for (const td of (vscode.workspace.textDocuments || [])) {
+            if (!td || !td.uri || td.uri.scheme !== RFA_URI_SCHEME) continue;
+            const parsed = parseRfaUriQuery(td.uri.query);
+            if (!parsed || !parsed.rfaPath || !parsed.rfaMember) continue;
+            const rk = `${path.resolve(parsed.rfaPath).toLowerCase()}::${parsed.rfaMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`;
+            openRfaUriMap.set(rk, td.uri);
+        }
+
         for (const d of items) {
             let fileUri = null;
             const absPath = d.abs_path || d.absPath || "";
             const rfaPath = d.rfa_path || d.rfaPath || "";
             const rfaMember = d.rfa_member || d.rfaMember || "";
             if (rfaPath && rfaMember) {
-                fileUri = vscode.Uri.from(buildRfaUriComponents(rfaPath, rfaMember, d.layer || "LEVEL"));
+                const rk = `${path.resolve(rfaPath).toLowerCase()}::${rfaMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`;
+                fileUri = openRfaUriMap.get(rk) || vscode.Uri.from(buildRfaUriComponents(rfaPath, rfaMember, d.layer || "LEVEL"));
             } else if (absPath) {
                 fileUri = vscode.Uri.file(absPath);
             }
@@ -2584,7 +2596,8 @@ function createVfsController(vscode, context) {
         return false;
     }
 
-    function applyDiagnosticList(diags) {
+    function applyDiagnosticList(diags, options = {}) {
+        const bypassScope = Boolean(options.bypassScope);
         const byUri = buildDiagnosticsByUri(diags, "BF1942");
         // Active-level scoping: clear live diagnostics from previously viewed level,
         // without touching pinned auditDiagnosticCollection or duplicating its URIs.
@@ -2594,7 +2607,8 @@ function createVfsController(vscode, context) {
                 continue;
             }
             // When Problems panel is explicitly scoped to a single level, don't leak other files into Problems
-            if (state.problemsScope) {
+            // (unless the user explicitly triggered a single-file check on the active tab).
+            if (state.problemsScope && !bypassScope) {
                 const probe = uri.scheme === "file"
                     ? { abs_path: uri.fsPath }
                     : (uri.scheme === RFA_URI_SCHEME ? (() => {
@@ -2811,7 +2825,7 @@ function createVfsController(vscode, context) {
                     }
                 }
                 renderAuditCollectionFromState();
-                applyDiagnosticList(diags);
+                applyDiagnosticList(diags, { bypassScope: Boolean(options.bypassScope) });
                 return;
             }
 
@@ -2857,7 +2871,7 @@ function createVfsController(vscode, context) {
             syncAuditProblemsContext();
             updateStatusBar();
         }
-        applyDiagnosticList(diags);
+        applyDiagnosticList(diags, { bypassScope: Boolean(options.bypassScope) });
     }
 
     async function runCheck(docOrNull, options = {}) {
@@ -2867,11 +2881,12 @@ function createVfsController(vscode, context) {
 
         let explicitLevelRfa = options.levelRfaPath ? path.resolve(options.levelRfaPath) : null;
         let explicitLevelName = options.levelName ? String(options.levelName).trim() : null;
+        let explicitRfaMember = null;
         let explicitMod = options.forceSymbolsMod
             ? String(options.forceSymbolsMod)
             : (explicitLevelRfa ? ((detectModFromRfaPath(explicitLevelRfa) || {}).modName || null) : null);
 
-        // If user invokes "Check Level" while focused on a bf1942-rfa:// tab, derive its mod/level stack
+        // If user invokes "Check Level" while focused on a bf1942-rfa:// tab, derive its mod/level/member stack
         if (!explicitLevelRfa && !explicitLevelName && doc && doc.uri.scheme === RFA_URI_SCHEME) {
             const parsedDoc = parseRfaUriQuery(doc.uri.query);
             if (parsedDoc && parsedDoc.rfaPath) {
@@ -2882,6 +2897,12 @@ function createVfsController(vscode, context) {
                         explicitLevelRfa = path.resolve(parsedDoc.rfaPath);
                         explicitLevelName = stripRfaPatchSuffix(explicitLevelRfa);
                     }
+                }
+                if (!explicitLevelRfa && !explicitLevelName && parsedDoc.rfaMember && /\.(?:con|inc)$/i.test(parsedDoc.rfaMember)) {
+                    explicitRfaMember = {
+                        rfaPath: path.resolve(parsedDoc.rfaPath),
+                        rfaMember: parsedDoc.rfaMember.replace(/\\/g, "/").replace(/^\/+/, "")
+                    };
                 }
             }
         }
@@ -2962,6 +2983,9 @@ function createVfsController(vscode, context) {
         } else if (explicitLevelRfa) {
             args.push("--level-rfa", explicitLevelRfa);
             args.push("check", "--json", "--include-symbols");
+        } else if (explicitRfaMember) {
+            args.push("--rfa-member", `${explicitRfaMember.rfaPath}::${explicitRfaMember.rfaMember}`);
+            args.push("check", "--json", "--include-symbols");
         } else if (levelInfo) {
             args.push("--level", levelInfo.levelDir);
             args.push("check", "--json", "--include-symbols");
@@ -2976,9 +3000,20 @@ function createVfsController(vscode, context) {
             ? `Level '${explicitLevelName}'`
             : (explicitLevelRfa
                 ? `Level '${path.basename(explicitLevelRfa, path.extname(explicitLevelRfa))}'`
-                : (levelInfo
-                    ? `Level '${levelInfo.levelName}'`
-                    : (standaloneFile ? path.basename(standaloneFile) : `${modName} symbols`)));
+                : (explicitRfaMember
+                    ? path.posix.basename(explicitRfaMember.rfaMember)
+                    : (levelInfo
+                        ? `Level '${levelInfo.levelName}'`
+                        : (standaloneFile ? path.basename(standaloneFile) : `${modName} symbols`))));
+
+        const clearBusyIfCurrent = () => {
+            if (seq === state.runSeq) {
+                state.isBusy = false;
+                state.busyText = "";
+                state.pendingCheckPromise = null;
+                updateStatusBar();
+            }
+        };
 
         const runPromise = (async () => {
         try {
@@ -3001,6 +3036,7 @@ function createVfsController(vscode, context) {
                 payload = JSON.parse(res.stdout);
             } catch (_parseErr) {
                 outputChannel.appendLine(`[BF1942] Tool error (exit ${res.exitCode}): ${res.stderr || res.stdout.slice(0, 400)}`);
+                clearBusyIfCurrent();
                 if (!silent) {
                     const pick = await vscode.window.showWarningMessage(
                         `BF1942 checker could not run (${res.stderr ? res.stderr.trim().slice(0, 140) : "check Python / RFA setup"}).`,
@@ -3015,6 +3051,7 @@ function createVfsController(vscode, context) {
 
             if (payload.ok === false && payload.code) {
                 outputChannel.appendLine(`[BF1942] ${payload.code}: ${payload.error}`);
+                clearBusyIfCurrent();
                 if (!silent) {
                     const pick = await vscode.window.showWarningMessage(
                         `BF1942 RFA Engine: ${payload.error}`,
@@ -3035,9 +3072,11 @@ function createVfsController(vscode, context) {
                     ? `${rootTag}::LEVEL_RFA::${explicitLevelName.toLowerCase()}`
                     : (explicitLevelRfa
                         ? `${rootTag}::RFA::${explicitLevelRfa}`
-                        : (levelInfo
-                            ? `${rootTag}::${levelInfo.levelDir}`
-                            : (standaloneFile ? `${rootTag}::FILE::${standaloneFile}` : `${rootTag}::`)));
+                        : (explicitRfaMember
+                            ? `${rootTag}::RFA_MEM::${explicitRfaMember.rfaPath}::${explicitRfaMember.rfaMember}`
+                            : (levelInfo
+                                ? `${rootTag}::${levelInfo.levelDir}`
+                                : (standaloneFile ? `${rootTag}::FILE::${standaloneFile}` : `${rootTag}::`))));
                 codeLensChangeEmitter.fire();
                 // Only reload an open Symbols Browser if the active mod/level scope actually changed
                 // (never wipe inspector state when simply opening a .con file in the same mod/level!)
@@ -3054,33 +3093,40 @@ function createVfsController(vscode, context) {
                 state.lastSummary = payload.summary;
                 applyDiagnosticsFromPayload(payload, {
                     fromSave: Boolean(options.fromSave),
-                    savedDocUri: doc ? doc.uri : null
+                    savedDocUri: doc ? doc.uri : null,
+                    bypassScope: Boolean(!silent && (explicitRfaMember || standaloneFile))
                 });
                 const cacheSummary = (payload.cache || [])
                     .map((c) => `${c.layer}:${c.cache_hit ? "cache" : "built"}`)
                     .join(", ");
                 const checkedName = explicitLevelRfa
                     ? path.basename(explicitLevelRfa)
-                    : (levelInfo ? levelInfo.levelName : path.basename(standaloneFile || ""));
+                    : (explicitRfaMember
+                        ? explicitRfaMember.rfaMember
+                        : (levelInfo ? levelInfo.levelName : path.basename(standaloneFile || "")));
                 outputChannel.appendLine(
                     `[BF1942] Checked ${checkedName} ` +
                     `[mod=${modName}${cacheSummary ? `, ${cacheSummary}` : ""}] -> ` +
                     `${payload.summary.errors} error(s), ${payload.summary.warnings} warning(s)`
                 );
+                clearBusyIfCurrent();
                 if (!silent) {
                     const label = explicitLevelRfa
                         ? `Level '${path.basename(explicitLevelRfa, path.extname(explicitLevelRfa))}'`
-                        : (levelInfo ? `Level '${levelInfo.levelName}'` : path.basename(standaloneFile || "script"));
+                        : (explicitRfaMember
+                            ? path.posix.basename(explicitRfaMember.rfaMember)
+                            : (levelInfo ? `Level '${levelInfo.levelName}'` : path.basename(standaloneFile || "script")));
                     vscode.window.showInformationMessage(
                         `BF1942 (${modName}): ${label} — ${payload.summary.errors} error(s), ${payload.summary.warnings} warning(s).`
                     );
                 }
             } else if (!silent && payload.symbols) {
+                clearBusyIfCurrent();
                 const tplCount = Object.keys(payload.symbols.object_templates || {}).length;
                 const isPackedNonLevelRfa = Boolean(doc && doc.uri.scheme === RFA_URI_SCHEME && !explicitLevelRfa && !explicitLevelName);
                 if (isPackedNonLevelRfa) {
                     const pick = await vscode.window.showInformationMessage(
-                        `BF1942 (${modName}): Indexed ${tplCount} template(s). Single-file check isn't available for packed mod .rfa scripts — run Mod Audit to validate Objects/Menu archives.`,
+                        `BF1942 (${modName}): Indexed ${tplCount} template(s). Run Mod Audit to validate full Objects/Menu archives.`,
                         "Audit Mod..."
                     );
                     if (pick === "Audit Mod...") {
@@ -3094,12 +3140,7 @@ function createVfsController(vscode, context) {
             }
             return payload;
         } finally {
-            if (seq === state.runSeq) {
-                state.isBusy = false;
-                state.busyText = "";
-                state.pendingCheckPromise = null;
-                updateStatusBar();
-            }
+            clearBusyIfCurrent();
         }
         })();
         state.pendingCheckPromise = runPromise;
