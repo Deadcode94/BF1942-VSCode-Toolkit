@@ -3237,12 +3237,6 @@ function createVfsController(vscode, context) {
         openSymbol: async (msg) => {
             await openAuditLocation(msg, vscode.ViewColumn.Active);
         },
-        switchMod: async () => {
-            await selectModCommand();
-            if (state.symbols && symbolsBrowser.isOpen()) {
-                symbolsBrowser.populate(state.symbols, buildSymbolsMeta());
-            }
-        },
         refresh: async () => {
             const activeEditor = vscode.window.activeTextEditor;
             const activeDoc = activeEditor ? activeEditor.document : null;
@@ -5352,6 +5346,14 @@ function createVfsController(vscode, context) {
         isModValidationStale: () => Boolean(state.modValidationStale),
         getCurrentLevelName: () => state.currentLevelName,
         getCurrentLevelRfa: () => state.currentLevelRfa,
+        setActiveLevel: (info) => {
+            if (!info || typeof info !== "object") return;
+            state.currentLevelDir = info.levelDir ? path.resolve(info.levelDir) : null;
+            state.currentLevelName = info.levelName || (state.currentLevelDir ? path.basename(state.currentLevelDir) : null);
+            state.currentLevelRfa = info.levelRfa ? path.resolve(info.levelRfa) : null;
+            persistLastSession();
+            updateStatusBar();
+        },
         getProblemsScope: () => state.problemsScope,
         getAllModDiagnostics: () => state.allModDiagnostics,
         filterProblemsToLevel: filterProblemsToLevelCommand,

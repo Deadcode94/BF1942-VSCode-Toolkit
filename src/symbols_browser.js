@@ -338,7 +338,6 @@ function buildSymbolsBrowserHtml(viewData) {
             <div class="meta">${escapeHtml(envDesc)}${escapeHtml(lvlTag)} &middot; ${viewData.totalCount.toLocaleString()} indexed symbol(s)${viewData.overrideCount > 0 ? ` &middot; ${viewData.overrideCount.toLocaleString()} multi-layer override(s)` : ""}</div>
         </div>
         <div class="hdr-actions">
-            <button id="btn-switch-mod" title="Switch active BF1942 mod or unpacked dev folder">Switch Mod...</button>
             <button id="btn-refresh" title="Re-index symbols for the active mod/level">Refresh</button>
             <button id="btn-expand">Expand All</button>
             <button id="btn-collapse">Collapse All</button>
@@ -347,9 +346,9 @@ function buildSymbolsBrowserHtml(viewData) {
     <div class="controls">
         <input id="search" type="search" placeholder="Search symbol name, type (e.g. PlayerControlObject, FireArms, StandardMesh), folder, or file..." />
         <div class="view-toggle" id="group-toggle" role="group" aria-label="Group symbols by">
-            <button class="view-btn active" data-group="folder" title="Group into collapsible VFS folder & file tree">By Folder</button>
-            <button class="view-btn" data-group="type" title="Group by ObjectTemplate / GeometryTemplate / subtype">By Type</button>
+            <button class="view-btn active" data-group="type" title="Group by ObjectTemplate / GeometryTemplate / subtype">By Type</button>
             <button class="view-btn" data-group="layer" title="Group by VFS layer (LEVEL -> MOD -> BF1942)">By Layer</button>
+            <button class="view-btn" data-group="folder" title="Group into collapsible VFS folder & file tree">By Folder</button>
         </div>
     </div>
     <div class="chip-row" id="kind-chips">
@@ -381,11 +380,12 @@ function buildSymbolsBrowserHtml(viewData) {
     const countEl = document.getElementById("count-bar");
     const searchEl = document.getElementById("search");
 
-    let groupBy = "folder"; // "folder" | "type" | "layer"
+    let groupBy = "type"; // "type" | "layer" | "folder"
     let activeKind = "all";
     let activeLayer = "all";
     let onlyOverrides = false;
     let expandedNodes = new Set();
+    let collapsedNodes = new Set();
     let hasCustomExpand = false;
     const expandedLimits = Object.create(null);
     const PER_GROUP_LIMIT = 150;
@@ -404,6 +404,7 @@ function buildSymbolsBrowserHtml(viewData) {
                 search: searchEl.value || "",
                 hasCustomExpand,
                 expandedNodes: Array.from(expandedNodes),
+                collapsedNodes: Array.from(collapsedNodes),
                 scrollY: savedScrollY
             }));
         } catch (_e) {}
@@ -429,9 +430,10 @@ function buildSymbolsBrowserHtml(viewData) {
             if (typeof prev.activeLayer === "string") activeLayer = prev.activeLayer;
             if (typeof prev.onlyOverrides === "boolean") onlyOverrides = prev.onlyOverrides;
             if (typeof prev.search === "string") searchEl.value = prev.search;
-            if (prev.hasCustomExpand && Array.isArray(prev.expandedNodes)) {
+            if (prev.hasCustomExpand) {
                 hasCustomExpand = true;
-                expandedNodes = new Set(prev.expandedNodes.map(String));
+                if (Array.isArray(prev.expandedNodes)) expandedNodes = new Set(prev.expandedNodes.map(String));
+                if (Array.isArray(prev.collapsedNodes)) collapsedNodes = new Set(prev.collapsedNodes.map(String));
             }
             if (typeof prev.scrollY === "number" && prev.scrollY > 0) savedScrollY = prev.scrollY;
         }
@@ -730,17 +732,18 @@ function buildSymbolsBrowserHtml(viewData) {
         walkKeys(root);
         lastAllGroupKeys = allKeys;
 
-        const autoExpandAll = Boolean(q) || filtered.length <= 45;
-        if (!hasCustomExpand && !autoExpandAll && (root.children || []).length === 1) {
-            expandedNodes.add(root.children[0].key);
-        }
+        const autoExpandAll = Boolean(q);
+        const singleRootKey = (!hasCustomExpand && !autoExpandAll && (root.children || []).length === 1)
+            ? root.children[0].key
+            : "";
 
         const frag = document.createDocumentFragment();
         const showPathOnSym = (groupBy === "type");
 
         function renderNode(node, depth) {
             for (const ch of (node.children || [])) {
-                const isOpen = autoExpandAll || expandedNodes.has(ch.key);
+                const defaultOpen = autoExpandAll || (singleRootKey && ch.key === singleRootKey);
+                const isOpen = defaultOpen ? !collapsedNodes.has(ch.key) : expandedNodes.has(ch.key);
                 const tr = document.createElement("tr");
                 tr.className = "node-row";
                 const td = document.createElement("td");
@@ -767,8 +770,13 @@ function buildSymbolsBrowserHtml(viewData) {
                 tr.appendChild(td);
                 tr.addEventListener("click", () => {
                     hasCustomExpand = true;
-                    if (expandedNodes.has(ch.key)) expandedNodes.delete(ch.key);
-                    else expandedNodes.add(ch.key);
+                    if (isOpen) {
+                        expandedNodes.delete(ch.key);
+                        collapsedNodes.add(ch.key);
+                    } else {
+                        collapsedNodes.delete(ch.key);
+                        expandedNodes.add(ch.key);
+                    }
                     savedScrollY = scrollWrap.scrollTop || savedScrollY;
                     render();
                     scrollWrap.scrollTop = savedScrollY;
@@ -816,9 +824,10 @@ function buildSymbolsBrowserHtml(viewData) {
     document.getElementById("group-toggle").addEventListener("click", (ev) => {
         const b = ev.target.closest(".view-btn[data-group]");
         if (!b) return;
-        groupBy = b.getAttribute("data-group") || "folder";
+        groupBy = b.getAttribute("data-group") || "type";
         hasCustomExpand = false;
         expandedNodes.clear();
+        collapsedNodes.clear();
         savedScrollY = 0;
         render();
         scrollWrap.scrollTop = 0;
@@ -854,6 +863,7 @@ function buildSymbolsBrowserHtml(viewData) {
     });
 
     searchEl.addEventListener("input", () => {
+        collapsedNodes.clear();
         savedScrollY = 0;
         render();
         scrollWrap.scrollTop = 0;
@@ -862,6 +872,7 @@ function buildSymbolsBrowserHtml(viewData) {
 
     document.getElementById("btn-expand").addEventListener("click", () => {
         hasCustomExpand = true;
+        collapsedNodes.clear();
         expandedNodes = new Set(lastAllGroupKeys);
         render();
         saveUiState();
@@ -869,13 +880,11 @@ function buildSymbolsBrowserHtml(viewData) {
     document.getElementById("btn-collapse").addEventListener("click", () => {
         hasCustomExpand = true;
         expandedNodes.clear();
+        collapsedNodes = new Set(lastAllGroupKeys);
         savedScrollY = 0;
         render();
         scrollWrap.scrollTop = 0;
         saveUiState();
-    });
-    document.getElementById("btn-switch-mod").addEventListener("click", () => {
-        vscode.postMessage({ type: "switchMod" });
     });
     document.getElementById("btn-refresh").addEventListener("click", () => {
         vscode.postMessage({ type: "refresh" });
@@ -922,8 +931,6 @@ function createSymbolsBrowserController(vscode, callbacks) {
             if (!msg || typeof msg !== "object") return;
             if (msg.type === "openSymbol" && callbacks && typeof callbacks.openSymbol === "function") {
                 await callbacks.openSymbol(msg);
-            } else if (msg.type === "switchMod" && callbacks && typeof callbacks.switchMod === "function") {
-                await callbacks.switchMod();
             } else if (msg.type === "refresh" && callbacks && typeof callbacks.refresh === "function") {
                 await callbacks.refresh();
             }
