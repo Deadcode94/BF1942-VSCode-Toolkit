@@ -12,6 +12,13 @@
 >    - `python Scripts/tools/bf42_doc.py search <keyword> [--type <Type>] [--class <Class>]` — search property names, usage, and descriptions
 >    - `python Scripts/tools/bf42_doc.py check <TypeName> <prop>` — exit `0` if valid on that type in `BF1942_r.exe`, `1` if invalid (+ prints valid types)
 > 4. **Validate deterministically** with [bf42_tool.py](../../Scripts/tools/bf42_tool.py) (checks template references, `BF1942_r.exe`-supported properties, constants, cross-level dependencies, and BF2 anti-poisoning). Never invent `.con` commands or introduce BF2 syntax (`.tweak`, `activeSafe`, `GenericFireArm`, `newCar2`, `import bf2`).
+>
+> **Provenance & Confidence Tiers** *(used in doc headers and mixed-source tables across this knowledge base)*:
+> - **`[EXE]`** (`retail_exe`) — Extracted or disassembled directly from retail `BF1942.exe` v1.61 (highest confidence; always overrides MDT prose).
+> - **`[DBG]`** (`debug_exe_only`) — Present only in `BF1942_r.exe` debug build (dev/debugger only, absent in retail).
+> - **`[RFA]`** (`archive_verified`) — Empirically observed in shipped vanilla `Mods/bf1942/` `.rfa` archives or verified working community mods.
+> - **`[MDT]`** (`mdt_unverified`) — Documented only in official MDT HTML/PDF docs; not confirmed in `BF1942.exe` or vanilla `.rfa` scripts.
+> - **`[INVALID]`** (`bfv_or_obsolete`) — Confirmed BFV-only, BF2, typo, or removed pre-release command (documented strictly as a pitfall).
 
 ---
 

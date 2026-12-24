@@ -118,6 +118,54 @@ Every pack, deploy, backup, restore, audit, and debugger launch writes a structu
 - **Stage 3.5A (Core VFS, Workspace Modes & Autocomplete/Inspector) — DONE:** `--mod-root` 5-layer hybrid VFS + `envmap`/`.rcm` check in `Scripts/tools/bf42_tool.py`; auto-detection + manual Dev Environment selector, `CompletionList(isIncomplete)` + `[THIS FILE]`→`[LEVEL]`→`[MOD]`→`[BF1942]` sorting, `Browse Symbols...`, and native `*.rfa` Custom Editor Inspector + `Open File from .rfa Archive...` in `src/`; verified against real unpacked mod repos (*Galactic Conquest* `src/` & *ApacheDevDump* `BFHeroes`/`BF242`).
 - **Stage 3.5B (Safe Validate & Pack + Backups + Audit Log + Media Preview + Binary Grounding) — DONE (`v0.6.0`–`v0.7.0`):** Readout-Script packing actions (`pack-level`, `pack-patch` with Update Existing vs. Create New `_00x.rfa`, `pack-mod`, `pack-xml`) in `rfa_bridge.py` + `src/rfa_packer.js`, Level Diff panel (`src/level_diff_panel.js`), `Program Files` writability probe, two-tier backup manager (`src/backup_manager.js`) + Manage/Clean/Restore UI, persistent operation audit log (`src/operation_log.js`), pure-JS media preview (`src/asset_decoder.js` + `src/media_preview.js`), and retail/debug binary command parity (`extract_engine_cmds.py`).
 - **Stage 3.5C (Mod Explorer, 3D `.sm`/Assembly Viewers, Material Matrix & Unpacked Editors) — DONE (`v0.8.0`–`v0.10.1`):** Dedicated BF1942 Activity Bar sidebar (`src/mod_explorer.js` with Mod Browser + Active Target + grouped merged `.rfa` archive stacks + `Game.rfa` indexing), WebGL 3D `.sm` & assembled `ObjectTemplate` viewers (`src/mesh_preview.js`, `src/entity_assembler_preview.js` with LOD/Shadow/COL `0`/`1` face rendering, X-ray helpers, EntryPoint spheres, and clickable COL material isolation), `Game.rfa` Material & Damage Matrix Explorer (`src/material_matrix.js`), safe unpacked live editors (`.con` transform/entryRadius, `.rs` subshader, `.sm` dual-patched `faces[]` + `bsp.faceNormals[]` collision material painter), `Game.rfa`/`CampaignMapList`/`aiStrategy`/`aiSettings` cross-links, recursive `.ssc` `#include` audio preview in Symbols Browser, and `engine: true`-prioritized BFV/obsolete autocomplete filtering.
-- **Stage 3.5D (Command Provenance & Confidence System + New Mod Skeleton + Debugger Runner) — NEXT:**
-  - **Command Provenance & Confidence Tiers:** Tag every entry in `data/mdt-docs.json` with explicit provenance (`retail_exe`, `debug_exe_only`, `vanilla_script`, `mdt_unverified`, `bfv_or_obsolete`), show subtle provenance badges on Hover, and add an automated CI/unit provenance audit test (`tests/`) guaranteeing every snippet, autocomplete entry, and cross-link command is binary-verified.
+- **Stage 3.5D (Command & Knowledge Provenance System + Targeted Knowledge Upgrades + New Mod Skeleton + Debugger Runner) — NEXT:**
+  - **Unified Provenance & Confidence System** (see §7.1 below): tag every entry in `data/mdt-docs.json` (`retail_exe`, `debug_exe_only`, `archive_verified`, `mdt_unverified`, `bfv_or_obsolete`), show subtle Hover provenance badges, add an automated CI provenance audit test (`tests/`) gating snippets/completions/cross-links, and adopt the matching `[EXE]`/`[DBG]`/`[RFA]`/`[MDT]`/`[INVALID]` header & inline convention across `docs/knowledge/`.
+  - **Targeted Knowledge-Base Upgrades** (see §7.2 below): enrich existing `03-materials-and-damage.md` (retail `MaterialManager.*` reference + end-to-end `COL 0` → `Game.rfa` → `EffectBundle` → `.ssc` → `.wav` chain) and `05-ai-and-pathfinding.md` (retail `aiStrategy.*` / `aiSettings.*` / `ai.*` command tables & strategy state-machine grammar).
   - **New Mod Skeleton + One-Click Debugger Runner:** `New Mod Skeleton` wizard in `src/scaffold.js` + one-click `BF1942_r.exe` launch / headless `+dedicated 1` log capture commands (`src/debug_runner.js`).
+
+---
+
+## 7. Unified Provenance System & Next Knowledge-Base Upgrades
+
+### 7.1 Five-Tier Provenance & Confidence Standard (Code + Docs)
+Apply one shared taxonomy across `data/mdt-docs.json`, VS Code Hover/Validator diagnostics, and `docs/knowledge/` so both humans and Phase 4 LLMs can immediately tell verified binary truth apart from MDT prose or community myths:
+
+| Badge (Docs) | JSON Value (`provenance`) | Meaning & Evidence Bar |
+| :--- | :--- | :--- |
+| **`[EXE]`** | `retail_exe` | Directly extracted/disassembled from retail `BF1942.exe` (v1.61) (and cross-checked with `BF1942_r.exe`). Highest confidence; always wins over MDT prose. |
+| **`[DBG]`** | `debug_exe_only` | Registered only in `BF1942_r.exe` debug executable (works in dev/debugger runs, absent in retail client/server). |
+| **`[RFA]`** | `archive_verified` | Empirically observed in shipped vanilla `Mods/bf1942/` `.rfa` archives or verified working community mods (must cite exact file/archive). |
+| **`[MDT]`** | `mdt_unverified` | Present only in official MDT HTML/PDF docs — not found in retail `BF1942.exe` or vanilla `.rfa` scripts. Treat with caution. |
+| **`[INVALID]`** | `bfv_or_obsolete` | Confirmed Battlefield Vietnam-only, BF2, typo, or removed pre-release command. Documented strictly as a pitfall/do-not-use entry. |
+
+**Lightweight Adoption Rules for `docs/knowledge/` (Low Friction, High Signal):**
+1. **Doc-level header (`> **Provenance:** ...`):** Every new or updated knowledge doc carries one concise provenance line near the top summarizing its evidence sources (avoiding noisy per-sentence tagging).
+2. **Inline tags only where sources mix:** Use `[EXE]`, `[DBG]`, `[RFA]`, `[MDT]`, or `[INVALID]` in command tables, edge-case callouts, and pitfall sections whenever a doc mixes retail commands, debug-only commands, MDT notes, or myths.
+3. **Never author `.con` commands from memory:** Before adding any command to a doc, snippet, or extension table, verify it via `Scripts/tools/bf42_doc.py` / `extract_engine_cmds.py` (`[EXE]`/`[DBG]`) and grep vanilla/mod `.rfa` scripts (`[RFA]`).
+4. **Automated Code Gate (`tests/test_provenance_audit.py`):** Verify in CI/tests that 100% of commands in `snippets/*.code-snippets`, extension cross-link lists (`src/vfs_integration.js`), and non-hidden autocomplete entries exist in `data/mdt-docs.json` with `provenance` in `{retail_exe, debug_exe_only}` (or explicit allowlisted exception).
+
+### 7.2 Authoring Instructions for the Two Planned Knowledge-Base Upgrades
+
+Both topics already have strong empirical docs in `docs/knowledge/vanilla-bf1942/`. **Extend those existing files in place** rather than creating duplicate standalone files:
+
+#### A. Enrich `docs/knowledge/vanilla-bf1942/03-materials-and-damage.md` (`MaterialManager` & Impact FX Pipeline)
+- **Ground-Truth Sources to Query First (Deterministic):**
+  1. `python Scripts/tools/bf42_doc.py search "" --class MaterialManager` + `extract_engine_cmds.py` output on retail `BF1942.exe` vs `BF1942_r.exe` → obtain the **complete, exact** `MaterialManager.*` method list, argument signatures, and `[EXE]`/`[DBG]` status.
+  2. Dump/scan all files inside vanilla `Mods/bf1942/Archives/bf1942/Game.rfa` (`Bf1942/Game/damage_system/*.con`, `materialManagerSettings.con`, `materialManagerDefine.con`) via `bf42_tool.py` / `rfa_bridge.py` → measure exact usage counts of every command (`attGroup`, `defGroup`, `setCell`, `setDamageMod`, `damageLoss`, `setEffectTemplate`, `materialFriction`, `materialElasticity`, `materialResistance`, `angleMod`, `penetrationMod`, etc.).
+  3. Cross-check 2–3 real impact chains end-to-end (e.g. `m10.con` → `e_ExplSmall2/Effects.con` → `explsmall2.ssc` → `impact.ssc` → `impact_High.ssc` → `explcls1..6.wav`).
+- **What to Add to `03-materials-and-damage.md`:**
+  1. Add a `> **Provenance:**` header line.
+  2. **New Section — Retail-Verified `MaterialManager.*` Command Reference (`[EXE]`):** Compact table of every real `MaterialManager.*` command, exact syntax, `attGroup`/`defGroup` cursor vs. `setCell` shorthand, usage count in vanilla `Game.rfa`, and a short **`[INVALID]` Myths Callout** explicitly warning against non-existent commands (`MaterialManager.createEffect`, `MaterialManager.setSoundTemplate`).
+  3. **New Section — End-to-End Impact FX & Sound Dispatch Chain:** Clear flowchart linking `.sm` `COL 0` face `materialID` (noting the dual `faces[]` + `sm_bsp.faceNormals[]` invariant in `refractor1-engine-internals.md §5`) → `Game.rfa` `damage_system/*.con` (`setEffectTemplate`) → `Objects.rfa` `EffectBundle` (`Effects.con`) → `loadSoundScript` → `.ssc` (`#include`/`#templateLevel`/`newPatch`/`randomPlay`) → `sound.rfa` `.wav`.
+  4. **Toolkit Cross-Reference:** Short note pointing modders to `BF1942: Explore: Material & Damage Matrix` and the 3D Viewer's clickable COL Material Inspector / unpacked COL painter.
+
+#### B. Enrich `docs/knowledge/vanilla-bf1942/05-ai-and-pathfinding.md` (Retail `aiStrategy.*` / `aiSettings.*` & AI Command Census)
+- **Ground-Truth Sources to Query First (Deterministic):**
+  1. Query `data/mdt-docs.json` + retail `BF1942.exe` vs `BF1942_r.exe` (`extract_engine_cmds.py`) for **every** AI class: `ai.*`, `aiStrategy.*`, `aiSettings.*`, `aiPathfinding.*`, `aiTemplate.*`, `aiTemplatePlugIn.*`, `weaponTemplate.*`, `BotManager.*` — capturing exact signatures, argument types, and `[EXE]` vs `[DBG]` classification.
+  2. Scan vanilla `Game.rfa/Bf1942/Game/AI*.con`, `ai.rfa`, `Objects.rfa/**/AI/*.con`, and all 21 official level `AI/*.con` (`Strategies.con`, `StrategicAreas.con`, `AI.con`, `AIPathFinding.con`) via `bf42_tool.py` / `rfa_bridge.py` to record real usage counts and argument patterns (`[RFA]`).
+  3. Cross-check against the 3 official DICE AI PDFs (`BasicAI.pdf`, `StrategyAI1.pdf`, `VehicleAI.pdf`) strictly for **behavioral intent**, marking any PDF-only command missing from `BF1942.exe` as `[MDT]` or `[INVALID]`.
+- **What to Add to `05-ai-and-pathfinding.md`:**
+  1. Add a `> **Provenance:**` header line.
+  2. **New Section — Retail-Verified AI Command Reference (`[EXE]` / `[DBG]`):** Grouped compact tables for `aiStrategy.*`, `aiSettings.*`, `ai.*`, `aiPathfinding.*`, `aiTemplate.*`, `aiTemplatePlugIn.*`, and `weaponTemplate.*` with exact argument signatures, cross-file link targets (condition names, prerequisite names, strategy names, strategic area names), and vanilla usage counts.
+  3. **Strategy State-Machine Grammar & Verified Example:** Exact lifecycle (`createStrategy` → `setConditionStrength` / `setPrerequisite` / `addCondition` / `addAggression` / `setIsValidModifier` → `ai.addSAIStrategy`) illustrated with a real vanilla `Strategies.con` excerpt (`[RFA]`).
+  4. **`[INVALID]` / `[DBG]` Pitfalls Callout:** Explicitly list debug-only AI inspection commands vs. non-existent commands (e.g. `aiStrategy.createTimeCondition`, `aiStrategy.setStrategy`, `aiSettings.setUnitWeights`) so neither modders nor LLMs hallucinate them.
