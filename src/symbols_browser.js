@@ -485,22 +485,145 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         font-size: 10px;
         background: rgba(55, 148, 255, 0.16);
         color: var(--vscode-textLink-foreground, #3794ff);
+        cursor: pointer;
+    }
+    .tag-act:hover { background: rgba(55, 148, 255, 0.28); }
+    .tag-sec {
+        padding: 1px 5px;
+        border-radius: 3px;
+        font-size: 10px;
+        background: rgba(128,128,128,0.16);
+        color: var(--vscode-foreground);
+        cursor: pointer;
+    }
+    .tag-sec:hover { background: rgba(128,128,128,0.28); }
+    .insp-folder {
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--vscode-descriptionForeground);
+        padding: 5px 6px 2px 6px;
+        margin-top: 3px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        border-bottom: 1px dashed rgba(128,128,128,0.18);
+    }
+    .insp-folder:first-child { margin-top: 0; }
+    .insp-sub-line {
+        font-size: 10.5px;
+        color: var(--vscode-descriptionForeground);
+        font-family: var(--vscode-editor-font-family, monospace);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        padding-left: 20px;
+        margin-top: 1px;
+    }
+    .insp-row-wrap {
+        padding: 4px 6px;
+        border-radius: 3px;
+    }
+    .insp-row-wrap:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.12)); }
+    .insp-row-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 11.5px;
+    }
+    .insp-row-wrap.clickable { cursor: pointer; }
+    .insp-row-wrap.missing { opacity: 0.68; }
+    .insp-sub-blocks {
+        margin: 2px 0 3px 18px;
+        padding-left: 8px;
+        border-left: 1px solid rgba(128,128,128,0.28);
+    }
+    .insp-blk {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 2px 5px;
+        border-radius: 2px;
+        font-size: 11px;
+        font-family: var(--vscode-editor-font-family, monospace);
+        cursor: pointer;
+    }
+    .insp-blk:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.16)); }
+    .line-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding-left: 20px;
+        margin-top: 3px;
+    }
+    .line-chip {
+        padding: 0 5px;
+        border-radius: 3px;
+        font-size: 10.5px;
+        font-family: var(--vscode-editor-font-family, monospace);
+        background: rgba(55, 148, 255, 0.14);
+        color: var(--vscode-textLink-foreground, #3794ff);
+        cursor: pointer;
+    }
+    .line-chip:hover { background: rgba(55, 148, 255, 0.28); }
+    .sec-hdr-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+    }
+    .sec-mini-btns { display: inline-flex; gap: 4px; }
+    .sec-mini-btns button { padding: 1px 6px; font-size: 10px; }
+    .hier-tree {
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 11.5px;
+        padding: 4px 6px;
     }
     .hier-node {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 6px;
-        padding: 3px 6px;
+        padding: 2px 4px;
         border-radius: 3px;
-        font-size: 11.5px;
         cursor: pointer;
+        line-height: 1.45;
     }
     .hier-node:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.14)); }
-    .hier-rel {
-        font-size: 10px;
+    .hier-left {
+        min-width: 0;
+        display: inline-flex;
+        align-items: center;
+        white-space: pre;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .hier-guides {
         color: var(--vscode-descriptionForeground);
-        margin-right: 4px;
+        opacity: 0.55;
+        user-select: none;
+    }
+    .hier-tog {
+        display: inline-block;
+        width: 14px;
+        text-align: center;
+        font-size: 9.5px;
+        color: var(--vscode-descriptionForeground);
+        cursor: pointer;
+        user-select: none;
+        flex: 0 0 auto;
+    }
+    .hier-tog:hover { color: var(--vscode-foreground); }
+    .hier-rel {
+        font-size: 9.5px;
+        padding: 0 4px;
+        margin-right: 5px;
+        border-radius: 2px;
+        background: rgba(128,128,128,0.16);
+        color: var(--vscode-descriptionForeground);
     }
 </style>
 </head>
@@ -604,6 +727,7 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
 
     let selectedKey = "";
     let selectedKind = "";
+    let restoredInspect = null;
     let currentInspLoc = null;
     let inspReqId = 0;
     const inspHistory = [];
@@ -617,7 +741,10 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
                 hasCustomExpand,
                 expandedNodes: Array.from(expandedNodes),
                 collapsedNodes: Array.from(collapsedNodes),
-                scrollY: savedScrollY
+                scrollY: savedScrollY,
+                inspectorOpen: inspEl.classList.contains("open"),
+                selectedKind,
+                selectedKey
             }));
         } catch (_e) {}
     }
@@ -649,6 +776,9 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
                 if (Array.isArray(prev.collapsedNodes)) collapsedNodes = new Set(prev.collapsedNodes.map(String));
             }
             if (typeof prev.scrollY === "number" && prev.scrollY > 0) savedScrollY = prev.scrollY;
+            if (prev.inspectorOpen && typeof prev.selectedKey === "string" && prev.selectedKey) {
+                restoredInspect = { kind: prev.selectedKind || "obj", key: prev.selectedKey };
+            }
         }
     } catch (_e) {}
 
@@ -733,6 +863,7 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         inspSubEl.textContent = "Resolving entity hierarchy & assets...";
         inspBodyEl.innerHTML = '<div class="insp-loading">Scanning scripts, meshes, shaders, textures, and sounds...</div>';
         const reqId = ++inspReqId;
+        saveUiState();
         vscode.postMessage({ type: "inspectEntity", reqId, kind: selectedKind, key: selectedKey });
         highlightSelectedRow();
     }
@@ -746,15 +877,67 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         if (hit) hit.classList.add("selected");
     }
 
-    function makeSection(title, count, openByDefault, bodyEl) {
+    function makeSection(title, count, openByDefault, bodyEl, extraHeaderEl = null) {
         const det = document.createElement("details");
         det.className = "insp-sec";
         if (openByDefault) det.open = true;
         const sum = document.createElement("summary");
-        sum.textContent = title + " (" + count + ")";
+        if (extraHeaderEl) {
+            const row = document.createElement("span");
+            row.className = "sec-hdr-row";
+            const lbl = document.createElement("span");
+            lbl.textContent = title + " (" + count + ")";
+            row.appendChild(lbl);
+            row.appendChild(extraHeaderEl);
+            sum.appendChild(row);
+        } else {
+            sum.textContent = title + " (" + count + ")";
+        }
         det.appendChild(sum);
         det.appendChild(bodyEl);
         return det;
+    }
+
+    function shortRelation(rel) {
+        const r = String(rel || "");
+        if (!r || r === "root" || r === "addTemplate") return "";
+        if (r.startsWith("projectile")) return "proj";
+        if (r.startsWith("addArmorEffect")) return r.replace("addArmorEffect", "armor");
+        if (r.startsWith("setObjectTemplate")) return r.replace("setObjectTemplate", "spawn");
+        if (r.startsWith("template(")) return "emit";
+        return r;
+    }
+
+    function groupByFolder(items) {
+        const map = new Map();
+        for (const it of items) {
+            const key = (it.source ? (it.source + " :: ") : "") + (it.folder || "(root)");
+            let grp = map.get(key);
+            if (!grp) {
+                grp = { folder: it.folder || "(root)", source: it.source || "", layer: it.layer || "", items: [] };
+                map.set(key, grp);
+            }
+            grp.items.push(it);
+        }
+        return Array.from(map.values());
+    }
+
+    function makeFolderHeader(grp) {
+        const hdr = document.createElement("div");
+        hdr.className = "insp-folder";
+        const left = document.createElement("span");
+        left.style.overflow = "hidden";
+        left.style.textOverflow = "ellipsis";
+        left.style.whiteSpace = "nowrap";
+        left.textContent = "📁 " + grp.folder;
+        hdr.appendChild(left);
+        if (grp.source || grp.layer) {
+            const right = document.createElement("span");
+            right.className = "ly-badge" + (grp.layer === "LEVEL" ? " ly-level" : (String(grp.layer || "").startsWith("MOD") ? " ly-mod" : ""));
+            right.textContent = grp.source || grp.layer;
+            hdr.appendChild(right);
+        }
+        return hdr;
     }
 
     function renderInspectorData(res) {
@@ -783,259 +966,520 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         }
         const sumTxt = document.createElement("span");
         const parts = [];
-        if ((res.scripts || []).length) parts.push(res.scripts.length + " scripts");
-        if ((res.meshes || []).length) parts.push(res.meshes.length + " meshes");
-        if ((res.textures || []).length) parts.push(res.textures.length + " textures");
-        if ((res.sounds || []).length) parts.push(res.sounds.length + " sounds");
+        if ((res.scripts || []).length) parts.push(res.scripts.length + (res.scripts.length === 1 ? " script" : " scripts"));
+        if ((res.meshes || []).length) parts.push(res.meshes.length + (res.meshes.length === 1 ? " mesh" : " meshes"));
+        if ((res.textures || []).length) parts.push(res.textures.length + (res.textures.length === 1 ? " texture" : " textures"));
+        if ((res.soundScripts || []).length) parts.push(res.soundScripts.length + " .ssc" + (res.totalWavs ? " (" + res.totalWavs + " .wav)" : ""));
         if ((res.animations || []).length) parts.push(res.animations.length + " anims");
         sumTxt.textContent = parts.join(" · ");
         inspSubEl.appendChild(sumTxt);
 
-        // 1. Component Hierarchy
+        // 1. Component Hierarchy (collapsible tree with ├─ / └─ / │ guides!)
         if (res.hierarchy && (res.hierarchy.children || []).length > 0) {
             const hWrap = document.createElement("div");
-            hWrap.className = "insp-list";
+            hWrap.className = "hier-tree";
+            const collapsedHier = new Set();
             let totalNodes = 0;
-            function walkH(node, depth) {
+            const allBranchIds = [];
+            const countAll = (n, pathId) => {
                 totalNodes++;
-                const row = document.createElement("div");
-                row.className = "hier-node" + (node.missing ? " missing" : "");
-                row.style.paddingLeft = (6 + depth * 14) + "px";
-                const left = document.createElement("span");
-                left.className = "insp-item-main";
-                if (depth > 0 && node.relation) {
-                    const rel = document.createElement("span");
-                    rel.className = "hier-rel";
-                    rel.textContent = node.relation + " → ";
-                    left.appendChild(rel);
+                if ((n.children || []).length > 0) {
+                    allBranchIds.push(pathId);
+                    n.children.forEach((c, i) => countAll(c, pathId + "/" + i + ":" + c.key));
                 }
-                const nm = document.createElement("span");
-                nm.className = node.missing ? "" : "sym-name";
-                nm.textContent = node.name;
-                left.appendChild(nm);
-                if (node.type) {
-                    const t = document.createElement("span");
-                    t.className = "type-pill";
-                    t.textContent = node.type;
-                    left.appendChild(t);
-                }
-                row.appendChild(left);
+            };
+            countAll(res.hierarchy, "root");
 
-                const right = document.createElement("span");
-                right.className = "insp-item-meta";
-                if (node.missing) {
-                    const ms = document.createElement("span");
-                    ms.className = "tag-miss";
-                    ms.textContent = "MISSING";
-                    right.appendChild(ms);
-                } else {
-                    if (node.cycle) right.textContent = "(cycle)";
-                    if (node.loc) {
-                        const jb = document.createElement("button");
-                        jb.className = "jump-mini";
-                        jb.textContent = "↗";
-                        jb.title = "Open definition in editor";
-                        jb.addEventListener("click", (ev) => { ev.stopPropagation(); openSymbolDef(node.loc); });
-                        right.appendChild(jb);
+            function renderHierTree() {
+                hWrap.innerHTML = "";
+                const frag = document.createDocumentFragment();
+                function walkH(node, depth, prefixStr, isLast, pathId) {
+                    const kids = node.children || [];
+                    const hasKids = kids.length > 0;
+                    const isOpen = hasKids && !collapsedHier.has(pathId);
+
+                    const row = document.createElement("div");
+                    row.className = "hier-node" + (node.missing ? " missing" : "");
+                    const left = document.createElement("span");
+                    left.className = "hier-left";
+
+                    if (depth > 0) {
+                        const g = document.createElement("span");
+                        g.className = "hier-guides";
+                        g.textContent = prefixStr + (isLast ? "└─ " : "├─ ");
+                        left.appendChild(g);
                     }
-                    row.addEventListener("click", () => {
-                        if (node.key !== selectedKey) requestInspect("obj", node.key, true);
-                        else if (node.loc) openSymbolDef(node.loc);
-                    });
+                    const tog = document.createElement("span");
+                    tog.className = "hier-tog";
+                    tog.textContent = hasKids ? (isOpen ? "▼" : "▶") : "·";
+                    if (hasKids) {
+                        tog.title = isOpen ? "Collapse children" : "Expand children";
+                        tog.addEventListener("click", (ev) => {
+                            ev.stopPropagation();
+                            if (collapsedHier.has(pathId)) collapsedHier.delete(pathId);
+                            else collapsedHier.add(pathId);
+                            renderHierTree();
+                        });
+                    }
+                    left.appendChild(tog);
+
+                    const relTag = shortRelation(node.relation);
+                    if (depth > 0 && relTag) {
+                        const rel = document.createElement("span");
+                        rel.className = "hier-rel";
+                        rel.textContent = relTag;
+                        left.appendChild(rel);
+                    }
+                    const nm = document.createElement("span");
+                    nm.className = node.missing ? "" : "sym-name";
+                    nm.textContent = node.name;
+                    left.appendChild(nm);
+                    if (node.type) {
+                        const t = document.createElement("span");
+                        t.className = "type-pill";
+                        t.textContent = node.type;
+                        left.appendChild(t);
+                    }
+                    if (hasKids && !isOpen) {
+                        const cnt = document.createElement("span");
+                        cnt.className = "node-cnt";
+                        cnt.style.marginLeft = "5px";
+                        cnt.textContent = "(+" + kids.length + ")";
+                        left.appendChild(cnt);
+                    }
+                    row.appendChild(left);
+
+                    const right = document.createElement("span");
+                    right.className = "insp-item-meta";
+                    if (node.missing) {
+                        const ms = document.createElement("span");
+                        ms.className = "tag-miss";
+                        ms.textContent = "MISSING";
+                        right.appendChild(ms);
+                    } else {
+                        if (node.cycle) right.textContent = "(cycle)";
+                        if (node.loc) {
+                            const jb = document.createElement("button");
+                            jb.className = "jump-mini";
+                            jb.textContent = "↗";
+                            jb.title = "Open definition in editor";
+                            jb.addEventListener("click", (ev) => { ev.stopPropagation(); openSymbolDef(node.loc); });
+                            right.appendChild(jb);
+                        }
+                        row.addEventListener("click", () => {
+                            if (node.key !== selectedKey) requestInspect("obj", node.key, true);
+                            else if (node.loc) openSymbolDef(node.loc);
+                        });
+                    }
+                    row.appendChild(right);
+                    frag.appendChild(row);
+
+                    if (isOpen) {
+                        const nextPrefix = depth === 0 ? "" : (prefixStr + (isLast ? "   " : "│  "));
+                        for (let i = 0; i < kids.length; i++) {
+                            walkH(kids[i], depth + 1, nextPrefix, i === kids.length - 1, pathId + "/" + i + ":" + kids[i].key);
+                        }
+                    }
                 }
-                row.appendChild(right);
-                hWrap.appendChild(row);
-                for (const ch of (node.children || [])) walkH(ch, depth + 1);
+                walkH(res.hierarchy, 0, "", true, "root");
+                hWrap.appendChild(frag);
             }
-            walkH(res.hierarchy, 0);
-            inspBodyEl.appendChild(makeSection("Component Hierarchy", totalNodes, true, hWrap));
+            renderHierTree();
+
+            const hBtns = document.createElement("span");
+            hBtns.className = "sec-mini-btns";
+            const bExp = document.createElement("button");
+            bExp.textContent = "Expand";
+            bExp.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); collapsedHier.clear(); renderHierTree(); });
+            const bCol = document.createElement("button");
+            bCol.textContent = "Collapse";
+            bCol.addEventListener("click", (ev) => {
+                ev.preventDefault(); ev.stopPropagation();
+                for (const id of allBranchIds) { if (id !== "root") collapsedHier.add(id); }
+                renderHierTree();
+            });
+            hBtns.appendChild(bExp);
+            hBtns.appendChild(bCol);
+            inspBodyEl.appendChild(makeSection("Component Hierarchy", totalNodes, true, hWrap, hBtns));
         }
 
-        // 2. Scripts (.con / .inc)
+        // 2. Scripts (.con / .inc) — grouped by Folder -> Unique File (with collapsible template blocks!)
         if ((res.scripts || []).length > 0) {
             const list = document.createElement("div");
             list.className = "insp-list";
-            for (const s of res.scripts) {
-                const row = document.createElement("div");
-                row.className = "insp-item";
-                row.title = s.label + ":" + s.line + " (" + s.templateName + ")";
-                const left = document.createElement("span");
-                left.className = "insp-item-main";
-                left.textContent = "📄 " + s.label + ":" + s.line;
-                const right = document.createElement("span");
-                right.className = "insp-item-meta";
-                right.textContent = s.templateName + " (" + s.action + ")";
-                row.appendChild(left);
-                row.appendChild(right);
-                row.addEventListener("click", () => openSymbolDef(s));
-                list.appendChild(row);
+            const groups = groupByFolder(res.scripts);
+            for (const grp of groups) {
+                list.appendChild(makeFolderHeader(grp));
+                for (const f of grp.items) {
+                    const blocks = f.blocks || [];
+                    const firstLine = blocks.length > 0 ? blocks[0].line : 1;
+                    const wrap = document.createElement("div");
+                    wrap.className = "insp-row-wrap clickable";
+                    wrap.title = (f.source ? f.source + " :: " : "") + f.relPath;
+
+                    const top = document.createElement("div");
+                    top.className = "insp-row-top";
+                    const left = document.createElement("span");
+                    left.className = "insp-item-main";
+                    const tog = document.createElement("span");
+                    tog.className = "hier-tog";
+                    tog.textContent = blocks.length > 1 ? "▶" : " ";
+                    left.appendChild(tog);
+                    const fn = document.createElement("span");
+                    fn.textContent = "📄 " + f.fileName + (blocks.length === 1 ? ":" + firstLine : "");
+                    left.appendChild(fn);
+                    top.appendChild(left);
+
+                    const right = document.createElement("span");
+                    right.className = "insp-item-meta";
+                    if (blocks.length > 1) {
+                        const bc = document.createElement("span");
+                        bc.textContent = blocks.length + " templates";
+                        right.appendChild(bc);
+                    } else if (blocks.length === 1) {
+                        const bc = document.createElement("span");
+                        bc.textContent = blocks[0].templateName + " (" + blocks[0].action + ")";
+                        right.appendChild(bc);
+                    }
+                    const jb = document.createElement("button");
+                    jb.className = "jump-mini";
+                    jb.textContent = "↗";
+                    jb.title = "Open " + f.fileName + " at line " + firstLine;
+                    jb.addEventListener("click", (ev) => {
+                        ev.stopPropagation();
+                        openSymbolDef({ absPath: f.absPath, rfaPath: f.rfaPath, rfaMember: f.rfaMember, layer: f.layer, line: firstLine });
+                    });
+                    right.appendChild(jb);
+                    top.appendChild(right);
+                    wrap.appendChild(top);
+
+                    if (blocks.length > 1) {
+                        const sub = document.createElement("div");
+                        sub.className = "insp-sub-blocks";
+                        sub.style.display = "none";
+                        for (const b of blocks) {
+                            const br = document.createElement("div");
+                            br.className = "insp-blk";
+                            const bl = document.createElement("span");
+                            bl.textContent = ":" + b.line + "  " + b.templateName;
+                            const ba = document.createElement("span");
+                            ba.className = "insp-item-meta";
+                            ba.textContent = b.action;
+                            br.appendChild(bl);
+                            br.appendChild(ba);
+                            br.addEventListener("click", (ev) => {
+                                ev.stopPropagation();
+                                openSymbolDef({ absPath: f.absPath, rfaPath: f.rfaPath, rfaMember: f.rfaMember, layer: f.layer, line: b.line });
+                            });
+                            sub.appendChild(br);
+                        }
+                        wrap.appendChild(sub);
+                        wrap.addEventListener("click", () => {
+                            const open = sub.style.display !== "none";
+                            sub.style.display = open ? "none" : "block";
+                            tog.textContent = open ? "▶" : "▼";
+                        });
+                    } else {
+                        wrap.addEventListener("click", () => {
+                            openSymbolDef({ absPath: f.absPath, rfaPath: f.rfaPath, rfaMember: f.rfaMember, layer: f.layer, line: firstLine });
+                        });
+                    }
+                    list.appendChild(wrap);
+                }
             }
             inspBodyEl.appendChild(makeSection("Scripts (.con / .inc)", res.scripts.length, true, list));
         }
 
-        // 3. 3D Meshes & .rs Shaders
-        const meshShaderCount = (res.meshes || []).length + (res.shaders || []).length;
-        if (meshShaderCount > 0) {
+        // 3. 3D Meshes & Companion .rs Shaders — grouped by Archive/Folder, paired with owner & .rs button!
+        if ((res.meshes || []).length > 0) {
             const list = document.createElement("div");
             list.className = "insp-list";
-            for (const m of (res.meshes || [])) {
-                const row = document.createElement("div");
-                row.className = "insp-item" + (m.missing ? " missing" : "");
-                row.title = (m.rfaMember || m.absPath || m.rawPath) + " (" + m.geomName + ")";
-                const left = document.createElement("span");
-                left.className = "insp-item-main";
-                left.textContent = "🧊 " + m.name;
-                const right = document.createElement("span");
-                right.className = "insp-item-meta";
-                if (m.missing) {
-                    const ms = document.createElement("span");
-                    ms.className = "tag-miss";
-                    ms.textContent = "MISSING";
-                    right.appendChild(ms);
-                } else if (m.isSm) {
-                    const act = document.createElement("span");
-                    act.className = "tag-act";
-                    act.textContent = "3D Preview";
-                    right.appendChild(act);
-                    row.addEventListener("click", () => vscode.postMessage({ type: "previewAsset", kind: "mesh", ...m }));
+            const groups = groupByFolder(res.meshes);
+            for (const grp of groups) {
+                list.appendChild(makeFolderHeader(grp));
+                for (const m of grp.items) {
+                    const wrap = document.createElement("div");
+                    wrap.className = "insp-row-wrap" + (m.missing ? " missing" : (m.isSm ? " clickable" : ""));
+                    wrap.title = (m.source ? m.source + " :: " : "") + m.relPath;
+
+                    const top = document.createElement("div");
+                    top.className = "insp-row-top";
+                    const left = document.createElement("span");
+                    left.className = "insp-item-main";
+                    left.textContent = "🧊 " + m.name;
+                    top.appendChild(left);
+
+                    const right = document.createElement("span");
+                    right.className = "insp-item-meta";
+                    if (m.missing) {
+                        const ms = document.createElement("span");
+                        ms.className = "tag-miss";
+                        ms.textContent = "MISSING";
+                        right.appendChild(ms);
+                    } else {
+                        if (m.isSm) {
+                            const act = document.createElement("span");
+                            act.className = "tag-act";
+                            act.textContent = "3D Preview";
+                            act.addEventListener("click", (ev) => {
+                                ev.stopPropagation();
+                                vscode.postMessage({ type: "previewAsset", kind: "mesh", ...m });
+                            });
+                            right.appendChild(act);
+                        }
+                        if (m.rs) {
+                            const rsb = document.createElement("span");
+                            rsb.className = "tag-sec";
+                            rsb.textContent = ".rs Shader";
+                            rsb.title = "Open " + m.rs.relPath;
+                            rsb.addEventListener("click", (ev) => {
+                                ev.stopPropagation();
+                                openSymbolDef(m.rs);
+                            });
+                            right.appendChild(rsb);
+                        }
+                    }
+                    top.appendChild(right);
+                    wrap.appendChild(top);
+
+                    const sub = document.createElement("div");
+                    sub.className = "insp-sub-line";
+                    const ownersTxt = (m.owners || []).length > 0 ? "← " + m.owners.slice(0, 3).join(", ") : "";
+                    sub.textContent = [ownersTxt, m.geomName && m.geomName !== m.name ? "(" + m.geomName + ")" : ""].filter(Boolean).join(" · ");
+                    if (sub.textContent) wrap.appendChild(sub);
+
+                    if (!m.missing && m.isSm) {
+                        wrap.addEventListener("click", () => vscode.postMessage({ type: "previewAsset", kind: "mesh", ...m }));
+                    }
+                    list.appendChild(wrap);
                 }
-                row.appendChild(left);
-                row.appendChild(right);
-                list.appendChild(row);
             }
-            for (const sh of (res.shaders || [])) {
-                const row = document.createElement("div");
-                row.className = "insp-item";
-                row.title = sh.rfaMember || sh.absPath || sh.name;
-                const left = document.createElement("span");
-                left.className = "insp-item-main";
-                left.textContent = "🎨 " + sh.name;
-                const right = document.createElement("span");
-                right.className = "insp-item-meta";
-                right.textContent = "shader";
-                row.appendChild(left);
-                row.appendChild(right);
-                row.addEventListener("click", () => openSymbolDef(sh));
-                list.appendChild(row);
-            }
-            inspBodyEl.appendChild(makeSection("Meshes & Shaders (.sm / .tm / .rs)", meshShaderCount, true, list));
+            inspBodyEl.appendChild(makeSection("Meshes & Shaders (.sm / .tm / .rs)", res.meshes.length, true, list));
         }
 
-        // 4. Textures (.dds / .tga)
+        // 4. Textures (.dds / .tga) — grouped by Archive/Folder with shader/script provenance!
         if ((res.textures || []).length > 0) {
             const list = document.createElement("div");
             list.className = "insp-list";
-            for (const t of res.textures) {
-                const row = document.createElement("div");
-                row.className = "insp-item" + (t.missing ? " missing" : "");
-                row.title = t.rfaMember || t.absPath || t.rawPath;
-                const left = document.createElement("span");
-                left.className = "insp-item-main";
-                left.textContent = "🖼️ " + t.name;
-                const right = document.createElement("span");
-                right.className = "insp-item-meta";
-                if (t.missing) {
-                    const ms = document.createElement("span");
-                    ms.className = "tag-miss";
-                    ms.textContent = "MISSING";
-                    right.appendChild(ms);
-                } else {
-                    const act = document.createElement("span");
-                    act.className = "tag-act";
-                    act.textContent = "Preview";
-                    right.appendChild(act);
-                    row.addEventListener("click", () => vscode.postMessage({ type: "previewAsset", kind: "image", ...t }));
+            const groups = groupByFolder(res.textures);
+            for (const grp of groups) {
+                list.appendChild(makeFolderHeader(grp));
+                for (const t of grp.items) {
+                    const wrap = document.createElement("div");
+                    wrap.className = "insp-row-wrap" + (t.missing ? " missing" : " clickable");
+                    wrap.title = (t.source ? t.source + " :: " : "") + t.relPath;
+
+                    const top = document.createElement("div");
+                    top.className = "insp-row-top";
+                    const left = document.createElement("span");
+                    left.className = "insp-item-main";
+                    left.textContent = "🖼️ " + t.name;
+                    top.appendChild(left);
+
+                    const right = document.createElement("span");
+                    right.className = "insp-item-meta";
+                    if (t.missing) {
+                        const ms = document.createElement("span");
+                        ms.className = "tag-miss";
+                        ms.textContent = "MISSING";
+                        right.appendChild(ms);
+                    } else {
+                        const act = document.createElement("span");
+                        act.className = "tag-act";
+                        act.textContent = "Preview";
+                        right.appendChild(act);
+                        wrap.addEventListener("click", () => vscode.postMessage({ type: "previewAsset", kind: "image", ...t }));
+                    }
+                    top.appendChild(right);
+                    wrap.appendChild(top);
+
+                    if ((t.usedBy || []).length > 0) {
+                        const sub = document.createElement("div");
+                        sub.className = "insp-sub-line";
+                        sub.textContent = "← " + t.usedBy.slice(0, 3).join(", ") + (t.usedBy.length > 3 ? " (+" + (t.usedBy.length - 3) + ")" : "");
+                        wrap.appendChild(sub);
+                    }
+                    list.appendChild(wrap);
                 }
-                row.appendChild(left);
-                row.appendChild(right);
-                list.appendChild(row);
             }
             inspBodyEl.appendChild(makeSection("Textures (.dds / .tga)", res.textures.length, true, list));
         }
 
-        // 5. Sounds (.ssc & .wav)
-        const sndCount = (res.soundScripts || []).length + (res.sounds || []).length;
-        if (sndCount > 0) {
+        // 5. Sounds — true nested .ssc -> .wav tree!
+        if ((res.soundScripts || []).length > 0) {
             const list = document.createElement("div");
             list.className = "insp-list";
-            for (const sc of (res.soundScripts || [])) {
-                const row = document.createElement("div");
-                row.className = "insp-item" + (sc.missing ? " missing" : "");
-                row.title = sc.rfaMember || sc.absPath || sc.rawPath;
+            for (const sc of res.soundScripts) {
+                const wavs = sc.wavs || [];
+                const wrap = document.createElement("div");
+                wrap.className = "insp-row-wrap" + (sc.missing ? " missing" : " clickable");
+                wrap.title = (sc.source ? sc.source + " :: " : "") + sc.relPath;
+
+                const top = document.createElement("div");
+                top.className = "insp-row-top";
                 const left = document.createElement("span");
                 left.className = "insp-item-main";
-                left.textContent = "📜 " + sc.name;
+                const tog = document.createElement("span");
+                tog.className = "hier-tog";
+                tog.textContent = wavs.length > 0 ? "▼" : " ";
+                left.appendChild(tog);
+                const sn = document.createElement("span");
+                sn.textContent = "📜 " + sc.name;
+                left.appendChild(sn);
+                top.appendChild(left);
+
                 const right = document.createElement("span");
                 right.className = "insp-item-meta";
-                right.textContent = sc.missing ? "MISSING" : ".ssc";
-                if (!sc.missing) row.addEventListener("click", () => openSymbolDef(sc));
-                row.appendChild(left);
-                row.appendChild(right);
-                list.appendChild(row);
-            }
-            for (const w of (res.sounds || [])) {
-                const row = document.createElement("div");
-                row.className = "insp-item" + (w.missing ? " missing" : "");
-                row.title = w.rfaMember || w.absPath || w.rawPath;
-                const left = document.createElement("span");
-                left.className = "insp-item-main";
-                left.textContent = "🔊 " + w.name;
-                const right = document.createElement("span");
-                right.className = "insp-item-meta";
-                if (w.missing) {
+                if (sc.missing) {
                     const ms = document.createElement("span");
                     ms.className = "tag-miss";
                     ms.textContent = "MISSING";
                     right.appendChild(ms);
                 } else {
-                    const act = document.createElement("span");
-                    act.className = "tag-act";
-                    act.textContent = "Play";
-                    right.appendChild(act);
-                    row.addEventListener("click", () => vscode.postMessage({ type: "previewAsset", kind: "audio", ...w }));
+                    if (wavs.length > 0) {
+                        const wc = document.createElement("span");
+                        wc.textContent = wavs.length + " .wav";
+                        right.appendChild(wc);
+                    }
+                    const jb = document.createElement("button");
+                    jb.className = "jump-mini";
+                    jb.textContent = "↗";
+                    jb.title = "Open " + sc.relPath;
+                    jb.addEventListener("click", (ev) => { ev.stopPropagation(); openSymbolDef(sc); });
+                    right.appendChild(jb);
                 }
-                row.appendChild(left);
-                row.appendChild(right);
-                list.appendChild(row);
+                top.appendChild(right);
+                wrap.appendChild(top);
+
+                const subPath = document.createElement("div");
+                subPath.className = "insp-sub-line";
+                subPath.textContent = (sc.source ? "[" + sc.source + "] " : "") + sc.relPath + ((sc.owners || []).length ? " · ← " + sc.owners.slice(0, 2).join(", ") : "");
+                wrap.appendChild(subPath);
+
+                if (wavs.length > 0) {
+                    const sub = document.createElement("div");
+                    sub.className = "insp-sub-blocks";
+                    for (const w of wavs) {
+                        const wr = document.createElement("div");
+                        wr.className = "insp-blk" + (w.missing ? " missing" : "");
+                        wr.title = (w.source ? w.source + " :: " : "") + w.relPath;
+                        const wl = document.createElement("span");
+                        wl.className = "insp-item-main";
+                        wl.textContent = "🔊 " + w.name + (w.folder && w.folder !== "(root)" ? "  (" + w.folder + ")" : "");
+                        const wrMeta = document.createElement("span");
+                        wrMeta.className = "insp-item-meta";
+                        if (w.missing) {
+                            const ms = document.createElement("span");
+                            ms.className = "tag-miss";
+                            ms.textContent = "MISSING";
+                            wrMeta.appendChild(ms);
+                        } else {
+                            const act = document.createElement("span");
+                            act.className = "tag-act";
+                            act.textContent = "Play";
+                            wrMeta.appendChild(act);
+                            wr.addEventListener("click", (ev) => {
+                                ev.stopPropagation();
+                                vscode.postMessage({ type: "previewAsset", kind: "audio", ...w });
+                            });
+                        }
+                        wr.appendChild(wl);
+                        wr.appendChild(wrMeta);
+                        sub.appendChild(wr);
+                    }
+                    wrap.appendChild(sub);
+                    wrap.addEventListener("click", () => {
+                        const open = sub.style.display !== "none";
+                        sub.style.display = open ? "none" : "block";
+                        tog.textContent = open ? "▶" : "▼";
+                    });
+                } else if (!sc.missing) {
+                    wrap.addEventListener("click", () => openSymbolDef(sc));
+                }
+                list.appendChild(wrap);
             }
-            inspBodyEl.appendChild(makeSection("Sounds (.ssc / .wav)", sndCount, false, list));
+            const sndTitle = res.totalWavs ? "Sounds (" + res.soundScripts.length + " .ssc, " + res.totalWavs + " .wav)" : "Sounds (.ssc / .wav)";
+            inspBodyEl.appendChild(makeSection(sndTitle, res.soundScripts.length, false, list));
         }
 
-        // 6. Animations & Skeletons (.ske / .skn / .baf)
+        // 6. Animations & Skeletons (.ske / .skn / .baf) — grouped by Archive/Folder!
         if ((res.animations || []).length > 0) {
             const list = document.createElement("div");
             list.className = "insp-list";
-            for (const a of res.animations) {
-                const row = document.createElement("div");
-                row.className = "insp-item" + (a.missing ? " missing" : "");
-                row.title = a.rfaMember || a.absPath || a.rawPath;
-                const left = document.createElement("span");
-                left.className = "insp-item-main";
-                left.textContent = "🦴 " + a.name;
-                const right = document.createElement("span");
-                right.className = "insp-item-meta";
-                right.textContent = a.missing ? "MISSING" : (a.layer || a.geomType || "");
-                row.appendChild(left);
-                row.appendChild(right);
-                list.appendChild(row);
+            const groups = groupByFolder(res.animations);
+            for (const grp of groups) {
+                list.appendChild(makeFolderHeader(grp));
+                for (const a of grp.items) {
+                    const wrap = document.createElement("div");
+                    wrap.className = "insp-row-wrap" + (a.missing ? " missing" : "");
+                    wrap.title = (a.source ? a.source + " :: " : "") + a.relPath;
+                    const top = document.createElement("div");
+                    top.className = "insp-row-top";
+                    const left = document.createElement("span");
+                    left.className = "insp-item-main";
+                    left.textContent = "🦴 " + a.name;
+                    const right = document.createElement("span");
+                    right.className = "insp-item-meta";
+                    right.textContent = a.missing ? "MISSING" : (a.geomType || a.layer || "");
+                    top.appendChild(left);
+                    top.appendChild(right);
+                    wrap.appendChild(top);
+                    if ((a.owners || []).length > 0) {
+                        const sub = document.createElement("div");
+                        sub.className = "insp-sub-line";
+                        sub.textContent = "← " + a.owners.slice(0, 3).join(", ");
+                        wrap.appendChild(sub);
+                    }
+                    list.appendChild(wrap);
+                }
             }
             inspBodyEl.appendChild(makeSection("Animations & Skeletons (.ske / .skn / .baf)", res.animations.length, false, list));
         }
 
-        // 7. Used By (Reverse references)
+        // 7. Used By (Reverse references — grouped by Folder -> File with clickable :line chips!)
         if ((res.usedBy || []).length > 0) {
             const list = document.createElement("div");
             list.className = "insp-list";
-            for (const u of res.usedBy) {
-                const row = document.createElement("div");
-                row.className = "insp-item";
-                row.title = u.label + ":" + u.line;
-                const left = document.createElement("span");
-                left.className = "insp-item-main";
-                left.textContent = "↳ " + u.label + ":" + u.line;
-                row.appendChild(left);
-                row.addEventListener("click", () => openSymbolDef(u));
-                list.appendChild(row);
+            const groups = groupByFolder(res.usedBy);
+            for (const grp of groups) {
+                list.appendChild(makeFolderHeader(grp));
+                for (const u of grp.items) {
+                    const wrap = document.createElement("div");
+                    wrap.className = "insp-row-wrap clickable";
+                    wrap.title = (u.source ? u.source + " :: " : "") + u.relPath;
+                    const top = document.createElement("div");
+                    top.className = "insp-row-top";
+                    const left = document.createElement("span");
+                    left.className = "insp-item-main";
+                    left.textContent = "↳ " + u.fileName;
+                    top.appendChild(left);
+                    wrap.appendChild(top);
+                    wrap.addEventListener("click", () => {
+                        openSymbolDef({ absPath: u.absPath, rfaPath: u.rfaPath, rfaMember: u.rfaMember, layer: u.layer, line: (u.lines && u.lines[0]) || 1 });
+                    });
+                    if ((u.lines || []).length > 0) {
+                        const chips = document.createElement("div");
+                        chips.className = "line-chips";
+                        for (const ln of u.lines.slice(0, 12)) {
+                            const ch = document.createElement("span");
+                            ch.className = "line-chip";
+                            ch.textContent = ":" + ln;
+                            ch.addEventListener("click", (ev) => {
+                                ev.stopPropagation();
+                                openSymbolDef({ absPath: u.absPath, rfaPath: u.rfaPath, rfaMember: u.rfaMember, layer: u.layer, line: ln });
+                            });
+                            chips.appendChild(ch);
+                        }
+                        if (u.lines.length > 12) {
+                            const more = document.createElement("span");
+                            more.className = "insp-item-meta";
+                            more.textContent = "+" + (u.lines.length - 12) + " more";
+                            chips.appendChild(more);
+                        }
+                        wrap.appendChild(chips);
+                    }
+                    list.appendChild(wrap);
+                }
             }
             inspBodyEl.appendChild(makeSection("Used By (References)", res.usedBy.length, false, list));
         }
@@ -1484,6 +1928,7 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         inspEl.classList.remove("open");
         selectedKey = "";
         selectedKind = "";
+        saveUiState();
         highlightSelectedRow();
     });
 
@@ -1491,6 +1936,8 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
     restoreScroll();
     if (DATA.initialInspect && DATA.initialInspect.key) {
         requestInspect(DATA.initialInspect.kind || "obj", DATA.initialInspect.key, false);
+    } else if (restoredInspect && restoredInspect.key) {
+        requestInspect(restoredInspect.kind || "obj", restoredInspect.key, false);
     }
 })();
 </script>
@@ -1500,9 +1947,11 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
 
 function createSymbolsBrowserController(vscode, callbacks) {
     let panel = null;
+    let lastSymbolsRef = null;
 
     function populate(symbols, meta, initialInspect = null) {
         if (!panel) return;
+        lastSymbolsRef = symbols;
         const viewData = prepareSymbolsViewData(symbols, meta);
         panel.title = `BF1942 Symbols: ${viewData.mod}`;
         panel.webview.html = buildSymbolsBrowserHtml(viewData, initialInspect);
@@ -1511,6 +1960,12 @@ function createSymbolsBrowserController(vscode, callbacks) {
     function open(symbols, meta, initialInspect = null) {
         if (panel) {
             panel.reveal(vscode.ViewColumn.Active);
+            if (symbols === lastSymbolsRef) {
+                if (initialInspect && initialInspect.key) {
+                    panel.webview.postMessage({ type: "inspectTarget", kind: initialInspect.kind || "obj", key: initialInspect.key });
+                }
+                return panel;
+            }
             populate(symbols, meta, initialInspect);
             return panel;
         }
@@ -1521,7 +1976,7 @@ function createSymbolsBrowserController(vscode, callbacks) {
             { enableScripts: true, retainContextWhenHidden: true }
         );
         panel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-symbols.svg"));
-        panel.onDidDispose(() => { panel = null; });
+        panel.onDidDispose(() => { panel = null; lastSymbolsRef = null; });
         panel.onDidChangeViewState((e) => {
             if (!panel) return;
             if (!e.webviewPanel.visible) panel.webview.postMessage({ type: "panelHidden" });

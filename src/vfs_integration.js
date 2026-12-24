@@ -2940,8 +2940,11 @@ function createVfsController(vscode, context) {
             }
 
             if (payload.symbols) {
+                const prevScopeTag = state.symbolsScopeTag || "";
                 state.symbols = payload.symbols;
                 const rootTag = modRootInfo ? `MODROOT::${modRootInfo.modRoot}` : modName;
+                const scopeTag = `${rootTag}::${(explicitLevelName || (levelInfo ? levelInfo.levelName : "") || state.currentLevelName || "").toLowerCase()}`;
+                state.symbolsScopeTag = scopeTag;
                 state.symbolsKey = explicitLevelName
                     ? `${rootTag}::LEVEL_RFA::${explicitLevelName.toLowerCase()}`
                     : (explicitLevelRfa
@@ -2950,7 +2953,9 @@ function createVfsController(vscode, context) {
                             ? `${rootTag}::${levelInfo.levelDir}`
                             : (standaloneFile ? `${rootTag}::FILE::${standaloneFile}` : `${rootTag}::`)));
                 codeLensChangeEmitter.fire();
-                if (symbolsBrowser && symbolsBrowser.isOpen()) {
+                // Only reload an open Symbols Browser if the active mod/level scope actually changed
+                // (never wipe inspector state when simply opening a .con file in the same mod/level!)
+                if (symbolsBrowser && symbolsBrowser.isOpen() && prevScopeTag && prevScopeTag !== scopeTag) {
                     symbolsBrowser.populate(state.symbols, buildSymbolsMeta());
                 }
             }
@@ -3263,8 +3268,38 @@ function createVfsController(vscode, context) {
             modRoot: state.currentModRoot || ""
         };
 
-        const scriptMap = new Map();
-        const geomKeys = new Set();
+        const splitPathMeta = (absPath, rfaPath, rfaMember, fallbackRaw) => {
+            let cleanRel = "";
+            let source = "Unpacked";
+            if (rfaPath && rfaMember) {
+                cleanRel = String(rfaMember).replace(/\\/g, "/").replace(/^\/+/, "");
+                source = path.basename(rfaPath);
+            } else if (absPath) {
+                const normAbs = path.resolve(absPath);
+                if (state.currentModRoot && normAbs.toLowerCase().startsWith(path.resolve(state.currentModRoot).toLowerCase() + path.sep)) {
+                    cleanRel = path.relative(state.currentModRoot, normAbs).replace(/\\/g, "/");
+                } else if (state.currentLevelDir && normAbs.toLowerCase().startsWith(path.resolve(state.currentLevelDir).toLowerCase() + path.sep)) {
+                    cleanRel = `level/${path.relative(state.currentLevelDir, normAbs).replace(/\\/g, "/")}`;
+                } else {
+                    cleanRel = normAbs.replace(/\\/g, "/");
+                }
+            } else {
+                cleanRel = String(fallbackRaw || "(unknown)").replace(/\\/g, "/").replace(/^\/+/, "");
+                source = "";
+            }
+            const dir = path.posix.dirname(cleanRel);
+            const fileName = path.posix.basename(cleanRel);
+            return {
+                relPath: cleanRel,
+                folder: (!dir || dir === ".") ? "(root)" : dir,
+                fileName,
+                source
+            };
+        };
+
+        // Group script references by unique file -> array of { line, action, templateName }
+        const scriptFileMap = new Map();
+        const geomOwners = new Map(); // geomKey -> Set<ownerTemplateName>
         const soundScriptMap = new Map();
         const netKeys = new Set();
         const lodKeys = new Set();
@@ -3279,26 +3314,41 @@ function createVfsController(vscode, context) {
                     ? `rfa::${loc.rfaPath.toLowerCase()}::${loc.rfaMember.toLowerCase()}`
                     : (loc.absPath ? `disk::${path.resolve(loc.absPath).toLowerCase()}` : "");
                 if (!fileKey) continue;
-                const entryKey = `${fileKey}::${loc.line}`;
-                if (scriptMap.has(entryKey)) continue;
-                const relLabel = loc.rfaMember
-                    ? `${path.basename(loc.rfaPath)} :: ${loc.rfaMember}`
-                    : (state.currentModRoot && loc.absPath.toLowerCase().startsWith(path.resolve(state.currentModRoot).toLowerCase() + path.sep)
-                        ? path.relative(state.currentModRoot, loc.absPath).replace(/\\/g, "/")
-                        : loc.absPath);
-                scriptMap.set(entryKey, {
-                    fileKey,
-                    label: relLabel,
-                    baseName: path.posix.basename(String(loc.rfaMember || loc.absPath || "").replace(/\\/g, "/")),
-                    layer: loc.layer || "BASE",
-                    line: loc.line || 1,
-                    action: loc.action || "create",
-                    templateName: tplLabel || rec.n || "",
-                    absPath: loc.absPath || "",
-                    rfaPath: loc.rfaPath || "",
-                    rfaMember: loc.rfaMember || ""
-                });
+                let fRec = scriptFileMap.get(fileKey);
+                if (!fRec) {
+                    const pm = splitPathMeta(loc.absPath, loc.rfaPath, loc.rfaMember, "");
+                    fRec = {
+                        fileKey,
+                        folder: pm.folder,
+                        fileName: pm.fileName,
+                        relPath: pm.relPath,
+                        source: pm.source,
+                        layer: loc.layer || "BASE",
+                        absPath: loc.absPath || "",
+                        rfaPath: loc.rfaPath || "",
+                        rfaMember: loc.rfaMember || "",
+                        blocks: [],
+                        _seenBlk: new Set()
+                    };
+                    scriptFileMap.set(fileKey, fRec);
+                }
+                const bSig = `${loc.line}::${tplLabel || rec.n || ""}`;
+                if (!fRec._seenBlk.has(bSig)) {
+                    fRec._seenBlk.add(bSig);
+                    fRec.blocks.push({
+                        line: loc.line || 1,
+                        action: loc.action || "create",
+                        templateName: tplLabel || rec.n || ""
+                    });
+                }
             }
+        };
+
+        const addGeomOwner = (gKey, ownerName) => {
+            const gk = String(gKey || "").toLowerCase();
+            if (!gk) return;
+            if (!geomOwners.has(gk)) geomOwners.set(gk, new Set());
+            if (ownerName) geomOwners.get(gk).add(ownerName);
         };
 
         // 1. Recursive ObjectTemplate hierarchy walk (cycle-safe, capped)
@@ -3320,15 +3370,19 @@ function createVfsController(vscode, context) {
             }
             visitedObjs.add(lk);
             nodeBudget--;
-            recordBlocks(rec, rec.n || k);
-            for (const g of (rec.g || [])) geomKeys.add(String(g).toLowerCase());
+            const dispName = rec.n || k;
+            recordBlocks(rec, dispName);
+            for (const g of (rec.g || [])) addGeomOwner(g, dispName);
             for (const n of (rec.nt || [])) netKeys.add(String(n).toLowerCase());
             for (const l of (rec.ld || [])) lodKeys.add(String(l).toLowerCase());
             for (const a of (rec.ai || [])) aiKeys.add(String(a).toLowerCase());
             for (const sc of (rec.s || [])) {
                 if (Array.isArray(sc) && sc[0]) {
                     const sk = `${String(sc[0]).toLowerCase()}::${String(sc[1] || "").toLowerCase()}`;
-                    if (!soundScriptMap.has(sk)) soundScriptMap.set(sk, { raw: String(sc[0]), srcRel: String(sc[1] || "") });
+                    if (!soundScriptMap.has(sk)) {
+                        soundScriptMap.set(sk, { raw: String(sc[0]), srcRel: String(sc[1] || ""), owners: new Set() });
+                    }
+                    soundScriptMap.get(sk).owners.add(dispName);
                 }
             }
 
@@ -3339,7 +3393,7 @@ function createVfsController(vscode, context) {
             }
             return {
                 key: lk,
-                name: rec.n || k,
+                name: dispName,
                 type: rec.t || "ObjectTemplate",
                 relation,
                 layer: firstLoc ? firstLoc.layer : "",
@@ -3353,21 +3407,27 @@ function createVfsController(vscode, context) {
             hierarchy = walkObj(keyLow, "root");
         } else {
             recordBlocks(rootRec, rootRec.n || keyLow);
-            if (regKind === "geom") geomKeys.add(keyLow);
+            if (regKind === "geom") addGeomOwner(keyLow, rootRec.n || keyLow);
         }
 
         // Collect blocks of referenced GeometryTemplates, Networkables, LodSelectors, aiTemplates
         const meshRefs = [];
         const seenMeshNames = new Set();
-        for (const gk of geomKeys) {
+        for (const [gk, ownersSet] of geomOwners.entries()) {
             const gRec = geomReg[gk];
             if (!gRec) continue;
             recordBlocks(gRec, gRec.n || gk);
+            const owners = Array.from(ownersSet);
             for (const mf of (gRec.m || [])) {
                 const ml = String(mf || "").toLowerCase();
                 if (ml && !seenMeshNames.has(ml)) {
                     seenMeshNames.add(ml);
-                    meshRefs.push({ name: String(mf), geomName: gRec.n || gk, geomType: gRec.t || "GeometryTemplate" });
+                    meshRefs.push({
+                        name: String(mf),
+                        geomName: gRec.n || gk,
+                        geomType: gRec.t || "GeometryTemplate",
+                        owners
+                    });
                 }
             }
         }
@@ -3375,125 +3435,184 @@ function createVfsController(vscode, context) {
         for (const lk of lodKeys) { if (lodReg[lk]) recordBlocks(lodReg[lk], lodReg[lk].n || lk); }
         for (const ak of aiKeys) { if (aiReg[ak]) recordBlocks(aiReg[ak], aiReg[ak].n || ak); }
 
-        // 2. Resolve 3D Meshes, .rs Shaders, Skeletons/Skins, and .rs Textures
+        // 2. Resolve 3D Meshes, companion .rs Shaders, Skeletons/Skins, and .rs Textures
         const meshes = [];
-        const shaders = [];
         const animations = [];
         const textureMap = new Map();
         const seenAssetKeys = new Set();
 
-        const addTextureRec = (rawTex, assetObj) => {
+        const addTextureRec = (rawTex, assetObj, usedByLabel) => {
             const clean = String(rawTex || "").trim();
             if (!clean) return;
             const tk = clean.toLowerCase();
-            if (textureMap.has(tk)) return;
-            const name = path.posix.basename(String((assetObj && (assetObj.rfaMember || assetObj.absPath)) || clean).replace(/\\/g, "/"));
-            textureMap.set(tk, {
-                name,
-                rawPath: clean,
-                layer: (assetObj && assetObj.layer) || "",
-                absPath: (assetObj && assetObj.absPath) || "",
-                rfaPath: (assetObj && assetObj.rfaPath) || "",
-                rfaMember: (assetObj && assetObj.rfaMember) || "",
-                missing: !assetObj,
-                kind: "image"
-            });
+            let rec = textureMap.get(tk);
+            if (!rec) {
+                const pm = splitPathMeta(
+                    assetObj && assetObj.absPath,
+                    assetObj && assetObj.rfaPath,
+                    assetObj && assetObj.rfaMember,
+                    clean
+                );
+                rec = {
+                    name: pm.fileName,
+                    relPath: pm.relPath,
+                    folder: pm.folder,
+                    source: pm.source,
+                    rawPath: clean,
+                    layer: (assetObj && assetObj.layer) || "",
+                    absPath: (assetObj && assetObj.absPath) || "",
+                    rfaPath: (assetObj && assetObj.rfaPath) || "",
+                    rfaMember: (assetObj && assetObj.rfaMember) || "",
+                    missing: !assetObj,
+                    kind: "image",
+                    usedBy: []
+                };
+                textureMap.set(tk, rec);
+            }
+            if (usedByLabel && !rec.usedBy.includes(usedByLabel)) {
+                rec.usedBy.push(usedByLabel);
+            }
         };
 
         const rsToParse = [];
         for (const mr of meshRefs) {
+            // Note: findExternalAssetLocation returns fields directly at top level (absPath, rfaPath, rfaMember, companionRs)!
             const hit = findExternalAssetLocation(syms, `GeometryTemplate.file ${mr.name}`, null, ctxInfo);
-            const asset = hit && hit.asset ? hit.asset : null;
-            const targetPath = (asset && (asset.rfaMember || asset.absPath)) || mr.name;
+            const hasHit = Boolean(hit && (hit.absPath || (hit.rfaPath && hit.rfaMember)));
+            const targetPath = hasHit ? (hit.rfaMember || hit.absPath || hit.relPath) : mr.name;
             const lowTarget = String(targetPath).toLowerCase();
             const aKey = `mesh::${lowTarget}`;
-            if (!seenAssetKeys.has(aKey)) {
-                seenAssetKeys.add(aKey);
-                const rec = {
-                    name: path.posix.basename(String(targetPath).replace(/\\/g, "/")),
-                    rawPath: mr.name,
-                    geomName: mr.geomName,
-                    geomType: mr.geomType,
-                    layer: (asset && asset.layer) || "",
-                    absPath: (asset && asset.absPath) || "",
-                    rfaPath: (asset && asset.rfaPath) || "",
-                    rfaMember: (asset && asset.rfaMember) || "",
-                    missing: !asset,
-                    isSm: lowTarget.endsWith(".sm")
+            if (seenAssetKeys.has(aKey)) continue;
+            seenAssetKeys.add(aKey);
+
+            const pm = splitPathMeta(
+                hasHit ? hit.absPath : "",
+                hasHit ? hit.rfaPath : "",
+                hasHit ? hit.rfaMember : "",
+                mr.name
+            );
+            let rsObj = null;
+            if (hasHit && hit.companionRs) {
+                const cr = hit.companionRs;
+                const rpm = splitPathMeta(cr.absPath, cr.rfaPath, cr.rfaMember, `${mr.name}.rs`);
+                rsObj = {
+                    name: rpm.fileName,
+                    relPath: rpm.relPath,
+                    folder: rpm.folder,
+                    source: rpm.source,
+                    layer: cr.layer || hit.layer || "",
+                    absPath: cr.absPath || "",
+                    rfaPath: cr.rfaPath || "",
+                    rfaMember: cr.rfaMember || "",
+                    line: 1
                 };
-                if (/\.(?:ske|skn|baf)$/i.test(lowTarget)) {
-                    animations.push(rec);
-                } else {
-                    meshes.push(rec);
-                    if (asset && lowTarget.endsWith(".sm")) {
-                        rsToParse.push(rec);
-                    }
+            }
+
+            const rec = {
+                name: pm.fileName,
+                relPath: pm.relPath,
+                folder: pm.folder,
+                source: pm.source,
+                rawPath: mr.name,
+                geomName: mr.geomName,
+                geomType: mr.geomType,
+                owners: mr.owners || [],
+                layer: (hasHit && hit.layer) || "",
+                absPath: (hasHit && hit.absPath) || "",
+                rfaPath: (hasHit && hit.rfaPath) || "",
+                rfaMember: (hasHit && hit.rfaMember) || "",
+                missing: !hasHit,
+                isSm: lowTarget.endsWith(".sm"),
+                rs: rsObj
+            };
+            if (/\.(?:ske|skn|baf)$/i.test(lowTarget)) {
+                animations.push(rec);
+            } else {
+                meshes.push(rec);
+                if (hasHit && (lowTarget.endsWith(".sm") || rsObj)) {
+                    rsToParse.push(rec);
                 }
             }
         }
 
-        // Resolve .rs shaders (bounded concurrency 4) and parse their texture references
-        const seenRsKeys = new Set();
+        // Read companion .rs shaders (bounded concurrency 4) and extract their texture references
         let rsIdx = 0;
         const rsWorkers = Array.from({ length: Math.min(4, rsToParse.length) }, async () => {
             while (rsIdx < rsToParse.length) {
                 const mRec = rsToParse[rsIdx++];
                 try {
-                    const rsRes = await resolveRsForMesh({
-                        absPath: mRec.absPath,
-                        rfaPath: mRec.rfaPath,
-                        rfaMember: mRec.rfaMember,
-                        relPath: mRec.rfaMember || mRec.rawPath,
-                        layer: mRec.layer
-                    });
-                    if (!rsRes || !rsRes.text) continue;
-                    const rp = rsRes.rsPayload || {};
-                    const rk = rp.rfaPath && rp.rfaMember
-                        ? `rfa::${rp.rfaPath.toLowerCase()}::${rp.rfaMember.toLowerCase()}`
-                        : (rp.absPath ? `disk::${path.resolve(rp.absPath).toLowerCase()}` : mRec.name);
-                    if (!seenRsKeys.has(rk)) {
-                        seenRsKeys.add(rk);
-                        shaders.push({
-                            name: path.posix.basename(String(rp.rfaMember || rp.absPath || `${mRec.rawPath}.rs`).replace(/\\/g, "/")),
-                            forMesh: mRec.name,
-                            layer: rp.layer || mRec.layer || "",
-                            absPath: rp.absPath || "",
-                            rfaPath: rp.rfaPath || "",
-                            rfaMember: rp.rfaMember || "",
-                            line: 1
+                    let rsText = "";
+                    if (mRec.rs && (mRec.rs.absPath || (mRec.rs.rfaPath && mRec.rs.rfaMember))) {
+                        const buf = await readAssetBinaryBytes(mRec.rs);
+                        if (buf && buf.length > 0) rsText = buf.toString("utf8");
+                    } else if (mRec.isSm) {
+                        const rsRes = await resolveRsForMesh({
+                            absPath: mRec.absPath,
+                            rfaPath: mRec.rfaPath,
+                            rfaMember: mRec.rfaMember,
+                            relPath: mRec.rfaMember || mRec.rawPath,
+                            layer: mRec.layer
                         });
+                        if (rsRes && rsRes.text) {
+                            rsText = rsRes.text;
+                            const rp = rsRes.rsPayload || {};
+                            const rpm = splitPathMeta(rp.absPath, rp.rfaPath, rp.rfaMember, `${mRec.rawPath}.rs`);
+                            mRec.rs = {
+                                name: rpm.fileName,
+                                relPath: rpm.relPath,
+                                folder: rpm.folder,
+                                source: rpm.source,
+                                layer: rp.layer || mRec.layer || "",
+                                absPath: rp.absPath || "",
+                                rfaPath: rp.rfaPath || "",
+                                rfaMember: rp.rfaMember || "",
+                                line: 1
+                            };
+                        }
                     }
-                    const mats = parseRsMaterials(rsRes.text);
+                    if (!rsText) continue;
+                    const rsName = (mRec.rs && mRec.rs.name) || `${mRec.name}.rs`;
+                    const mats = parseRsMaterials(rsText);
                     for (const mat of Object.values(mats)) {
                         const rawTex = String(mat.texture || "").trim();
                         if (!rawTex) continue;
                         const thit = findRsTextureAsset(syms, `texture "${rawTex}"`, 10, curLvlName, ctxInfo);
                         const tAsset = thit && !thit.isBinkVideo ? thit.asset : null;
-                        addTextureRec(rawTex, tAsset);
+                        addTextureRec(rawTex, tAsset, rsName);
                     }
                 } catch (_e) { /* skip broken .rs */ }
             }
         });
         await Promise.all(rsWorkers);
 
-        // 3. Resolve Sound Scripts (.ssc) and .wav files referenced inside them
+        // 3. Resolve Sound Scripts (.ssc) and nest their .wav files directly underneath each .ssc
         const soundScripts = [];
-        const soundWavMap = new Map();
         const scList = Array.from(soundScriptMap.values()).slice(0, 24);
         let scIdx = 0;
         const scWorkers = Array.from({ length: Math.min(4, scList.length) }, async () => {
             while (scIdx < scList.length) {
                 const item = scList[scIdx++];
                 const entry = resolveVfsScriptEntry(syms, item.srcRel, item.raw, state.currentLevelDir || "", false);
+                const pm = splitPathMeta(
+                    entry && entry.absPath,
+                    entry && entry.rfaPath,
+                    entry && entry.rfaMember,
+                    item.raw
+                );
                 const sscRec = {
-                    name: path.posix.basename(String((entry && (entry.rfaMember || entry.absPath)) || item.raw).replace(/\\/g, "/")),
+                    name: pm.fileName,
+                    relPath: pm.relPath,
+                    folder: pm.folder,
+                    source: pm.source,
                     rawPath: item.raw,
+                    owners: Array.from(item.owners || []),
                     layer: (entry && entry.layer) || "",
                     absPath: (entry && entry.absPath) || "",
                     rfaPath: (entry && entry.rfaPath) || "",
                     rfaMember: (entry && entry.rfaMember) || "",
                     line: 1,
-                    missing: !entry
+                    missing: !entry,
+                    wavs: []
                 };
                 soundScripts.push(sscRec);
                 if (!entry) continue;
@@ -3502,19 +3621,30 @@ function createVfsController(vscode, context) {
                     if (!buf || buf.length === 0) continue;
                     const text = buf.toString("utf8");
                     const sscRel = entry.rfaMember || entry.absPath || item.srcRel;
+                    const seenLocalWav = new Set();
                     for (const line of text.split(/\r?\n/)) {
                         if (!/^\s*load\s+/i.test(line)) continue;
                         const mLoad = /^(\s*load\s+)("[^"]+"|\S+)/i.exec(line);
                         if (!mLoad) continue;
-                        const wavHit = findSscWavAsset(syms, line, mLoad[1].length + 1, sscRel, state.currentLevelDir || "");
-                        const wAsset = wavHit && wavHit.asset ? wavHit.asset : null;
                         const rawWav = mLoad[2].replace(/^"|"$/g, "");
                         const wk = rawWav.toLowerCase();
-                        if (soundWavMap.has(wk)) continue;
-                        soundWavMap.set(wk, {
-                            name: path.posix.basename(String((wAsset && (wAsset.rfaMember || wAsset.absPath)) || rawWav).replace(/\\/g, "/")),
+                        if (seenLocalWav.has(wk)) continue;
+                        seenLocalWav.add(wk);
+                        // findSscWavAsset returns { rawPath, fileName, matches: [...] }
+                        const wavHit = findSscWavAsset(syms, line, mLoad[1].length + 1, sscRel, state.currentLevelDir || "");
+                        const wAsset = wavHit && Array.isArray(wavHit.matches) && wavHit.matches.length > 0 ? wavHit.matches[0] : null;
+                        const wpm = splitPathMeta(
+                            wAsset && wAsset.absPath,
+                            wAsset && wAsset.rfaPath,
+                            wAsset && wAsset.rfaMember,
+                            rawWav
+                        );
+                        sscRec.wavs.push({
+                            name: wpm.fileName,
+                            relPath: wpm.relPath,
+                            folder: wpm.folder,
+                            source: wpm.source,
                             rawPath: rawWav,
-                            fromSsc: sscRec.name,
                             layer: (wAsset && wAsset.layer) || "",
                             absPath: (wAsset && wAsset.absPath) || "",
                             rfaPath: (wAsset && wAsset.rfaPath) || "",
@@ -3529,14 +3659,7 @@ function createVfsController(vscode, context) {
         await Promise.all(scWorkers);
 
         // 4. Scan unique defining .con files (up to 12) for skeletons, skins, animations, HUD/particle icons & textures
-        const uniqueConFiles = [];
-        const seenConFileKeys = new Set();
-        for (const s of scriptMap.values()) {
-            if (seenConFileKeys.has(s.fileKey)) continue;
-            seenConFileKeys.add(s.fileKey);
-            uniqueConFiles.push(s);
-            if (uniqueConFiles.length >= 12) break;
-        }
+        const uniqueConFiles = Array.from(scriptFileMap.values()).slice(0, 12);
         let cfIdx = 0;
         const cfWorkers = Array.from({ length: Math.min(4, uniqueConFiles.length) }, async () => {
             while (cfIdx < uniqueConFiles.length) {
@@ -3548,28 +3671,32 @@ function createVfsController(vscode, context) {
                     for (const line of text.split(/\r?\n/)) {
                         if (!/(?:createSkeleton|setSkin|addAnimation|Icon\b|Texture\b|AmmoBar|HealthBar|CrossHair|ScopeIcon|SightIcon)/i.test(line)) continue;
                         const hit = findExternalAssetLocation(syms, line, null, ctxInfo);
-                        if (!hit || !hit.asset) continue;
-                        const a = hit.asset;
-                        const targetPath = a.rfaMember || a.absPath || hit.rawPath || "";
+                        if (!hit || (!hit.absPath && !(hit.rfaPath && hit.rfaMember))) continue;
+                        const targetPath = hit.rfaMember || hit.absPath || hit.relPath || "";
                         const lowP = String(targetPath).toLowerCase();
                         if (/\.(?:ske|skn|baf)$/i.test(lowP)) {
                             const ak = `anim::${lowP}`;
                             if (!seenAssetKeys.has(ak)) {
                                 seenAssetKeys.add(ak);
+                                const apm = splitPathMeta(hit.absPath, hit.rfaPath, hit.rfaMember, targetPath);
                                 animations.push({
-                                    name: path.posix.basename(String(targetPath).replace(/\\/g, "/")),
-                                    rawPath: hit.rawPath || targetPath,
-                                    geomName: sf.baseName,
+                                    name: apm.fileName,
+                                    relPath: apm.relPath,
+                                    folder: apm.folder,
+                                    source: apm.source,
+                                    rawPath: targetPath,
+                                    geomName: sf.fileName,
                                     geomType: hit.kind || "animation",
-                                    layer: a.layer || "",
-                                    absPath: a.absPath || "",
-                                    rfaPath: a.rfaPath || "",
-                                    rfaMember: a.rfaMember || "",
+                                    owners: [sf.fileName],
+                                    layer: hit.layer || "",
+                                    absPath: hit.absPath || "",
+                                    rfaPath: hit.rfaPath || "",
+                                    rfaMember: hit.rfaMember || "",
                                     missing: false
                                 });
                             }
                         } else if (/\.(?:dds|tga|bmp|png)$/i.test(lowP)) {
-                            addTextureRec(hit.rawPath || targetPath, a);
+                            addTextureRec(targetPath, hit, sf.fileName);
                         }
                     }
                 } catch (_e) { /* skip unreadable .con */ }
@@ -3577,28 +3704,47 @@ function createVfsController(vscode, context) {
         });
         await Promise.all(cfWorkers);
 
-        // 5. Used By (reverse references on root symbol)
+        // 5. Used By (reverse references grouped by file!)
         const rfaTable = Array.isArray(syms.rfa_table) ? syms.rfa_table : [];
-        const usedBy = [];
+        const usedByMap = new Map();
         for (const rt of (rootRec.r || [])) {
             if (!Array.isArray(rt) || rt.length < 4) continue;
             const [ln, absStr, rid, rfaMem] = rt;
             const rfaPath = (typeof rid === "number" && rid >= 0 && rid < rfaTable.length) ? rfaTable[rid] : "";
-            const label = rfaMem
-                ? `${path.basename(rfaPath)} :: ${rfaMem}`
-                : (state.currentModRoot && absStr && absStr.toLowerCase().startsWith(path.resolve(state.currentModRoot).toLowerCase() + path.sep)
-                    ? path.relative(state.currentModRoot, absStr).replace(/\\/g, "/")
-                    : absStr);
-            usedBy.push({
-                label: label || "(unknown)",
-                line: Number(ln) || 1,
-                absPath: absStr || "",
-                rfaPath: rfaPath || "",
-                rfaMember: rfaMem || "",
-                layer: rfaPath ? "RFA" : "DISK"
-            });
+            const fKey = rfaPath && rfaMem
+                ? `rfa::${rfaPath.toLowerCase()}::${rfaMem.toLowerCase()}`
+                : `disk::${String(absStr || "").toLowerCase()}`;
+            let uRec = usedByMap.get(fKey);
+            if (!uRec) {
+                const upm = splitPathMeta(absStr, rfaPath, rfaMem, "");
+                uRec = {
+                    fileKey: fKey,
+                    folder: upm.folder,
+                    fileName: upm.fileName,
+                    relPath: upm.relPath,
+                    source: upm.source,
+                    absPath: absStr || "",
+                    rfaPath: rfaPath || "",
+                    rfaMember: rfaMem || "",
+                    layer: rfaPath ? "RFA" : "DISK",
+                    lines: []
+                };
+                usedByMap.set(fKey, uRec);
+            }
+            const lineNum = Number(ln) || 1;
+            if (!uRec.lines.includes(lineNum)) uRec.lines.push(lineNum);
         }
 
+        const scripts = Array.from(scriptFileMap.values())
+            .map((f) => {
+                f.blocks.sort((a, b) => a.line - b.line);
+                const copy = Object.assign({}, f);
+                delete copy._seenBlk;
+                return copy;
+            })
+            .sort((a, b) => a.folder.toLowerCase().localeCompare(b.folder.toLowerCase()) || a.fileName.toLowerCase().localeCompare(b.fileName.toLowerCase()));
+
+        const totalWavs = soundScripts.reduce((acc, sc) => acc + sc.wavs.length, 0);
         const firstRootLoc = Array.isArray(rootRec.l) && rootRec.l.length > 0 ? unpackSymbolLocation(syms, rootRec.l[0]) : null;
         return {
             ok: true,
@@ -3611,14 +3757,13 @@ function createVfsController(vscode, context) {
                 loc: firstRootLoc
             },
             hierarchy,
-            scripts: Array.from(scriptMap.values()),
+            scripts,
             meshes,
-            shaders,
-            textures: Array.from(textureMap.values()),
-            soundScripts,
-            sounds: Array.from(soundWavMap.values()),
+            textures: Array.from(textureMap.values()).sort((a, b) => a.folder.toLowerCase().localeCompare(b.folder.toLowerCase()) || a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
+            soundScripts: soundScripts.sort((a, b) => a.relPath.toLowerCase().localeCompare(b.relPath.toLowerCase())),
+            totalWavs,
             animations,
-            usedBy
+            usedBy: Array.from(usedByMap.values()).sort((a, b) => a.relPath.toLowerCase().localeCompare(b.relPath.toLowerCase()))
         };
     }
 
