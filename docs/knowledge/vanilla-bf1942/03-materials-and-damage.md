@@ -1,6 +1,6 @@
 # Vanilla Battlefield 1942 — MaterialManager, Damage & Surface Physics
 
-Ground-truth reference extracted from `Mods/bf1942/Archives/bf1942/Game.rfa` (`materialManagerdefine.con`, `materialManagerSettings.con`, 39 `damage_system/*.con` files, and 7 `collision_Armor/*.con` files) cross-referenced against `Objects.rfa`.
+> **Provenance:** `[EXE]` Retail `BF1942.exe` v1.61 command table + `[RFA]` vanilla `Mods/bf1942/Archives/bf1942/Game.rfa` (`materialManagerdefine.con`, `materialManagerSettings.con`, 39 `damage_system/*.con` files, 7 `collision_Armor/*.con` files), `Objects.rfa` (`Effects/`, `Soldiers/Common/Sounds/MaterialToSound.con`), and official/community mod `Game.rfa` archives (`XPack1`, `XPack2`, `DEV_GHIBLIMOD`, `fun_racing`).
 
 ---
 
@@ -231,3 +231,66 @@ Only pistols and SMGs/LMG apply linear distance damage falloff (`distToStartLose
 - **Changing a weapon's real damage:** You cannot change bullet/shell damage purely inside `Weapons.con` (there is no per-projectile `damage` field for direct hits) — you either switch `ObjectTemplate.material` / `material2` to another existing attack group ID, or override the `MaterialManager` table in your mod's `Game.rfa` (or map `Init.con`).
 - **Surface handling (`Materialmap`):** A map's `Materialmap` paints IDs `0`–`15` onto the terrain; swapping Mud (`6`, `friction 0.5`, `resistance 0.10`) for Paved Road (`15`, `friction 1.1`, `resistance 0.01`) more than doubles tire grip and cuts rolling drag by 10×.
 - **Most common impact effects:** `e_collision_metal`, `e_Collision_ship`, `e_RichoMetal`, `e_ExplArmor`, `e_richoPHeavy`, `RichoWoodDecal`, `e_ExplGranade`, `e_RichoGround`, `e_blood01`, `e_collision_Soldier`.
+
+---
+
+## 8. Retail-Verified `MaterialManager.*` Commands (`[EXE]`)
+
+All 14 `MaterialManager` console commands confirmed in retail `BF1942.exe` v1.61 (`[EXE]`):
+
+| Command | Scope | Purpose |
+| :--- | :--- | :--- |
+| `MaterialManager.material <id>` | Definition cursor | Selects/creates material `<id>` for subsequent `material*` property lines. |
+| `MaterialManager.materialAttGroup <grp>` | Material property | Assigns the attacker row index (usually equal to `<id>`). |
+| `MaterialManager.materialDefGroup <grp>` | Material property | Assigns the defender column index (usually equal to `<id>`). |
+| `MaterialManager.materialDamage <float>` | Material property | Base damage dealt when this material is the attacker. |
+| `MaterialManager.materialFriction <float>` | Material property | Surface grip / traction coefficient (`0.1` water .. `1.1` paved/gravel). |
+| `MaterialManager.materialElasticity <float>` | Material property | Surface bounce / restitution (`0` terrain; `>0` grenades / bouncy props). |
+| `MaterialManager.materialResistance <float>` | Material property | Rolling resistance / drag (`0.01` paved .. `0.10` mud/water). |
+| `MaterialManager.attGroup <grp>` | Matrix cursor | Sets active attacker group row for subsequent cell rules. |
+| `MaterialManager.defGroup <grp>` | Matrix cursor | Sets active defender group column for subsequent cell rules. |
+| `MaterialManager.setCell <att> <def>` | Matrix cursor | Shorthand setting both `attGroup` and `defGroup` in one line. |
+| `MaterialManager.damageMod <mult>` | Cell property | Multiplier applied to `attacker.materialDamage` for `(att, def)`. |
+| `MaterialManager.getDamageMod` | Cell query | Returns current cell's `damageMod`. |
+| `MaterialManager.setEffectTemplate <name>` | Cell property | Spawns `<EffectBundle>` on impact for `(att, def)` (visuals + audio). |
+| `MaterialManager.dumpMaterialList` | Utility | Prints registered material definitions to console. |
+
+> **`[INVALID]` Non-Existent Commands:** `MaterialManager` has **no** direct sound or effect-creation commands — `MaterialManager.createEffect` and `MaterialManager.setSoundTemplate` do **not** exist in `BF1942.exe` or `BF1942_r.exe`. All impact audio is routed through `setEffectTemplate <EffectBundle>`.
+
+---
+
+## 9. Mod `Game.rfa` Layering & Override Rules (`[RFA]`)
+
+1. **Archive level stacks file-by-file (never replaces the whole archive):**
+   - `Mods/<MyMod>/Archives/bf1942/Game.rfa` overlays per-file on top of vanilla `Mods/bf1942/Archives/bf1942/Game.rfa` (and any parent mods in `Init.con`'s `game.addModPath`).
+   - Verified in official expansions: `XPack1`'s `Game.rfa` ships only **14 files** and `XPack2`'s ships only **24 files** (vs. `70` in vanilla); untouched `damage_system/*.con` and `AI*.con` files fall through cleanly to vanilla.
+2. **Individual `.con` files replace the whole file (lines are NOT auto-merged):**
+   - **Overriding `materialManagerdefine.con`:** Always copy the full vanilla file first and append/edit your custom IDs (as done in `DEV_GHIBLIMOD`, `interstate`, `Pirates`, `fun_racing`). Shipping a partial `materialManagerdefine.con` with only new IDs will erase all vanilla terrain, armor, and weapon definitions.
+   - **Tweaking an existing weapon/armor table** (e.g. `damage_system/knife.con`): Ship **only** that single file in your mod's `Game.rfa`; vanilla's `materialManagerSettings.con` will automatically `run` your overriding copy.
+   - **Adding new material IDs or new `damage_system/<mygun>.con` files cleanly:** Copy vanilla `materialManagerSettings.con` into your mod and append `run damage_system/mygun` at the end. To avoid duplicating all ~920 lines of `materialManagerdefine.con`, leave vanilla's untouched, put new `MaterialManager.material <newID>` blocks in a separate file (e.g. `Bf1942/Game/modMaterialsDefine.con`), and `run modMaterialsDefine.con` right after `Run materialManagerdefine.con` in `materialManagerSettings.con`.
+3. **Safe custom ID ranges:** Use unused IDs (e.g. `500+` or verified gaps) so you never collide with vanilla terrain (`0`–`15`), armor (`39`–`76`), world surfaces (`79`–`195`), or weapon groups (`199`–`257`).
+
+---
+
+## 10. Material-to-Sound & End-to-End Impact FX Pipeline (`[RFA]` / `[EXE]`)
+
+Materials trigger audio through **two separate engine systems**:
+
+1. **Impact / Collision / Explosion Audio (`MaterialManager` → `EffectBundle` → `.ssc` → `.wav`):**
+   ```text
+   .sm COL 0 triangle (faces[i].materialID & sm_bsp.faceNormals[i].materialID)
+     -> Game.rfa/Bf1942/Game/damage_system/*.con  (attGroup/defGroup or setCell)
+       -> MaterialManager.setEffectTemplate <EffectBundle>
+         -> Objects.rfa/Objects/Effects/<Bundle>/Effects.con
+           -> ObjectTemplate.loadSoundScript Sounds/<file>.ssc
+             -> #include / #templateLevel HIGH|MEDIUM|LOW / newPatch / randomPlay 1
+               -> sound.rfa/Sound/@RTD/*.wav
+   ```
+   - Audio-only impact effects (e.g. `e_collision_debrie_metal`, `e_Collision_Granade_Sand`) attach `Em_silent` so they emit zero particles and exist solely to trigger their `.ssc`.
+   - Note the `.sm` binary invariant ([refractor1-engine-internals.md §5](../refractor1-engine-internals.md)): projectile raycasts read `sm_bsp.faceNormals[i].materialID` (`u32` @ `+28`), so in-place material remaps must update **both** `faces[]` and `sm_bsp.faceNormals[]`.
+   - **Vanilla DICE bug (`e_RichoGrass`):** `Objects/Effects/e_RichoGrass/Effects.con` (line 6) calls `ObjectTemplate.loadSoundScript Sounds/richoSand.ssc`, which does not exist in `e_RichoGrass/Sounds/` (where `Richograss.ssc` lives), so light-caliber hits on Juicy Grass (`3`) silently fail to play audio while heavy hits (`e_RichoGrsHvy` → `Sounds/Richograss.ssc` → `grassimpact1..2.wav`) work properly.
+2. **Soldier Footsteps (`SoldierSound.addMaterialToSound` — independent of `MaterialManager`):**
+   - `Objects.rfa/Objects/Soldiers/Common/Sounds/MaterialToSound.con` maps each numeric material ID to a surface sound category (`Grass`, `Sand`, `Mud`, `Gravel`, `Concrete`, `Wood`, `Metal`, `Frozen`, `Water`) — e.g. `SoldierSound.addMaterialToSound 3 Grass` maps Juicy Grass (`3`) to the `Grass` positional `newPatch` slot (`SORUNGRASS*.wav` / `SOWAGRASS*.wav`) in `SoldierRun.ssc` / `SoldierWalk.ssc` (see [07-sound-and-music.md §2.2](./07-sound-and-music.md)).
+3. **Ground-Contact Emitters (`ObjectTemplate.addWorkOnMaterial <id>`):**
+   - Tire/tread dust bundles (`e_wdustWheelF`, `e_wdirtPanz`, `e_wdustPanz`, `e_wDustPlane`) bind to terrain IDs via `addWorkOnMaterial` (e.g. `addWorkOnMaterial 3` for Juicy Grass). These emitters are visual-only; vehicle rolling/tread sounds live in the vehicle's own `.ssc`.
+
