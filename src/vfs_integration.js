@@ -1273,7 +1273,31 @@ function findSscWavAsset(symbols, lineText, charIndex, currentRelOrFsPath = "", 
     const hasRtd = /@rtd\b/i.test(cleaned);
     const hasLang = /@lang(?:uage)?\b/i.test(cleaned);
     const rtdRates = hasRtd ? ["44khz", "22khz", "11khz", ""] : [""];
-    const langs = hasLang ? ["english", "german", "russian", "japanese", "italian", "french", ""] : [""];
+    const langs = hasLang
+        ? ["english", "usenglish", "german", "russian", "japanese", "canadian", "italian", "french", ""]
+        : [""];
+
+    // Dynamically discover any additional @Language faction subfolders in custom mods (e.g. Imperial, Rebel, British)
+    if (hasLang) {
+        const afterLangMatch = /@lang(?:uage)?\/(.+)$/i.exec(cleaned);
+        if (afterLangMatch) {
+            let tail = afterLangMatch[1].replace(/^\/+/, "").toLowerCase();
+            if (!tail.endsWith(".wav")) tail += ".wav";
+            const tailSuffix = "/" + tail;
+            const knownLangs = new Set(langs);
+            for (const key of Object.keys(assets)) {
+                if (!key.endsWith(tailSuffix)) continue;
+                const mDyn = /^(?:sound\/)?(?:44khz|22khz|11khz)\/([^/]+)\//i.exec(key);
+                if (mDyn) {
+                    const folder = mDyn[1].toLowerCase();
+                    if (!knownLangs.has(folder)) {
+                        knownLangs.add(folder);
+                        langs.splice(langs.length - 1, 0, folder);
+                    }
+                }
+            }
+        }
+    }
 
     // Compute parent directory of the .ssc file for relative `load` paths
     let parentDir = "";
@@ -1333,6 +1357,7 @@ function findSscWavAsset(symbols, lineText, charIndex, currentRelOrFsPath = "", 
 
     const matches = [];
     const seenMembers = new Set();
+    const seenLangVariant = new Set();
     for (const cand of candidates) {
         const rec = assets[cand];
         if (!rec || !Array.isArray(rec) || rec.length < 4) continue;
@@ -1341,12 +1366,23 @@ function findSscWavAsset(symbols, lineText, charIndex, currentRelOrFsPath = "", 
         const dedupKey = `${layer}|${absPath}|${rfaPath}|${rfaMember || cand}`;
         if (seenMembers.has(dedupKey)) continue;
         seenMembers.add(dedupKey);
+        const origPath = String(rfaMember || absPath || cand).replace(/\\/g, "/");
+        let langLabel = "";
+        if (hasLang) {
+            const mLang = /(?:^|\/)(?:44khz|22khz|11khz)\/([^/]+)\/[^/]+$/i.exec(origPath);
+            if (mLang) langLabel = mLang[1];
+        }
+        // Keep highest-quality rate (44khz > 22khz > 11khz) per (language, fileName) variant
+        const variantKey = `${langLabel.toLowerCase()}|${path.posix.basename(cand).toLowerCase()}`;
+        if (seenLangVariant.has(variantKey)) continue;
+        seenLangVariant.add(variantKey);
         matches.push({
             relPath: cand,
             layer: layer || "",
             absPath: absPath || "",
             rfaPath,
-            rfaMember: rfaMember || ""
+            rfaMember: rfaMember || "",
+            lang: langLabel
         });
     }
 
@@ -6914,9 +6950,170 @@ function createVfsController(vscode, context) {
         resolveCollisionMaterials
     });
     const subSmCustomEditor = mediaPreview.registerSmCustomEditor();
+    async function collectSscPlaylistForDocument(document, clickedHint = null) {
+        if (!document || !state.symbols) return { playlist: [], activeIndex: 0, sscTitle: "" };
+        let curPath = "";
+        let lvlDir = state.currentLevelDir || "";
+        let curLvl = state.currentLevelName || "";
+        let sscTitle = "SoundScript.ssc";
+        if (document.uri.scheme === "file") {
+            curPath = document.uri.fsPath;
+            sscTitle = path.basename(curPath);
+            const det = detectLevelRoot(curPath);
+            if (det) {
+                lvlDir = det.levelDir;
+                curLvl = det.levelName;
+            }
+        } else if (document.uri.scheme === RFA_URI_SCHEME) {
+            const parsed = parseRfaUriQuery(document.uri.query);
+            if (parsed) {
+                curPath = parsed.rfaMember || "";
+                sscTitle = path.posix.basename(curPath.replace(/\\/g, "/")) || sscTitle;
+                if (parsed.rfaPath) {
+                    const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                    if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
+                }
+            }
+            lvlDir = "";
+        }
+
+        const playlist = [];
+        const seenTrackKey = new Set();
+        const seenSscFiles = new Set();
+        const MAX_TRACKS = 180;
+        let patchCounter = -1;
+        let activeIndex = -1;
+        const clickedLine = (clickedHint && typeof clickedHint.clickedLine === "number") ? clickedHint.clickedLine : -1;
+        const clickedRelLow = (clickedHint && clickedHint.relPath) ? String(clickedHint.relPath).toLowerCase() : "";
+
+        const walkSscText = async (text, curSscPath, isRootDoc, depth) => {
+            if (!text || depth > 4 || playlist.length >= MAX_TRACKS) return;
+            const fileLabel = path.posix.basename(String(curSscPath || sscTitle).replace(/\\/g, "/"));
+            const hasHighTier = /^\s*#templateLevel\s+HIGH\b/im.test(text);
+            let currentTier = "";
+            const lines = text.split(/\r?\n/);
+            for (let li = 0; li < lines.length; li++) {
+                if (playlist.length >= MAX_TRACKS) break;
+                const line = lines[li];
+                const mTier = /^\s*#templateLevel\s+(\S+)/i.exec(line);
+                if (mTier) {
+                    currentTier = mTier[1].toUpperCase();
+                    continue;
+                }
+                if (/^\s*newPatch\b/i.test(line)) {
+                    patchCounter++;
+                    continue;
+                }
+                const mInc = /^\s*#include\s+("[^"]+"|[^\s;#]+)/i.exec(line);
+                if (mInc) {
+                    if (hasHighTier && (currentTier === "MEDIUM" || currentTier === "LOW")) continue;
+                    const incRaw = mInc[1].replace(/^"|"$/g, "").trim();
+                    const incEntry = resolveVfsScriptEntry(state.symbols, curSscPath, incRaw, lvlDir, false);
+                    if (incEntry) {
+                        const vk = (incEntry.rfaPath ? `${incEntry.rfaPath}::${incEntry.rfaMember}` : incEntry.absPath || incRaw).toLowerCase();
+                        if (!seenSscFiles.has(vk)) {
+                            seenSscFiles.add(vk);
+                            try {
+                                const buf = await readAssetBinaryBytes(incEntry);
+                                if (buf && buf.length > 0) {
+                                    const nextPath = incEntry.rfaMember || incEntry.relKey || incEntry.absPath || incRaw;
+                                    await walkSscText(buf.toString("utf8"), nextPath, false, depth + 1);
+                                }
+                            } catch (_e) { /* skip unreadable include */ }
+                        }
+                    }
+                    continue;
+                }
+                if (!/^\s*load\s+/i.test(line)) continue;
+                const hit = findSscWavAsset(state.symbols, line, null, curSscPath, lvlDir);
+                if (!hit || !hit.matches || hit.matches.length === 0) continue;
+                const grpLabel = (patchCounter >= 0 ? `Patch #${patchCounter}` : "Sounds") +
+                    (!isRootDoc ? ` · ${fileLabel}` : "");
+                for (const m of hit.matches) {
+                    if (playlist.length >= MAX_TRACKS) break;
+                    const tk = `${(m.rfaPath || "").toLowerCase()}|${(m.rfaMember || m.absPath || m.relPath).toLowerCase()}`;
+                    if (seenTrackKey.has(tk)) {
+                        if (activeIndex < 0 && isRootDoc && li === clickedLine) {
+                            const existingIdx = playlist.findIndex((p) => p._tk === tk);
+                            if (existingIdx >= 0) activeIndex = existingIdx;
+                        }
+                        continue;
+                    }
+                    seenTrackKey.add(tk);
+                    const baseFile = path.posix.basename(String(m.rfaMember || m.relPath || m.absPath || hit.fileName).replace(/\\/g, "/"));
+                    const idx = playlist.length;
+                    if (activeIndex < 0) {
+                        if (isRootDoc && clickedLine >= 0 && li === clickedLine) {
+                            activeIndex = idx;
+                        } else if (clickedLine < 0 && clickedRelLow && m.relPath.toLowerCase() === clickedRelLow) {
+                            activeIndex = idx;
+                        }
+                    }
+                    playlist.push({
+                        _tk: tk,
+                        fileName: baseFile,
+                        label: baseFile,
+                        group: grpLabel,
+                        lang: m.lang || "",
+                        rawPath: hit.rawPath,
+                        rfaPath: m.rfaPath || "",
+                        rfaMember: m.rfaMember || "",
+                        absPath: m.absPath || "",
+                        relPath: m.relPath || hit.rawPath,
+                        layer: m.layer || "",
+                        isLevelFolder: m.layer === "LEVEL" && Boolean(curLvl),
+                        levelName: curLvl || "",
+                        modName: state.activeMod || "bf1942"
+                    });
+                }
+            }
+        };
+
+        await walkSscText(document.getText(), curPath, true, 0);
+        const cleanList = playlist.map(({ _tk, ...rest }) => rest);
+        return { playlist: cleanList, activeIndex: Math.max(0, activeIndex), sscTitle };
+    }
+
     const subCmdPreviewAsset = vscode.commands.registerCommand("bf1942.previewAsset", async (arg) => {
         if (!arg || typeof arg !== "object") return;
-        await mediaPreview.openPreview(arg);
+        let enriched = arg;
+        if ((arg.kind === "audio" || String(arg.relPath || arg.rfaMember || arg.absPath || "").toLowerCase().endsWith(".wav")) && arg.sscDocUri && !Array.isArray(arg.playlist)) {
+            const matchDoc = (vscode.workspace.textDocuments || []).find((d) => d && d.uri && d.uri.toString() === arg.sscDocUri)
+                || (vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null);
+            if (matchDoc) {
+                const pl = await collectSscPlaylistForDocument(matchDoc, arg);
+                if (pl.playlist.length > 0) {
+                    enriched = {
+                        ...arg,
+                        playlist: pl.playlist,
+                        activeIndex: pl.activeIndex,
+                        sscTitle: pl.sscTitle
+                    };
+                }
+            }
+        }
+        await mediaPreview.openPreview(enriched);
+    });
+
+    const subCmdPreviewSscSounds = vscode.commands.registerCommand("bf1942.previewSscSounds", async () => {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor || !editor.document) return;
+        if (!state.symbols) {
+            await runCheck(editor.document, { silent: true });
+        }
+        const pl = await collectSscPlaylistForDocument(editor.document, { clickedLine: editor.selection ? editor.selection.active.line : -1 });
+        if (!pl.playlist || pl.playlist.length === 0) {
+            vscode.window.showInformationMessage("No playable .wav files found in this .ssc script (check if sound.rfa is indexed).");
+            return;
+        }
+        const first = pl.playlist[pl.activeIndex] || pl.playlist[0];
+        await mediaPreview.openPreview({
+            kind: "audio",
+            ...first,
+            playlist: pl.playlist,
+            activeIndex: pl.activeIndex,
+            sscTitle: pl.sscTitle
+        });
     });
 
     function isPreviewableImagePath(p) {
@@ -6943,7 +7140,7 @@ function createVfsController(vscode, context) {
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
-        subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subSmCustomEditor, subMdRfaLinks,
+        subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
 
@@ -7423,7 +7620,8 @@ function createVfsController(vscode, context) {
                     layer: first.layer || "",
                     isLevelFolder: first.layer === "LEVEL" && Boolean(curLvl),
                     levelName: curLvl || "",
-                    modName: state.activeMod || "bf1942"
+                    modName: state.activeMod || "bf1942",
+                    sscDocUri: document && document.uri ? document.uri.toString() : ""
                 }));
                 let actions = "";
                 if (first.absPath) {
@@ -7951,14 +8149,18 @@ function createVfsController(vscode, context) {
                 layer: first.layer || "",
                 isLevelFolder: first.layer === "LEVEL" && Boolean(curLvl),
                 levelName: curLvl || "",
-                modName: state.activeMod || "bf1942"
+                modName: state.activeMod || "bf1942",
+                sscDocUri: document && document.uri ? document.uri.toString() : ""
             }));
             const srcLabel = first.rfaPath ? `${path.basename(first.rfaPath)} :: ${first.rfaMember}` : first.absPath;
+            const variantNote = info.matches.length > 1
+                ? ` (+${info.matches.length - 1} variants: ${info.matches.map((m) => m.lang).filter(Boolean).join(", ")})`
+                : "";
             return {
                 start: info.start,
                 end: info.end,
                 targetUri: vscode.Uri.parse(`command:bf1942.previewAsset?${previewArg}`),
-                tooltip: `Play WAV sound — [${first.layer}] ${srcLabel}`
+                tooltip: `Play WAV sound — [${first.layer}] ${srcLabel}${variantNote}`
             };
         },
         resolveRsTextureLink(document, lineText) {

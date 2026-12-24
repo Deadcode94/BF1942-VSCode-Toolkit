@@ -323,7 +323,32 @@ function buildAudioPreviewHtml(meta, wavBase64, payload) {
         ? `[${payload.layer || "RFA"}] ${path.basename(payload.rfaPath)} :: ${payload.rfaMember || payload.relPath || ""}`
         : `[${payload.layer || "DISK"}] ${payload.absPath || ""}`;
     const hasRfa = Boolean(payload.rfaPath);
-    const peaksJson = JSON.stringify(meta.peaks || []);
+    const playlist = Array.isArray(payload.playlist) ? payload.playlist : [];
+    const hasPlaylist = playlist.length > 1;
+    const activeIndex = (typeof payload.activeIndex === "number" && payload.activeIndex >= 0 && payload.activeIndex < playlist.length)
+        ? payload.activeIndex
+        : 0;
+    const sscTitle = String(payload.sscTitle || "");
+    const safePlaylistJson = JSON.stringify(playlist.map((p, idx) => ({
+        index: idx,
+        fileName: p.fileName || p.label || "sound.wav",
+        group: p.group || "Sounds",
+        lang: p.lang || "",
+        layer: p.layer || ""
+    }))).replace(/</g, "\\u003c");
+    const initMetaJson = JSON.stringify({
+        fileName,
+        sourceLabel,
+        hasRfa,
+        durationStr: formatDuration(meta.durationSec),
+        sampleRate: meta.sampleRate,
+        channelLabel: meta.channelLabel,
+        formatLabel: meta.formatLabel,
+        sizeStr: formatBytes(meta.byteLength),
+        peaks: meta.peaks || [],
+        activeIndex,
+        sscTitle
+    }).replace(/</g, "\\u003c");
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -331,20 +356,133 @@ function buildAudioPreviewHtml(meta, wavBase64, payload) {
 <meta charset="UTF-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>BF1942 Audio Preview — ${escapeHtml(fileName)}</title>
+<title>BF1942 Audio Preview — ${escapeHtml(sscTitle || fileName)}</title>
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
   body {
-    margin: 0;
-    padding: 20px;
     font-family: var(--vscode-font-family, system-ui, sans-serif);
     font-size: 13px;
     color: var(--vscode-editor-foreground, #d4d4d4);
     background: var(--vscode-editor-background, #1e1e1e);
+    display: flex;
+    flex-direction: column;
+  }
+  .layout {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+  }
+  .sidebar {
+    flex: 0 0 300px;
+    border-right: 1px solid var(--vscode-panel-border, #333);
+    background: var(--vscode-sideBar-background, #252526);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .sidebar.collapsed { display: none; }
+  .sb-hdr {
+    padding: 9px 10px 7px 10px;
+    border-bottom: 1px solid var(--vscode-panel-border, #333);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 0 0 auto;
+  }
+  .sb-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-weight: 600;
+    font-size: 12px;
+  }
+  .sb-search {
+    width: 100%;
+    background: var(--vscode-input-background, rgba(0,0,0,0.22));
+    color: var(--vscode-input-foreground, inherit);
+    border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.35));
+    border-radius: 3px;
+    padding: 4px 7px;
+    font-size: 11.5px;
+    outline: none;
+  }
+  .lang-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .lang-pill {
+    background: rgba(128,128,128,0.16);
+    color: inherit;
+    border: 1px solid rgba(128,128,128,0.3);
+    border-radius: 10px;
+    padding: 1px 7px;
+    font-size: 10.5px;
+    cursor: pointer;
+  }
+  .lang-pill.active {
+    background: var(--vscode-button-background, #0e639c);
+    color: var(--vscode-button-foreground, #fff);
+    border-color: var(--vscode-button-background, #0e639c);
+  }
+  .sb-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 0 12px 0;
+  }
+  .sb-group {
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    color: var(--vscode-descriptionForeground, #999);
+    padding: 8px 10px 3px 10px;
+  }
+  .sb-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 10px;
+    cursor: pointer;
+    font-size: 12px;
+    border-left: 2px solid transparent;
+  }
+  .sb-item:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.14)); }
+  .sb-item.active {
+    background: var(--vscode-list-activeSelectionBackground, rgba(55,148,255,0.24));
+    border-left-color: #4ea1f3;
+    font-weight: 600;
+  }
+  .sb-name {
+    font-family: var(--vscode-editor-font-family, monospace);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sb-lang {
+    flex: 0 0 auto;
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: rgba(78,201,176,0.18);
+    color: #73e2cb;
+  }
+  .main-stage {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-y: auto;
+    padding: 20px;
   }
   .card {
-    max-width: 720px;
+    max-width: 740px;
     margin: 0 auto;
     padding: 18px 20px;
     border: 1px solid var(--vscode-panel-border, #333);
@@ -361,7 +499,7 @@ function buildAudioPreviewHtml(meta, wavBase64, payload) {
     gap: 12px;
     flex-wrap: wrap;
   }
-  .title { font-weight: 600; font-size: 15px; }
+  .title { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .source {
     font-family: var(--vscode-editor-font-family, monospace);
     font-size: 11.5px;
@@ -388,7 +526,7 @@ function buildAudioPreviewHtml(meta, wavBase64, payload) {
   .controls {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
   }
   button {
@@ -396,7 +534,7 @@ function buildAudioPreviewHtml(meta, wavBase64, payload) {
     color: var(--vscode-button-secondaryForeground, #fff);
     border: none;
     border-radius: 4px;
-    padding: 5px 11px;
+    padding: 5px 10px;
     font-size: 12px;
     cursor: pointer;
   }
@@ -405,6 +543,7 @@ function buildAudioPreviewHtml(meta, wavBase64, payload) {
     color: var(--vscode-button-foreground, #fff);
   }
   button:hover { opacity: 0.92; }
+  button:disabled { opacity: 0.4; cursor: default; }
   label.loop {
     display: inline-flex;
     align-items: center;
@@ -414,38 +553,77 @@ function buildAudioPreviewHtml(meta, wavBase64, payload) {
     user-select: none;
   }
   .spacer { flex: 1; }
+  .status-msg { font-size: 11px; color: var(--vscode-descriptionForeground, #aaa); }
 </style>
 </head>
 <body>
-  <div class="card">
-    <div class="title-row">
-      <div class="title">&#9835; ${escapeHtml(fileName)}</div>
-      <div class="pills">
-        <span class="pill">${escapeHtml(formatDuration(meta.durationSec))}</span>
-        <span class="pill">${meta.sampleRate} Hz</span>
-        <span class="pill">${escapeHtml(meta.channelLabel)}</span>
-        <span class="pill">${escapeHtml(meta.formatLabel)}</span>
-        <span class="pill">${escapeHtml(formatBytes(meta.byteLength))}</span>
+  <div class="layout">
+    <aside class="sidebar${hasPlaylist ? "" : " collapsed"}" id="sidebar">
+      <div class="sb-hdr">
+        <div class="sb-title-row">
+          <span id="sbTitle">${escapeHtml(sscTitle || "Sounds")} (${playlist.length})</span>
+          <button id="btnCollapseSb" style="padding:2px 6px;font-size:11px" title="Hide playlist sidebar">◀</button>
+        </div>
+        <input class="sb-search" id="sbSearch" type="text" placeholder="Filter sounds or nationality..." />
+        <div class="lang-pills" id="langPills"></div>
       </div>
-    </div>
-    <div class="source">${escapeHtml(sourceLabel)}</div>
-    <canvas id="wave" width="680" height="110" title="Click anywhere to seek"></canvas>
-    <audio id="player" controls autoplay src="data:audio/wav;base64,${wavBase64}"></audio>
-    <div class="controls">
-      <button class="primary" id="btnReplay">Replay</button>
-      <label class="loop"><input type="checkbox" id="chkLoop" /> Loop</label>
-      <div class="spacer"></div>
-      ${hasRfa ? '<button id="btnLocate">Locate in RFA Inspector</button>' : ""}
-      <button id="btnReveal">Reveal in Explorer</button>
-    </div>
+      <div class="sb-list" id="sbList"></div>
+    </aside>
+    <main class="main-stage">
+      <div class="card">
+        <div class="title-row">
+          <div class="title">
+            ${hasPlaylist ? '<button id="btnToggleSb" style="padding:2px 7px;font-size:11.5px" title="Toggle sounds sidebar">☰ Playlist</button>' : ""}
+            <span id="trackTitle">&#9835; ${escapeHtml(fileName)}</span>
+          </div>
+          <div class="pills" id="metaPills">
+            <span class="pill">${escapeHtml(formatDuration(meta.durationSec))}</span>
+            <span class="pill">${meta.sampleRate} Hz</span>
+            <span class="pill">${escapeHtml(meta.channelLabel)}</span>
+            <span class="pill">${escapeHtml(meta.formatLabel)}</span>
+            <span class="pill">${escapeHtml(formatBytes(meta.byteLength))}</span>
+          </div>
+        </div>
+        <div class="source" id="sourceLabel">${escapeHtml(sourceLabel)}</div>
+        <canvas id="wave" width="680" height="110" title="Click anywhere to seek"></canvas>
+        <audio id="player" controls autoplay src="data:audio/wav;base64,${wavBase64}"></audio>
+        <div class="controls">
+          ${hasPlaylist ? '<button id="btnPrev" title="Previous sound (↑)">◀ Prev</button><button id="btnNext" title="Next sound (↓)">Next ▶</button>' : ""}
+          <button class="primary" id="btnReplay">Replay</button>
+          <label class="loop"><input type="checkbox" id="chkLoop" /> Loop</label>
+          <span class="status-msg" id="statusMsg"></span>
+          <div class="spacer"></div>
+          <button id="btnLocate" style="${hasRfa ? "" : "display:none"}">Locate in RFA Inspector</button>
+          <button id="btnReveal">Reveal in Explorer</button>
+        </div>
+      </div>
+    </main>
   </div>
   <script>
     const vscode = acquireVsCodeApi();
-    const PEAKS = ${peaksJson};
+    const PLAYLIST = ${safePlaylistJson};
+    const INIT = ${initMetaJson};
+    let PEAKS = INIT.peaks || [];
+    let activeIndex = INIT.activeIndex || 0;
+    let searchQuery = "";
+    let langFilter = "ALL";
+    let visibleIndices = [];
+
     const canvas = document.getElementById("wave");
     const ctx = canvas.getContext("2d");
     const player = document.getElementById("player");
     const chkLoop = document.getElementById("chkLoop");
+    const sidebar = document.getElementById("sidebar");
+    const sbList = document.getElementById("sbList");
+    const sbSearch = document.getElementById("sbSearch");
+    const langPills = document.getElementById("langPills");
+    const trackTitle = document.getElementById("trackTitle");
+    const sourceLabelEl = document.getElementById("sourceLabel");
+    const metaPillsEl = document.getElementById("metaPills");
+    const statusMsg = document.getElementById("statusMsg");
+    const btnLocate = document.getElementById("btnLocate");
+    const btnPrev = document.getElementById("btnPrev");
+    const btnNext = document.getElementById("btnNext");
 
     function drawWave(progress) {
       const w = canvas.width;
@@ -509,9 +687,131 @@ function buildAudioPreviewHtml(meta, wavBase64, payload) {
       player.loop = chkLoop.checked;
     });
 
-    const btnLocate = document.getElementById("btnLocate");
     if (btnLocate) btnLocate.addEventListener("click", () => vscode.postMessage({ type: "locate" }));
     document.getElementById("btnReveal").addEventListener("click", () => vscode.postMessage({ type: "reveal" }));
+
+    const btnToggleSb = document.getElementById("btnToggleSb");
+    const btnCollapseSb = document.getElementById("btnCollapseSb");
+    if (btnToggleSb) btnToggleSb.addEventListener("click", () => sidebar.classList.toggle("collapsed"));
+    if (btnCollapseSb) btnCollapseSb.addEventListener("click", () => sidebar.classList.add("collapsed"));
+
+    function selectTrack(idx) {
+      if (idx < 0 || idx >= PLAYLIST.length) return;
+      activeIndex = idx;
+      statusMsg.textContent = "Loading...";
+      renderSidebarList();
+      vscode.postMessage({ type: "selectTrack", index: idx });
+    }
+
+    function stepTrack(delta) {
+      if (!visibleIndices.length) return;
+      const pos = visibleIndices.indexOf(activeIndex);
+      const nextPos = pos < 0 ? 0 : (pos + delta + visibleIndices.length) % visibleIndices.length;
+      selectTrack(visibleIndices[nextPos]);
+    }
+
+    if (btnPrev) btnPrev.addEventListener("click", () => stepTrack(-1));
+    if (btnNext) btnNext.addEventListener("click", () => stepTrack(1));
+
+    window.addEventListener("keydown", (e) => {
+      if (document.activeElement === sbSearch) return;
+      if (PLAYLIST.length > 1) {
+        if (e.key === "ArrowDown") { e.preventDefault(); stepTrack(1); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); stepTrack(-1); }
+      }
+    });
+
+    function renderLangPills() {
+      const langs = Array.from(new Set(PLAYLIST.map((p) => p.lang).filter(Boolean)));
+      langPills.innerHTML = "";
+      if (langs.length <= 1) return;
+      const opts = ["ALL", ...langs];
+      for (const l of opts) {
+        const b = document.createElement("button");
+        b.className = "lang-pill" + (langFilter === l ? " active" : "");
+        b.textContent = l === "ALL" ? "All (" + PLAYLIST.length + ")" : l;
+        b.addEventListener("click", () => {
+          langFilter = l;
+          renderLangPills();
+          renderSidebarList();
+        });
+        langPills.appendChild(b);
+      }
+    }
+
+    function renderSidebarList() {
+      if (PLAYLIST.length <= 1) return;
+      const q = searchQuery.trim().toLowerCase();
+      sbList.innerHTML = "";
+      visibleIndices = [];
+      let lastGroup = null;
+      for (const item of PLAYLIST) {
+        if (langFilter !== "ALL" && item.lang !== langFilter) continue;
+        if (q && !(item.fileName + " " + item.lang + " " + item.group).toLowerCase().includes(q)) continue;
+        visibleIndices.push(item.index);
+        if (item.group !== lastGroup) {
+          lastGroup = item.group;
+          const gh = document.createElement("div");
+          gh.className = "sb-group";
+          gh.textContent = item.group;
+          sbList.appendChild(gh);
+        }
+        const row = document.createElement("div");
+        row.className = "sb-item" + (item.index === activeIndex ? " active" : "");
+        row.title = item.fileName + (item.lang ? (" [" + item.lang + "]") : "");
+        const nm = document.createElement("span");
+        nm.className = "sb-name";
+        nm.textContent = (item.index === activeIndex ? "▶ " : "") + item.fileName;
+        row.appendChild(nm);
+        if (item.lang) {
+          const lg = document.createElement("span");
+          lg.className = "sb-lang";
+          lg.textContent = item.lang;
+          row.appendChild(lg);
+        }
+        row.addEventListener("click", () => selectTrack(item.index));
+        sbList.appendChild(row);
+      }
+      if (btnPrev) btnPrev.disabled = visibleIndices.length <= 1;
+      if (btnNext) btnNext.disabled = visibleIndices.length <= 1;
+      const actEl = sbList.querySelector(".sb-item.active");
+      if (actEl) actEl.scrollIntoView({ block: "nearest" });
+    }
+
+    if (sbSearch) {
+      sbSearch.addEventListener("input", () => {
+        searchQuery = sbSearch.value;
+        renderSidebarList();
+      });
+    }
+
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data;
+      if (!msg || msg.type !== "trackLoaded") return;
+      statusMsg.textContent = msg.error ? ("Error: " + msg.error) : "";
+      if (msg.error) return;
+      activeIndex = msg.index;
+      PEAKS = msg.peaks || [];
+      trackTitle.textContent = "♫ " + msg.fileName + (msg.lang ? (" [" + msg.lang + "]") : "");
+      sourceLabelEl.textContent = msg.sourceLabel || "";
+      metaPillsEl.innerHTML =
+        '<span class="pill">' + msg.durationStr + '</span>' +
+        '<span class="pill">' + msg.sampleRate + ' Hz</span>' +
+        '<span class="pill">' + msg.channelLabel + '</span>' +
+        '<span class="pill">' + msg.formatLabel + '</span>' +
+        '<span class="pill">' + msg.sizeStr + '</span>';
+      if (btnLocate) btnLocate.style.display = msg.hasRfa ? "" : "none";
+      player.src = "data:audio/wav;base64," + msg.wavBase64;
+      player.loop = chkLoop.checked;
+      drawWave(0);
+      player.play().catch(() => {});
+      renderSidebarList();
+    });
+
+    if (PLAYLIST.length > 1) {
+      renderLangPills();
+      renderSidebarList();
+    }
   </script>
 </body>
 </html>`;
@@ -747,6 +1047,61 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                 await applySmColMatSave(smPath, msg.edits, (p) => {
                     if (previewPanel && !panelDisposed) previewPanel.webview.postMessage(p);
                 });
+            } else if (msg.type === "selectTrack") {
+                const idx = Number(msg.index);
+                const pl = currentPayload && Array.isArray(currentPayload.playlist) ? currentPayload.playlist : null;
+                if (!pl || !Number.isInteger(idx) || idx < 0 || idx >= pl.length) return;
+                const item = pl[idx];
+                currentPayload = {
+                    ...currentPayload,
+                    absPath: item.absPath || "",
+                    rfaPath: item.rfaPath || "",
+                    rfaMember: item.rfaMember || "",
+                    relPath: item.relPath || item.fileName || "",
+                    layer: item.layer || "",
+                    isLevelFolder: Boolean(item.isLevelFolder),
+                    levelName: item.levelName || "",
+                    activeIndex: idx
+                };
+                try {
+                    const raw = await readAssetBytesFn(item);
+                    if (!previewPanel || panelDisposed) return;
+                    if (!raw || !Buffer.isBuffer(raw) || raw.length === 0) {
+                        previewPanel.webview.postMessage({ type: "trackLoaded", index: idx, error: "Could not read WAV bytes." });
+                        return;
+                    }
+                    const info = parseWavInfo(raw);
+                    if (!info.ok) {
+                        previewPanel.webview.postMessage({ type: "trackLoaded", index: idx, error: info.error || "Unsupported WAV format." });
+                        return;
+                    }
+                    const fn = path.posix.basename(String(item.rfaMember || item.relPath || item.absPath || item.fileName || "sound.wav").replace(/\\/g, "/"));
+                    const srcLbl = item.rfaPath
+                        ? `[${item.layer || "RFA"}] ${path.basename(item.rfaPath)} :: ${item.rfaMember || item.relPath || ""}`
+                        : `[${item.layer || "DISK"}] ${item.absPath || ""}`;
+                    previewPanel.title = currentPayload.sscTitle
+                        ? `Audio: ${currentPayload.sscTitle} (${fn})`
+                        : `Preview: ${fn}`;
+                    previewPanel.webview.postMessage({
+                        type: "trackLoaded",
+                        index: idx,
+                        fileName: fn,
+                        lang: item.lang || "",
+                        sourceLabel: srcLbl,
+                        hasRfa: Boolean(item.rfaPath),
+                        durationStr: formatDuration(info.durationSec),
+                        sampleRate: info.sampleRate,
+                        channelLabel: info.channelLabel,
+                        formatLabel: info.formatLabel,
+                        sizeStr: formatBytes(info.byteLength),
+                        peaks: info.peaks || [],
+                        wavBase64: raw.toString("base64")
+                    });
+                } catch (err) {
+                    if (previewPanel && !panelDisposed) {
+                        previewPanel.webview.postMessage({ type: "trackLoaded", index: idx, error: err && err.message ? err.message : String(err) });
+                    }
+                }
             } else if (msg.type === "reveal") {
                 await vscode.commands.executeCommand("bf1942.revealAsset", {
                     action: "reveal",
@@ -828,7 +1183,12 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         const lowName = fileName.toLowerCase();
         const kind = payload.kind || (lowName.endsWith(".sm") ? "mesh" : (lowName.endsWith(".wav") ? "audio" : "image"));
         const isMesh = kind === "mesh" || lowName.endsWith(".sm");
-        const panel = ensurePanel(isMesh ? `3D Mesh: ${fileName}` : `Preview: ${fileName}`, isMesh ? "lang-sm.svg" : "tab-media.svg");
+        const tabTitle = isMesh
+            ? `3D Mesh: ${fileName}`
+            : (payload.sscTitle && Array.isArray(payload.playlist) && payload.playlist.length > 1
+                ? `Audio: ${payload.sscTitle} (${fileName})`
+                : `Preview: ${fileName}`);
+        const panel = ensurePanel(tabTitle, isMesh ? "lang-sm.svg" : "tab-media.svg");
         safeSetHtml(panel, mySeq, buildLoadingHtml(fileName, isMesh ? "Parsing 3D mesh & resolving materials..." : "Loading asset..."));
 
         let raw = null;
@@ -905,7 +1265,62 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                         await applySmColMatSave(absPath, msg.edits, (p) => {
                             if (alive) webviewPanel.webview.postMessage(p);
                         });
-                    } else if (msg.type === "reveal") {
+                    } else if (msg.type === "selectTrack") {
+                const idx = Number(msg.index);
+                const pl = currentPayload && Array.isArray(currentPayload.playlist) ? currentPayload.playlist : null;
+                if (!pl || !Number.isInteger(idx) || idx < 0 || idx >= pl.length) return;
+                const item = pl[idx];
+                currentPayload = {
+                    ...currentPayload,
+                    absPath: item.absPath || "",
+                    rfaPath: item.rfaPath || "",
+                    rfaMember: item.rfaMember || "",
+                    relPath: item.relPath || item.fileName || "",
+                    layer: item.layer || "",
+                    isLevelFolder: Boolean(item.isLevelFolder),
+                    levelName: item.levelName || "",
+                    activeIndex: idx
+                };
+                try {
+                    const raw = await readAssetBytesFn(item);
+                    if (!previewPanel || panelDisposed) return;
+                    if (!raw || !Buffer.isBuffer(raw) || raw.length === 0) {
+                        previewPanel.webview.postMessage({ type: "trackLoaded", index: idx, error: "Could not read WAV bytes." });
+                        return;
+                    }
+                    const info = parseWavInfo(raw);
+                    if (!info.ok) {
+                        previewPanel.webview.postMessage({ type: "trackLoaded", index: idx, error: info.error || "Unsupported WAV format." });
+                        return;
+                    }
+                    const fn = path.posix.basename(String(item.rfaMember || item.relPath || item.absPath || item.fileName || "sound.wav").replace(/\\/g, "/"));
+                    const srcLbl = item.rfaPath
+                        ? `[${item.layer || "RFA"}] ${path.basename(item.rfaPath)} :: ${item.rfaMember || item.relPath || ""}`
+                        : `[${item.layer || "DISK"}] ${item.absPath || ""}`;
+                    previewPanel.title = currentPayload.sscTitle
+                        ? `Audio: ${currentPayload.sscTitle} (${fn})`
+                        : `Preview: ${fn}`;
+                    previewPanel.webview.postMessage({
+                        type: "trackLoaded",
+                        index: idx,
+                        fileName: fn,
+                        lang: item.lang || "",
+                        sourceLabel: srcLbl,
+                        hasRfa: Boolean(item.rfaPath),
+                        durationStr: formatDuration(info.durationSec),
+                        sampleRate: info.sampleRate,
+                        channelLabel: info.channelLabel,
+                        formatLabel: info.formatLabel,
+                        sizeStr: formatBytes(info.byteLength),
+                        peaks: info.peaks || [],
+                        wavBase64: raw.toString("base64")
+                    });
+                } catch (err) {
+                    if (previewPanel && !panelDisposed) {
+                        previewPanel.webview.postMessage({ type: "trackLoaded", index: idx, error: err && err.message ? err.message : String(err) });
+                    }
+                }
+            } else if (msg.type === "reveal") {
                         await vscode.commands.executeCommand("bf1942.revealAsset", {
                             action: "reveal",
                             absPath,

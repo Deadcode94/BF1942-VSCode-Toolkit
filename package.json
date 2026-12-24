@@ -178,6 +178,12 @@
                 "icon": "$(table)"
             },
             {
+                "command": "bf1942.previewSscSounds",
+                "title": "Preview All Sounds in .ssc",
+                "category": "BF1942",
+                "icon": "$(play)"
+            },
+            {
                 "command": "bf1942.inspectLevelVfs",
                 "title": "Explore: Merged Level (.rfa Stack)...",
                 "category": "BF1942"
@@ -465,6 +471,11 @@
                 }
             ],
             "editor/title": [
+                {
+                    "command": "bf1942.previewSscSounds",
+                    "when": "editorLangId == bf1942-ssc",
+                    "group": "navigation@0"
+                },
                 {
                     "command": "bf1942.checkLevel",
                     "when": "editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs",
