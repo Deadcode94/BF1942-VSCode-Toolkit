@@ -361,6 +361,7 @@ function buildAssembledEntityHtml(assembly) {
         <button class="btn" id="btn-bbox">BBox</button>
         <button class="btn active" id="btn-grid">Grid</button>
         <button class="btn" id="btn-reset">Reset</button>
+        <button class="btn" id="btn-refresh" title="Re-parse .con scripts and refresh 3D assembly (keeps camera angle)">&#8635; Refresh</button>
         <span class="sep"></span>
         <button class="btn active" id="btn-parts">Parts (${parts.length})</button>
     </div>
@@ -702,6 +703,58 @@ function buildAssembledEntityHtml(assembly) {
     let camDist = baseDist;
     let camTarget = baseCenter.slice();
     let renderQueued = false;
+    let stateSaveTimer = null;
+    const entityKeyLow = String(SCENE.rootName || "").toLowerCase();
+
+    function saveViewStateNow() {
+        try {
+            vscode.setState({
+                key: entityKeyLow,
+                camYaw, camPitch, camDist, camTarget,
+                shadeMode, showWire, showCol, showHelpers, hideExtra, showBbox, showGrid,
+                partsHidden: partsPane.classList.contains("hidden")
+            });
+        } catch (_e) {}
+    }
+    function scheduleSaveViewState() {
+        if (stateSaveTimer) clearTimeout(stateSaveTimer);
+        stateSaveTimer = setTimeout(saveViewStateNow, 150);
+    }
+
+    try {
+        const prev = vscode.getState();
+        if (prev && prev.key === entityKeyLow) {
+            if (Number.isFinite(prev.camYaw)) camYaw = prev.camYaw;
+            if (Number.isFinite(prev.camPitch)) camPitch = prev.camPitch;
+            if (Number.isFinite(prev.camDist) && prev.camDist > 0) camDist = prev.camDist;
+            if (Array.isArray(prev.camTarget) && prev.camTarget.length === 3 && prev.camTarget.every(Number.isFinite)) {
+                camTarget = prev.camTarget.slice();
+            }
+            if (prev.shadeMode === 0 || prev.shadeMode === 1 || prev.shadeMode === 2) shadeMode = prev.shadeMode;
+            if (typeof prev.showWire === "boolean") showWire = prev.showWire;
+            if (typeof prev.showCol === "boolean") showCol = prev.showCol;
+            if (typeof prev.showHelpers === "boolean") showHelpers = prev.showHelpers;
+            if (typeof prev.hideExtra === "boolean") hideExtra = prev.hideExtra;
+            if (typeof prev.showBbox === "boolean") showBbox = prev.showBbox;
+            if (typeof prev.showGrid === "boolean") showGrid = prev.showGrid;
+            if (prev.partsHidden) partsPane.classList.add("hidden");
+        }
+    } catch (_e) {}
+
+    function syncToolbarButtons() {
+        const shadeName = shadeMode === 1 ? "clay" : (shadeMode === 2 ? "normals" : "textured");
+        for (const o of document.querySelectorAll("button[data-shade]")) {
+            o.classList.toggle("active", o.getAttribute("data-shade") === shadeName);
+        }
+        document.getElementById("btn-wire").classList.toggle("active", showWire);
+        const cb = document.getElementById("btn-col");
+        if (cb) cb.classList.toggle("active", showCol);
+        document.getElementById("btn-helpers").classList.toggle("active", showHelpers);
+        document.getElementById("btn-hide-extra").classList.toggle("active", hideExtra);
+        document.getElementById("btn-bbox").classList.toggle("active", showBbox);
+        document.getElementById("btn-grid").classList.toggle("active", showGrid);
+        document.getElementById("btn-parts").classList.toggle("active", !partsPane.classList.contains("hidden"));
+    }
 
     function isPartEffectivelyVisible(idx) {
         const p = SCENE.parts[idx];
@@ -1081,17 +1134,20 @@ function buildAssembledEntityHtml(assembly) {
             camTarget[1] += dy * panScale;
         }
         requestRender();
+        scheduleSaveViewState();
     });
-    canvas.addEventListener("pointerup", () => { dragging = false; });
+    canvas.addEventListener("pointerup", () => { dragging = false; saveViewStateNow(); });
     canvas.addEventListener("pointercancel", () => { dragging = false; });
     canvas.addEventListener("wheel", (e) => {
         e.preventDefault();
         camDist = Math.max(SCENE.radius * 0.12, Math.min(SCENE.radius * 28, camDist * (e.deltaY > 0 ? 1.12 : 0.89)));
         requestRender();
+        scheduleSaveViewState();
     }, { passive: false });
     canvas.addEventListener("dblclick", () => {
         camYaw = 0.68; camPitch = 0.34; camDist = baseDist; camTarget = baseCenter.slice();
         requestRender();
+        saveViewStateNow();
     });
 
     // --- Toolbar Bindings ---
@@ -1101,29 +1157,37 @@ function buildAssembledEntityHtml(assembly) {
             b.classList.add("active");
             const s = b.getAttribute("data-shade");
             shadeMode = s === "clay" ? 1 : (s === "normals" ? 2 : 0);
+            saveViewStateNow();
             requestRender();
         });
     }
-    document.getElementById("btn-wire").addEventListener("click", (e) => { showWire = !showWire; e.target.classList.toggle("active", showWire); requestRender(); });
+    document.getElementById("btn-wire").addEventListener("click", (e) => { showWire = !showWire; e.target.classList.toggle("active", showWire); saveViewStateNow(); requestRender(); });
     const colBtn = document.getElementById("btn-col");
-    if (colBtn) colBtn.addEventListener("click", () => { showCol = !showCol; colBtn.classList.toggle("active", showCol); requestRender(); });
-    document.getElementById("btn-helpers").addEventListener("click", (e) => { showHelpers = !showHelpers; e.target.classList.toggle("active", showHelpers); requestRender(); });
+    if (colBtn) colBtn.addEventListener("click", () => { showCol = !showCol; colBtn.classList.toggle("active", showCol); saveViewStateNow(); requestRender(); });
+    document.getElementById("btn-helpers").addEventListener("click", (e) => { showHelpers = !showHelpers; e.target.classList.toggle("active", showHelpers); saveViewStateNow(); requestRender(); });
     document.getElementById("btn-hide-extra").addEventListener("click", (e) => {
         hideExtra = !hideExtra;
         e.target.classList.toggle("active", hideExtra);
         renderPartsList();
         updateStats();
+        saveViewStateNow();
         requestRender();
     });
-    document.getElementById("btn-bbox").addEventListener("click", (e) => { showBbox = !showBbox; e.target.classList.toggle("active", showBbox); requestRender(); });
-    document.getElementById("btn-grid").addEventListener("click", (e) => { showGrid = !showGrid; e.target.classList.toggle("active", showGrid); requestRender(); });
+    document.getElementById("btn-bbox").addEventListener("click", (e) => { showBbox = !showBbox; e.target.classList.toggle("active", showBbox); saveViewStateNow(); requestRender(); });
+    document.getElementById("btn-grid").addEventListener("click", (e) => { showGrid = !showGrid; e.target.classList.toggle("active", showGrid); saveViewStateNow(); requestRender(); });
     document.getElementById("btn-reset").addEventListener("click", () => {
         camYaw = 0.68; camPitch = 0.34; camDist = baseDist; camTarget = baseCenter.slice();
+        saveViewStateNow();
         requestRender();
+    });
+    document.getElementById("btn-refresh").addEventListener("click", () => {
+        saveViewStateNow();
+        vscode.postMessage({ type: "refresh" });
     });
     document.getElementById("btn-parts").addEventListener("click", (e) => {
         const hidden = partsPane.classList.toggle("hidden");
         e.target.classList.toggle("active", !hidden);
+        saveViewStateNow();
         requestRender();
     });
     document.getElementById("btn-all-on").addEventListener("click", () => {
@@ -1141,6 +1205,7 @@ function buildAssembledEntityHtml(assembly) {
         window.addEventListener("resize", requestRender);
     }
 
+    syncToolbarButtons();
     renderPartsList();
     renderPartDetail();
     updateStats();

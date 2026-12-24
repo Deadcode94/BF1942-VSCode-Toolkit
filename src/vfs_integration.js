@@ -2967,6 +2967,10 @@ function createVfsController(vscode, context) {
                 if (symbolsBrowser && symbolsBrowser.isOpen() && prevScopeTag && prevScopeTag !== scopeTag) {
                     symbolsBrowser.populate(state.symbols, buildSymbolsMeta());
                 }
+                // Live-refresh an open 3D Assembly panel when saving .con edits (preserves camera & focus!)
+                if (options.fromSave && assemblyPanel && !assemblyDisposed && assemblyCurrentKey) {
+                    openAssembledEntityPreview(assemblyCurrentKey, { preserveFocus: true, skipLoadingScreen: true }).catch(() => {});
+                }
             }
 
             if (payload.summary) {
@@ -3779,8 +3783,9 @@ function createVfsController(vscode, context) {
     let assemblyPanel = null;
     let assemblyDisposed = true;
     let assemblySeq = 0;
+    let assemblyCurrentKey = "";
 
-    async function openAssembledEntityPreview(symKey) {
+    async function openAssembledEntityPreview(symKey, options = {}) {
         const syms = state.symbols;
         if (!syms || !syms.object_templates) {
             vscode.window.showInformationMessage("BF1942: No symbols loaded yet. Open a BF1942 mod/level first.");
@@ -3791,17 +3796,22 @@ function createVfsController(vscode, context) {
         const geomReg = syms.geometry_templates || {};
         const rootRec = objReg[keyLow];
         if (!rootRec) {
-            vscode.window.showWarningMessage(`BF1942: ObjectTemplate '${symKey}' not found in current index.`);
+            if (!options.preserveFocus) {
+                vscode.window.showWarningMessage(`BF1942: ObjectTemplate '${symKey}' not found in current index.`);
+            }
             return;
         }
 
         const mySeq = ++assemblySeq;
+        assemblyCurrentKey = keyLow;
         const title = `3D Assembly: ${rootRec.n || symKey}`;
         const iconUri = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "lang-sm.svg"));
         if (assemblyPanel && !assemblyDisposed) {
             try {
                 assemblyPanel.title = title;
-                assemblyPanel.reveal(vscode.ViewColumn.Beside, false);
+                if (!options.preserveFocus) {
+                    assemblyPanel.reveal(vscode.ViewColumn.Beside, false);
+                }
             } catch (_e) {
                 assemblyPanel = null;
                 assemblyDisposed = true;
@@ -3811,7 +3821,7 @@ function createVfsController(vscode, context) {
             assemblyPanel = vscode.window.createWebviewPanel(
                 "bf1942.entityAssembly",
                 title,
-                vscode.ViewColumn.Beside,
+                { viewColumn: vscode.ViewColumn.Beside, preserveFocus: Boolean(options.preserveFocus) },
                 { enableScripts: true, retainContextWhenHidden: false }
             );
             assemblyDisposed = false;
@@ -3819,12 +3829,23 @@ function createVfsController(vscode, context) {
             assemblyPanel.onDidDispose(() => {
                 assemblyDisposed = true;
                 assemblyPanel = null;
+                assemblyCurrentKey = "";
                 assemblySeq++;
             });
             assemblyPanel.webview.onDidReceiveMessage(async (msg) => {
                 if (!msg || typeof msg !== "object") return;
                 if (msg.type === "openSymbol") {
                     await openAuditLocation(msg, vscode.ViewColumn.Active);
+                } else if (msg.type === "refresh" && assemblyCurrentKey) {
+                    const activeEd = vscode.window.activeTextEditor;
+                    const activeDoc = activeEd ? activeEd.document : null;
+                    await vscode.window.withProgress(
+                        { location: vscode.ProgressLocation.Notification, title: `BF1942: Refreshing 3D assembly (${assemblyCurrentKey})...` },
+                        () => runCheck(activeDoc, { silent: true })
+                    );
+                    if (assemblyPanel && !assemblyDisposed && assemblyCurrentKey) {
+                        await openAssembledEntityPreview(assemblyCurrentKey, { preserveFocus: true, skipLoadingScreen: true });
+                    }
                 }
             });
         }
@@ -3834,11 +3855,13 @@ function createVfsController(vscode, context) {
             if (!isAlive()) return;
             try { panel.webview.html = html; } catch (_e) { /* disposed */ }
         };
-        setHtml(`<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
+        if (!options.skipLoadingScreen) {
+            setHtml(`<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
             html,body{height:100%;margin:0;background:var(--vscode-editor-background,#1e1e1e);color:var(--vscode-foreground,#ccc);font-family:var(--vscode-font-family,sans-serif);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;}
             .spin{width:24px;height:24px;border-radius:50%;border:2.5px solid rgba(128,128,128,.28);border-top-color:var(--vscode-progressBar-background,#0e70c0);animation:s .8s linear infinite;}
             @keyframes s{to{transform:rotate(360deg)}}
         </style></head><body><div class="spin"></div><div><b>Assembling ${String(rootRec.n || symKey).replace(/</g, "&lt;")}...</b></div><div style="font-size:11.5px;opacity:.75">Loading child .sm meshes, .rs shaders &amp; textures...</div></body></html>`);
+        }
 
         const curLvlName = state.currentLevelName || "";
         const ctxInfo = {
@@ -4127,7 +4150,7 @@ function createVfsController(vscode, context) {
         symbolsBrowser.open(state.symbols, buildSymbolsMeta());
     }
 
-    async function inspectEntityCommand() {
+    async function inspectEntityCommand(explicitArg) {
         const activeEditor = vscode.window.activeTextEditor;
         const activeDoc = activeEditor ? activeEditor.document : null;
         if (!(await ensureSymbolsLoadedForUi())) {
@@ -4137,7 +4160,13 @@ function createVfsController(vscode, context) {
 
         let targetKind = "";
         let targetKey = "";
-        if (activeEditor && activeDoc && isBfDocument(activeDoc)) {
+        if (explicitArg && typeof explicitArg === "object" && explicitArg.key) {
+            targetKind = explicitArg.kind || "obj";
+            targetKey = String(explicitArg.key).toLowerCase();
+        } else if (typeof explicitArg === "string" && explicitArg.trim()) {
+            targetKind = "obj";
+            targetKey = explicitArg.trim().toLowerCase();
+        } else if (activeEditor && activeDoc && isBfDocument(activeDoc)) {
             const pos = activeEditor.selection.active;
             const wordRange = activeDoc.getWordRangeAtPosition(pos, /[A-Za-z0-9_.-]+/);
             const word = wordRange ? activeDoc.getText(wordRange).toLowerCase() : "";
@@ -4174,7 +4203,7 @@ function createVfsController(vscode, context) {
         symbolsBrowser.open(state.symbols, buildSymbolsMeta(), targetKey ? { kind: targetKind, key: targetKey } : null);
     }
 
-    async function assembleEntity3DCommand() {
+    async function assembleEntity3DCommand(explicitKey) {
         const activeEditor = vscode.window.activeTextEditor;
         const activeDoc = activeEditor ? activeEditor.document : null;
         if (!(await ensureSymbolsLoadedForUi())) {
@@ -4182,7 +4211,11 @@ function createVfsController(vscode, context) {
             return;
         }
         let targetKey = "";
-        if (activeEditor && activeDoc && isBfDocument(activeDoc)) {
+        if (typeof explicitKey === "string" && explicitKey.trim()) {
+            targetKey = explicitKey.trim().toLowerCase();
+        } else if (explicitKey && typeof explicitKey === "object" && explicitKey.key) {
+            targetKey = String(explicitKey.key).toLowerCase();
+        } else if (activeEditor && activeDoc && isBfDocument(activeDoc)) {
             const pos = activeEditor.selection.active;
             const wordRange = activeDoc.getWordRangeAtPosition(pos, /[A-Za-z0-9_.-]+/);
             const word = wordRange ? activeDoc.getText(wordRange).toLowerCase() : "";
@@ -5709,6 +5742,65 @@ function createVfsController(vscode, context) {
                         command: "bf1942.showFileCallers",
                         tooltip: "No active run, include, sound, or envmap directive in this level points to this file"
                     }));
+                }
+
+                // Inline 3D Assemble & Inspect Entity CodeLenses above PlayerControlObject and multi-part root templates
+                const isConDoc = document.languageId === "bf1942" || /\.(?:con|inc)$/i.test(String(document.uri.path || ""));
+                if (isConDoc) {
+                    const objReg = (state.symbols && state.symbols.object_templates) || {};
+                    let inBlockRem = false;
+                    let curTpl = null;
+                    const candidates = [];
+                    const flushCand = () => {
+                        if (!curTpl) return;
+                        const tLow = curTpl.type.toLowerCase();
+                        const rec = objReg[curTpl.key];
+                        const hasChildren = curTpl.hasAdd || Boolean(rec && Array.isArray(rec.c) && rec.c.some((c) => Array.isArray(c) && String(c[1] || "").startsWith("addTemplate")));
+                        const isPco = tLow === "playercontrolobject";
+                        const isMultiPartRoot = hasChildren && (tLow === "bundle" || tLow === "handfirearms" || tLow === "firearms" || tLow === "rotationalbundle");
+                        if (isPco || isMultiPartRoot) {
+                            candidates.push(curTpl);
+                        }
+                        curTpl = null;
+                    };
+                    const maxScan = Math.min(document.lineCount, 4000);
+                    for (let ln = 0; ln < maxScan; ln++) {
+                        const raw = document.lineAt(ln).text.trim();
+                        if (!raw) continue;
+                        if (inBlockRem) { if (/^endrem\b/i.test(raw)) inBlockRem = false; continue; }
+                        if (/^beginrem\b/i.test(raw)) { inBlockRem = true; continue; }
+                        if (/^rem\b/i.test(raw)) continue;
+                        const mCreate = /^ObjectTemplate\.create\s+(\S+)\s+(\S+)/i.exec(raw);
+                        if (mCreate) {
+                            flushCand();
+                            curTpl = { line: ln, type: mCreate[1], name: mCreate[2], key: mCreate[2].toLowerCase(), hasAdd: false };
+                            continue;
+                        }
+                        if (/^ObjectTemplate\.active\s+/i.test(raw) || /^GeometryTemplate\./i.test(raw)) {
+                            flushCand();
+                            continue;
+                        }
+                        if (curTpl && /^ObjectTemplate\.addTemplate\s+/i.test(raw)) {
+                            curTpl.hasAdd = true;
+                        }
+                    }
+                    flushCand();
+
+                    for (const c of candidates) {
+                        const rng = new vscode.Range(c.line, 0, c.line, 0);
+                        lenses.push(new vscode.CodeLens(rng, {
+                            title: `🧊 3D Assemble ${c.name}`,
+                            command: "bf1942.assembleEntity3D",
+                            arguments: [c.key],
+                            tooltip: `Open interactive 3D assembled view of ${c.name} (${c.type}) with all child parts & helpers`
+                        }));
+                        lenses.push(new vscode.CodeLens(rng, {
+                            title: "Inspect Entity & Assets",
+                            command: "bf1942.inspectEntity",
+                            arguments: [{ kind: "obj", key: c.key }],
+                            tooltip: `Open ${c.name} in the Entity & Asset Inspector`
+                        }));
+                    }
                 }
                 return lenses;
             }

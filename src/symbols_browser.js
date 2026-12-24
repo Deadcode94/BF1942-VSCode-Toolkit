@@ -352,7 +352,7 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         font-family: var(--vscode-editor-font-family, monospace);
         text-align: right;
     }
-    .col-layer { width: 108px; text-align: right; }
+    .col-layer { width: 136px; text-align: right; }
     .ly-badge {
         display: inline-block;
         padding: 1px 6px;
@@ -1706,6 +1706,17 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         lb.className = "ly-badge" + (s.lg === "level" ? " ly-level" : (s.lg === "mod" ? " ly-mod" : ""));
         lb.textContent = s.ly;
         tdLy.appendChild(lb);
+        if (s.k === "obj" && (s.t === "PlayerControlObject" || s.cc > 0)) {
+            const ab = document.createElement("button");
+            ab.className = "jump-mini";
+            ab.textContent = "🧊";
+            ab.title = "3D Assemble " + s.n;
+            ab.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                vscode.postMessage({ type: "assembleEntity", key: s.id });
+            });
+            tdLy.appendChild(ab);
+        }
         const jb = document.createElement("button");
         jb.className = "jump-mini";
         jb.textContent = "↗";
