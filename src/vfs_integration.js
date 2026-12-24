@@ -589,12 +589,12 @@ function findExternalSymbolLocations(symbols, lineText, charIndex) {
         { re: /^\s*ObjectTemplate\.(?:set)?AiTemplate\s+(\S+)/i, reg: "ai_templates", group: 1 },
         { re: /^\s*aiTemplatePlugIn\.create\s+\S+\s+(\S+)/i, reg: "ai_plugins", group: 1, isCreate: true },
         { re: /^\s*aiTemplate\.addPlugIn\s+(\S+)/i, reg: "ai_plugins", group: 1 },
-        { re: /^\s*aiStrategy\.create(?:Constant|Homogenous|Area|Time)Condition\s+(\S+)/i, reg: "ai_strategies", group: 1, isCreate: true },
+        { re: /^\s*aiStrategy\.create(?:Constant|Homogenous|Heterogeneous|Area)Condition\s+(\S+)/i, reg: "ai_strategies", group: 1, isCreate: true },
         { re: /^\s*aiStrategy\.create(?:Prerequisite|Strategy)\s+(\S+)/i, reg: "ai_strategies", group: 1, isCreate: true },
         { re: /^\s*aiSettings\.createBehaviourModifiers\s+(\S+)/i, reg: "ai_strategies", group: 1, isCreate: true },
-        { re: /^\s*aiStrategy\.(?:addCondition|setPrerequisite|setStrategy)\s+(\S+)/i, reg: "ai_strategies", group: 1 },
+        { re: /^\s*aiStrategy\.(?:addCondition|setPrerequisite|setActiveCondition|setActivePrerequisite|setActiveStrategy|addRequiredPrecedingStrategy|addProhibitedPrecedingStrategy|forceStrategy)\s+(\S+)/i, reg: "ai_strategies", group: 1 },
         { re: /^\s*ai\.addSAIStrategy\s+\S+\s+(\S+)/i, reg: "ai_strategies", group: 1 },
-        { re: /^\s*aiSettings\.(?:setBasicBotWeights|setUnitWeights)\s+(\S+)/i, reg: "ai_strategies", group: 1 }
+        { re: /^\s*aiSettings\.(?:setBasicBotWeights|activeBehaviourModifiers)\s+(\S+)/i, reg: "ai_strategies", group: 1 }
     ];
 
     for (const rule of rules) {

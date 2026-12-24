@@ -781,7 +781,7 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                 cur_other["end"] = line_no
 
         elif cls_name == "aistrategy":
-            if method_name in ("createconstantcondition", "createhomogenouscondition", "createareacondition", "createtimecondition") and len(args) >= 1:
+            if method_name in ("createconstantcondition", "createhomogenouscondition", "createheterogeneouscondition", "createareacondition") and len(args) >= 1:
                 cur_other = {"name": args[0], "type": "Condition", "start": line_no, "end": line_no}
                 ai_strats.append(cur_other)
                 cur_obj = cur_geom = None
@@ -796,7 +796,16 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                 ai_strats.append(cur_other)
                 cur_obj = cur_geom = None
                 continue
-            if method_name in ("addcondition", "setprerequisite", "setstrategy") and len(args) >= 1:
+            if method_name in (
+                "addcondition",
+                "setprerequisite",
+                "setactivecondition",
+                "setactiveprerequisite",
+                "setactivestrategy",
+                "addrequiredprecedingstrategy",
+                "addprohibitedprecedingstrategy",
+                "forcestrategy",
+            ) and len(args) >= 1:
                 ai_strat_refs.append([args[0].lower(), line_no])
             if cur_other is not None:
                 cur_other["end"] = line_no
@@ -807,7 +816,7 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                 ai_strats.append(cur_other)
                 cur_obj = cur_geom = None
                 continue
-            if method_name in ("setbasicbotweights", "setunitweights") and len(args) >= 1:
+            if method_name in ("setbasicbotweights", "activebehaviourmodifiers") and len(args) >= 1:
                 ai_strat_refs.append([args[0].lower(), line_no])
 
         elif cls_name == "ai" and method_name == "addsaistrategy" and len(args) >= 2:
@@ -2202,7 +2211,7 @@ class BF42Analyzer:
                     active_block.end_line = line_no
 
             elif cls_name == "aistrategy":
-                if method_name in ("createconstantcondition", "createhomogenouscondition", "createareacondition", "createtimecondition", "createprerequisite", "createstrategy") and len(args) >= 1:
+                if method_name in ("createconstantcondition", "createhomogenouscondition", "createheterogeneouscondition", "createareacondition", "createprerequisite", "createstrategy") and len(args) >= 1:
                     st_name = args[0]
                     st_type = "Prerequisite" if method_name == "createprerequisite" else ("Strategy" if method_name == "createstrategy" else "Condition")
                     rec = self._get_or_create_template(self.ai_strategies, st_name.lower(), st_name, "aiStrategy", st_type, layer, disp)
@@ -2211,7 +2220,16 @@ class BF42Analyzer:
                     active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
                     continue
-                if method_name in ("addcondition", "setprerequisite", "setstrategy") and len(args) >= 1:
+                if method_name in (
+                    "addcondition",
+                    "setprerequisite",
+                    "setactivecondition",
+                    "setactiveprerequisite",
+                    "setactivestrategy",
+                    "addrequiredprecedingstrategy",
+                    "addprohibitedprecedingstrategy",
+                    "forcestrategy",
+                ) and len(args) >= 1:
                     self.ai_strategy_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
                 if current_ai is not None and active_block:
                     active_block.lines.append(raw_line)
@@ -2226,7 +2244,7 @@ class BF42Analyzer:
                     active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
                     continue
-                if method_name in ("setbasicbotweights", "setunitweights") and len(args) >= 1:
+                if method_name in ("setbasicbotweights", "activebehaviourmodifiers") and len(args) >= 1:
                     self.ai_strategy_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
 
             elif cls_name == "ai" and method_name == "addsaistrategy" and len(args) >= 2:
