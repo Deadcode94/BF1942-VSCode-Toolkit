@@ -588,7 +588,13 @@ function findExternalSymbolLocations(symbols, lineText, charIndex) {
         { re: /^\s*aiTemplate\.create\s+(\S+)/i, reg: "ai_templates", group: 1, isCreate: true },
         { re: /^\s*ObjectTemplate\.(?:set)?AiTemplate\s+(\S+)/i, reg: "ai_templates", group: 1 },
         { re: /^\s*aiTemplatePlugIn\.create\s+\S+\s+(\S+)/i, reg: "ai_plugins", group: 1, isCreate: true },
-        { re: /^\s*aiTemplate\.addPlugIn\s+(\S+)/i, reg: "ai_plugins", group: 1 }
+        { re: /^\s*aiTemplate\.addPlugIn\s+(\S+)/i, reg: "ai_plugins", group: 1 },
+        { re: /^\s*aiStrategy\.create(?:Constant|Homogenous|Area|Time)Condition\s+(\S+)/i, reg: "ai_strategies", group: 1, isCreate: true },
+        { re: /^\s*aiStrategy\.create(?:Prerequisite|Strategy)\s+(\S+)/i, reg: "ai_strategies", group: 1, isCreate: true },
+        { re: /^\s*aiSettings\.createBehaviourModifiers\s+(\S+)/i, reg: "ai_strategies", group: 1, isCreate: true },
+        { re: /^\s*aiStrategy\.(?:addCondition|setPrerequisite|setStrategy)\s+(\S+)/i, reg: "ai_strategies", group: 1 },
+        { re: /^\s*ai\.addSAIStrategy\s+\S+\s+(\S+)/i, reg: "ai_strategies", group: 1 },
+        { re: /^\s*aiSettings\.(?:setBasicBotWeights|setUnitWeights)\s+(\S+)/i, reg: "ai_strategies", group: 1 }
     ];
 
     for (const rule of rules) {
@@ -7586,6 +7592,70 @@ function createVfsController(vscode, context) {
         },
         resolveConAssetLink(document, lineText) {
             const cfg = getEffectiveConfig();
+            // Game.addLevel <LevelName> (e.g. CampaignMapList.con) -> open level Init.con (unpacked) or Merged Level VFS
+            const mAddLvl = /^(\s*game\.addLevel\s+)("[^"]+"|\S+)/i.exec(lineText || "");
+            if (mAddLvl && !/^\s*rem\b/i.test(lineText)) {
+                const rawTok = mAddLvl[2];
+                const start = mAddLvl[1].length + (rawTok.startsWith('"') ? 1 : 0);
+                const end = mAddLvl[1].length + rawTok.length - (rawTok.endsWith('"') ? 1 : 0);
+                const lvlName = rawTok.replace(/^"|"$/g, "").trim();
+                const lvlLow = lvlName.toLowerCase();
+                if (lvlName) {
+                    if (state.currentModRoot) {
+                        const bfDir = findEntryCaseInsensitive(state.currentModRoot, "bf1942", true);
+                        const lvlsDir = bfDir ? findEntryCaseInsensitive(bfDir, "levels", true) : null;
+                        const lvlDir = lvlsDir ? findEntryCaseInsensitive(lvlsDir, lvlName, true) : null;
+                        const initCon = lvlDir ? findEntryCaseInsensitive(lvlDir, "Init.con", false) : null;
+                        if (initCon) {
+                            return {
+                                start,
+                                end,
+                                targetUri: vscode.Uri.file(initCon),
+                                tooltip: `Open unpacked level Init.con — ${lvlName}`
+                            };
+                        }
+                    }
+                    if (cfg.gameInstallPath) {
+                        const modsToCheck = [];
+                        const seenM = new Set();
+                        const addM = (m) => {
+                            if (!m) return;
+                            const l = m.toLowerCase();
+                            if (seenM.has(l)) return;
+                            seenM.add(l);
+                            modsToCheck.push(m);
+                        };
+                        addM(state.activeMod);
+                        const installed = listInstalledModsFast(cfg.gameInstallPath);
+                        const actMeta = installed.find((x) => x.folder.toLowerCase() === String(state.activeMod || "").toLowerCase());
+                        if (actMeta && Array.isArray(actMeta.cascade)) {
+                            for (const cm of actMeta.cascade) addM(cm);
+                        }
+                        addM("bf1942");
+                        for (const mFolder of modsToCheck) {
+                            const lvls = listLevelsInModFast(cfg.gameInstallPath, mFolder);
+                            const hit = lvls.find((l) => l.name.toLowerCase() === lvlLow);
+                            if (hit) {
+                                const arg = encodeURIComponent(JSON.stringify({
+                                    rawPath: hit.name,
+                                    filterPrefix: "",
+                                    isLevelFolder: true,
+                                    levelName: hit.name,
+                                    modName: mFolder,
+                                    rfaPath: "",
+                                    absDir: ""
+                                }));
+                                return {
+                                    start,
+                                    end,
+                                    targetUri: vscode.Uri.parse(`command:bf1942.openVfsFolder?${arg}`),
+                                    tooltip: `Open Level VFS (${mFolder}) — ${hit.name} (${hit.archives.join(" -> ")})`
+                                };
+                            }
+                        }
+                    }
+                }
+            }
             let curLvl = state.currentLevelName || "";
             if (document && document.uri.scheme === "file") {
                 const det = detectLevelRoot(document.uri.fsPath);

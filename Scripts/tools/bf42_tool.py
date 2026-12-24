@@ -46,7 +46,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 5
+CACHE_SCHEMA_VERSION = 6
 
 # --- Regex Patterns ---
 
@@ -573,6 +573,9 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
     ais: List[Dict[str, Any]] = []
     ai_plugins: List[Dict[str, Any]] = []
     ai_plugin_refs: List[List[Any]] = []
+    ai_strats: List[Dict[str, Any]] = []
+    ai_strat_refs: List[List[Any]] = []
+    mat_eff_refs: List[List[Any]] = []
 
     in_block_comment = False
     cur_obj: Optional[Dict[str, Any]] = None
@@ -777,6 +780,42 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
             if cur_other is not None:
                 cur_other["end"] = line_no
 
+        elif cls_name == "aistrategy":
+            if method_name in ("createconstantcondition", "createhomogenouscondition", "createareacondition", "createtimecondition") and len(args) >= 1:
+                cur_other = {"name": args[0], "type": "Condition", "start": line_no, "end": line_no}
+                ai_strats.append(cur_other)
+                cur_obj = cur_geom = None
+                continue
+            if method_name == "createprerequisite" and len(args) >= 1:
+                cur_other = {"name": args[0], "type": "Prerequisite", "start": line_no, "end": line_no}
+                ai_strats.append(cur_other)
+                cur_obj = cur_geom = None
+                continue
+            if method_name == "createstrategy" and len(args) >= 1:
+                cur_other = {"name": args[0], "type": "Strategy", "start": line_no, "end": line_no}
+                ai_strats.append(cur_other)
+                cur_obj = cur_geom = None
+                continue
+            if method_name in ("addcondition", "setprerequisite", "setstrategy") and len(args) >= 1:
+                ai_strat_refs.append([args[0].lower(), line_no])
+            if cur_other is not None:
+                cur_other["end"] = line_no
+
+        elif cls_name == "aisettings":
+            if method_name == "createbehaviourmodifiers" and len(args) >= 1:
+                cur_other = {"name": args[0], "type": "BehaviourModifiers", "start": line_no, "end": line_no}
+                ai_strats.append(cur_other)
+                cur_obj = cur_geom = None
+                continue
+            if method_name in ("setbasicbotweights", "setunitweights") and len(args) >= 1:
+                ai_strat_refs.append([args[0].lower(), line_no])
+
+        elif cls_name == "ai" and method_name == "addsaistrategy" and len(args) >= 2:
+            ai_strat_refs.append([args[1].lower(), line_no])
+
+        elif cls_name == "materialmanager" and method_name in ("seteffecttemplate", "createeffect") and len(args) >= 1:
+            mat_eff_refs.append([args[0].lower(), line_no])
+
     out: Dict[str, Any] = {}
     if objs:
         out["obj"] = objs
@@ -792,6 +831,12 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
         out["aip"] = ai_plugins
     if ai_plugin_refs:
         out["aip_ref"] = ai_plugin_refs
+    if ai_strats:
+        out["ais"] = ai_strats
+    if ai_strat_refs:
+        out["ais_ref"] = ai_strat_refs
+    if mat_eff_refs:
+        out["meff_ref"] = mat_eff_refs
     return out
 
 
@@ -1316,11 +1361,14 @@ class BF42Analyzer:
             self.ai_templates: Dict[str, TemplateRecord] = dict(base_snapshot.ai_templates)
             self.ai_plugins: Dict[str, TemplateRecord] = dict(base_snapshot.ai_plugins)
             self.ai_plugin_refs: List[Tuple[str, int, str, str, str]] = list(base_snapshot.ai_plugin_refs)
+            self.ai_strategies: Dict[str, TemplateRecord] = dict(base_snapshot.ai_strategies)
+            self.ai_strategy_refs: List[Tuple[str, int, str, str, str]] = list(base_snapshot.ai_strategy_refs)
+            self.material_effect_refs: List[Tuple[str, int, str, str, str]] = list(base_snapshot.material_effect_refs)
             self._created_sites: Dict[Tuple[str, str], List[Tuple[str, str, str, int, str]]] = {
                 k: list(v) for k, v in base_snapshot._created_sites.items()
             }
             self._shared_records: Set[int] = set()
-            for reg in (self.object_templates, self.geometry_templates, self.networkable_infos, self.lod_selectors, self.ai_templates, self.ai_plugins):
+            for reg in (self.object_templates, self.geometry_templates, self.networkable_infos, self.lod_selectors, self.ai_templates, self.ai_plugins, self.ai_strategies):
                 for rec in reg.values():
                     self._shared_records.add(id(rec))
         else:
@@ -1331,6 +1379,9 @@ class BF42Analyzer:
             self.ai_templates = {}
             self.ai_plugins = {}
             self.ai_plugin_refs = []
+            self.ai_strategies = {}
+            self.ai_strategy_refs = []
+            self.material_effect_refs = []
             self._created_sites = defaultdict(list)
             self._shared_records = set()
 
@@ -1499,6 +1550,18 @@ class BF42Analyzer:
 
         for ap_key, ln in summary.get("aip_ref", []):
             self.ai_plugin_refs.append((ap_key, ln, abs_str, rfa_str, rfa_mem))
+
+        for st in summary.get("ais", []):
+            st_name = st["name"]
+            st_key = st_name.lower()
+            rec = self._get_or_create_template(self.ai_strategies, st_key, st_name, "aiStrategy", st.get("type"), layer, disp)
+            rec.blocks.append(CodeBlock(layer, disp, st["start"], st["end"], "create", [], abs_str, rfa_str, rfa_mem))
+
+        for st_key, ln in summary.get("ais_ref", []):
+            self.ai_strategy_refs.append((st_key, ln, abs_str, rfa_str, rfa_mem))
+
+        for eff_key, ln in summary.get("meff_ref", []):
+            self.material_effect_refs.append((eff_key, ln, abs_str, rfa_str, rfa_mem))
 
     def load_standalone_files(self, files: List[Path]) -> None:
         """Parses and validates one or more standalone .con/.inc files."""
@@ -2138,6 +2201,40 @@ class BF42Analyzer:
                     active_block.lines.append(raw_line)
                     active_block.end_line = line_no
 
+            elif cls_name == "aistrategy":
+                if method_name in ("createconstantcondition", "createhomogenouscondition", "createareacondition", "createtimecondition", "createprerequisite", "createstrategy") and len(args) >= 1:
+                    st_name = args[0]
+                    st_type = "Prerequisite" if method_name == "createprerequisite" else ("Strategy" if method_name == "createstrategy" else "Condition")
+                    rec = self._get_or_create_template(self.ai_strategies, st_name.lower(), st_name, "aiStrategy", st_type, layer, disp)
+                    current_ai = rec
+                    current_obj = current_geom = current_net = current_lod = None
+                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
+                    rec.blocks.append(active_block)
+                    continue
+                if method_name in ("addcondition", "setprerequisite", "setstrategy") and len(args) >= 1:
+                    self.ai_strategy_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
+                if current_ai is not None and active_block:
+                    active_block.lines.append(raw_line)
+                    active_block.end_line = line_no
+
+            elif cls_name == "aisettings":
+                if method_name == "createbehaviourmodifiers" and len(args) >= 1:
+                    bm_name = args[0]
+                    rec = self._get_or_create_template(self.ai_strategies, bm_name.lower(), bm_name, "aiSettings", "BehaviourModifiers", layer, disp)
+                    current_ai = rec
+                    current_obj = current_geom = current_net = current_lod = None
+                    active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
+                    rec.blocks.append(active_block)
+                    continue
+                if method_name in ("setbasicbotweights", "setunitweights") and len(args) >= 1:
+                    self.ai_strategy_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
+
+            elif cls_name == "ai" and method_name == "addsaistrategy" and len(args) >= 2:
+                self.ai_strategy_refs.append((args[1].lower(), line_no, abs_str, rfa_str, rfa_mem))
+
+            elif cls_name == "materialmanager" and method_name in ("seteffecttemplate", "createeffect") and len(args) >= 1:
+                self.material_effect_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
+
             elif cls_name == "game" and method_name == "setkit" and len(args) >= 3:
                 if layer in ("LEVEL", "FILE"):
                     self.placed_objects.append((args[2].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
@@ -2776,6 +2873,7 @@ class BF42Analyzer:
         lod_refs: Dict[str, List[List[Any]]] = defaultdict(list)
         ai_refs: Dict[str, List[List[Any]]] = defaultdict(list)
         aip_refs: Dict[str, List[List[Any]]] = defaultdict(list)
+        ais_refs: Dict[str, List[List[Any]]] = defaultdict(list)
 
         def add_ref(bucket: Dict[str, List[List[Any]]], key: str, line_no: int, abs_str: str, rfa_str: str, rfa_mem: str) -> None:
             lst = bucket[key]
@@ -2789,8 +2887,12 @@ class BF42Analyzer:
         # Put LEVEL/FILE references first so local usages show at the top
         for tpl_key, _, line_no, abs_str, rfa_str, rfa_mem in self.placed_objects:
             add_ref(obj_refs, tpl_key, line_no, abs_str, rfa_str, rfa_mem)
+        for eff_key, line_no, abs_str, rfa_str, rfa_mem in self.material_effect_refs:
+            add_ref(obj_refs, eff_key, line_no, abs_str, rfa_str, rfa_mem)
         for ap_key, line_no, abs_str, rfa_str, rfa_mem in self.ai_plugin_refs:
             add_ref(aip_refs, ap_key, line_no, abs_str, rfa_str, rfa_mem)
+        for st_key, line_no, abs_str, rfa_str, rfa_mem in self.ai_strategy_refs:
+            add_ref(ais_refs, st_key, line_no, abs_str, rfa_str, rfa_mem)
 
         # Two passes: disk/level templates first, then .rfa base/mod templates
         for only_disk in (True, False):
@@ -2971,6 +3073,7 @@ class BF42Analyzer:
             "lod_selectors": pack_registry(self.lod_selectors, lod_refs, include_type=True),
             "ai_templates": pack_registry(self.ai_templates, ai_refs, include_type=False),
             "ai_plugins": pack_registry(self.ai_plugins, aip_refs, include_type=True),
+            "ai_strategies": pack_registry(self.ai_strategies, ais_refs, include_type=True),
             "vfs_files": vfs_files,
             "vfs_assets": vfs_assets,
             "file_callers": file_callers_out,
