@@ -172,6 +172,12 @@
                 "icon": "$(folder-opened)"
             },
             {
+                "command": "bf1942.openMaterialMatrix",
+                "title": "Explore: Material & Damage Matrix (Game.rfa)...",
+                "category": "BF1942",
+                "icon": "$(table)"
+            },
+            {
                 "command": "bf1942.inspectLevelVfs",
                 "title": "Explore: Merged Level (.rfa Stack)...",
                 "category": "BF1942"
@@ -332,6 +338,11 @@
                     "command": "bf1942.filterProblemsByLevel",
                     "when": "view == bf1942.modExplorer",
                     "group": "secondary@1"
+                },
+                {
+                    "command": "bf1942.openMaterialMatrix",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "secondary@2"
                 },
                 {
                     "command": "bf1942.activeLevelCheck",

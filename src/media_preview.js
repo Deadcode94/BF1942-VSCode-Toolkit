@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { decodeImageToPng, parseWavInfo } = require("./asset_decoder");
-const { parseStandardMesh, parseRsMaterials } = require("./sm_parser");
+const { parseStandardMesh, parseRsMaterials, patchSmCollisionMatIds, patchRsSubshaderText } = require("./sm_parser");
 const { buildMeshPreviewHtml } = require("./mesh_preview");
 
 function escapeHtml(s) {
@@ -646,6 +646,53 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         }
     }
 
+    async function applyRsMaterialSave(rsPayload, msg, postBack) {
+        if (!rsPayload || !rsPayload.absPath || rsPayload.rfaPath) {
+            postBack({ type: "saveRsResult", ok: false, error: "Companion .rs file is inside a packed .rfa (read-only)." });
+            return;
+        }
+        try {
+            const uri = vscode.Uri.file(rsPayload.absPath);
+            const doc = await vscode.workspace.openTextDocument(uri);
+            const res = patchRsSubshaderText(doc.getText(), msg.subshaderName, msg.updates);
+            if (!res.ok) {
+                postBack({ type: "saveRsResult", ok: false, error: res.error || "Failed to patch .rs text." });
+                return;
+            }
+            const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
+            const edit = new vscode.WorkspaceEdit();
+            edit.replace(uri, fullRange, res.text);
+            const applied = await vscode.workspace.applyEdit(edit);
+            if (!applied) {
+                postBack({ type: "saveRsResult", ok: false, error: "VS Code rejected workspace edit." });
+                return;
+            }
+            await doc.save();
+            postBack({ type: "saveRsResult", ok: true, subshaderName: msg.subshaderName });
+        } catch (err) {
+            postBack({ type: "saveRsResult", ok: false, error: err && err.message ? err.message : String(err) });
+        }
+    }
+
+    async function applySmColMatSave(smAbsPath, edits, postBack) {
+        if (!smAbsPath || !fs.existsSync(smAbsPath)) {
+            postBack({ type: "saveSmResult", ok: false, error: "Only unpacked .sm files on disk can be edited." });
+            return;
+        }
+        try {
+            const raw = await fs.promises.readFile(smAbsPath);
+            const patched = patchSmCollisionMatIds(raw, edits);
+            if (!patched.ok) {
+                postBack({ type: "saveSmResult", ok: false, error: patched.error || "Patch failed." });
+                return;
+            }
+            await fs.promises.writeFile(smAbsPath, patched.buffer);
+            postBack({ type: "saveSmResult", ok: true, patchedFaces: patched.patchedFaces });
+        } catch (err) {
+            postBack({ type: "saveSmResult", ok: false, error: err && err.message ? err.message : String(err) });
+        }
+    }
+
     function ensurePanel(title, iconName = "tab-media.svg") {
         const iconUri = vscode.Uri.file(path.resolve(__dirname, "..", "icons", iconName));
         if (previewPanel && !panelDisposed) {
@@ -688,6 +735,17 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                     modName: currentPayload.modName || "bf1942",
                     rfaPath: currentPayload.rfaPath,
                     absDir: ""
+                });
+            } else if (msg.type === "openMaterialMatrix") {
+                await vscode.commands.executeCommand("bf1942.openMaterialMatrix", { matId: msg.matId });
+            } else if (msg.type === "saveRsMaterial") {
+                await applyRsMaterialSave(currentRsPayload, msg, (p) => {
+                    if (previewPanel && !panelDisposed) previewPanel.webview.postMessage(p);
+                });
+            } else if (msg.type === "saveSmColMatIds") {
+                const smPath = (currentPayload && currentPayload.absPath && !currentPayload.rfaPath) ? currentPayload.absPath : "";
+                await applySmColMatSave(smPath, msg.edits, (p) => {
+                    if (previewPanel && !panelDisposed) previewPanel.webview.postMessage(p);
                 });
             } else if (msg.type === "reveal") {
                 await vscode.commands.executeCommand("bf1942.revealAsset", {
@@ -837,6 +895,16 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                     if (!msg) return;
                     if (msg.type === "openRs" && rsPayload) {
                         await vscode.commands.executeCommand("bf1942.openRfaLink", rsPayload);
+                    } else if (msg.type === "openMaterialMatrix") {
+                        await vscode.commands.executeCommand("bf1942.openMaterialMatrix", { matId: msg.matId });
+                    } else if (msg.type === "saveRsMaterial") {
+                        await applyRsMaterialSave(rsPayload, msg, (p) => {
+                            if (alive) webviewPanel.webview.postMessage(p);
+                        });
+                    } else if (msg.type === "saveSmColMatIds") {
+                        await applySmColMatSave(absPath, msg.edits, (p) => {
+                            if (alive) webviewPanel.webview.postMessage(p);
+                        });
                     } else if (msg.type === "reveal") {
                         await vscode.commands.executeCommand("bf1942.revealAsset", {
                             action: "reveal",

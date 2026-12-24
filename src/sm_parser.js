@@ -52,6 +52,7 @@ function parseCollisionSection(buf, startOffset, sectionSize) {
     off += 4;
     if (numFaces > 1000000 || off + numFaces * 8 > endOffset) return null;
 
+    const facesStartOffset = off;
     const indices = new Uint32Array(numFaces * 3);
     const matIds = new Uint16Array(numFaces);
     for (let i = 0; i < numFaces; i++) {
@@ -65,6 +66,7 @@ function parseCollisionSection(buf, startOffset, sectionSize) {
     return {
         numVertices: numVerts,
         numTriangles: numFaces,
+        facesStartOffset,
         positions: Array.from(positions),
         indices: Array.from(indices),
         matIds: Array.from(matIds)
@@ -464,8 +466,184 @@ function parseMaterialManagerDefine(text) {
     return out;
 }
 
+/**
+ * Surgically patch uint16 collision face Material IDs inside a StandardMesh (.sm) binary Buffer
+ * WITHOUT altering vertex positions, triangle indices, file size, or the trailing collision BSP tree.
+ *
+ * `edits` is an array of either:
+ *   - `{ colIdx, faceIdx, matId }` (single face paint)
+ *   - `{ colIdx, fromMatId, toMatId }` (bulk remap all faces with fromMatId in colIdx, or all COLs if colIdx < 0)
+ */
+function patchSmCollisionMatIds(buffer, edits) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 36) {
+        return { ok: false, error: "Invalid .sm buffer." };
+    }
+    const parsed = parseStandardMesh(buffer);
+    if (!parsed.ok) {
+        return { ok: false, error: parsed.error || "Failed to parse .sm before patching." };
+    }
+    const cols = parsed.collisionMeshes || [];
+    if (cols.length === 0) {
+        return { ok: false, error: "This .sm file has no collision meshes." };
+    }
+
+    const out = Buffer.from(buffer);
+    let patchedFaces = 0;
+
+    for (const ed of (edits || [])) {
+        if (!ed || typeof ed !== "object") continue;
+        if (Number.isInteger(ed.faceIdx) && Number.isInteger(ed.colIdx)) {
+            const col = cols[ed.colIdx];
+            if (!col || typeof col.facesStartOffset !== "number") continue;
+            if (ed.faceIdx < 0 || ed.faceIdx >= col.numTriangles) continue;
+            const newId = Math.max(0, Math.min(65535, Math.round(Number(ed.matId) || 0)));
+            const bytePos = col.facesStartOffset + ed.faceIdx * 8 + 6;
+            if (bytePos + 2 <= out.length) {
+                out.writeUInt16LE(newId, bytePos);
+                patchedFaces++;
+            }
+        } else if (Number.isFinite(Number(ed.fromMatId)) && Number.isFinite(Number(ed.toMatId))) {
+            const fromId = Math.max(0, Math.min(65535, Math.round(Number(ed.fromMatId))));
+            const toId = Math.max(0, Math.min(65535, Math.round(Number(ed.toMatId))));
+            const targetCols = (Number.isInteger(ed.colIdx) && ed.colIdx >= 0 && ed.colIdx < cols.length)
+                ? [cols[ed.colIdx]]
+                : cols;
+            for (const col of targetCols) {
+                if (!col || typeof col.facesStartOffset !== "number") continue;
+                for (let f = 0; f < col.numTriangles; f++) {
+                    const bytePos = col.facesStartOffset + f * 8 + 6;
+                    if (bytePos + 2 <= out.length && out.readUInt16LE(bytePos) === fromId) {
+                        out.writeUInt16LE(toId, bytePos);
+                        patchedFaces++;
+                    }
+                }
+            }
+        }
+    }
+
+    if (out.length !== buffer.length) {
+        return { ok: false, error: "Internal length mismatch during .sm patch." };
+    }
+    const verify = parseStandardMesh(out);
+    if (!verify.ok || (verify.collisionMeshes || []).length !== cols.length) {
+        return { ok: false, error: "Post-patch .sm round-trip verification failed." };
+    }
+    return { ok: true, buffer: out, patchedFaces };
+}
+
+/**
+ * Surgically update properties inside a named `subshader "<name>" { ... }` block of a BF1942 `.rs`
+ * shader script while preserving formatting, comments, and all other subshaders untouched.
+ */
+function patchRsSubshaderText(rsText, subshaderName, updates) {
+    if (typeof rsText !== "string" || !subshaderName || !updates || typeof updates !== "object") {
+        return { ok: false, error: "Invalid .rs patch arguments." };
+    }
+    const eol = rsText.includes("\r\n") ? "\r\n" : "\n";
+    const lines = rsText.split(/\r?\n/);
+    const want = String(subshaderName).toLowerCase();
+
+    let startLine = -1;
+    let endLine = -1;
+    let depth = 0;
+    for (let i = 0; i < lines.length; i++) {
+        const clean = lines[i].replace(/\/\/.*$/, "").trim();
+        if (startLine < 0) {
+            const mSub = /^(?:subshader|shader)\s+"([^"]+)"/i.exec(clean);
+            if (mSub && mSub[1].toLowerCase() === want) {
+                startLine = i;
+                depth = (clean.match(/\{/g) || []).length - (clean.match(/\}/g) || []).length;
+                if (depth <= 0 && clean.includes("}")) {
+                    endLine = i;
+                    break;
+                }
+            }
+        } else {
+            depth += (clean.match(/\{/g) || []).length;
+            depth -= (clean.match(/\}/g) || []).length;
+            if (depth <= 0 && clean.includes("}")) {
+                endLine = i;
+                break;
+            }
+        }
+    }
+    if (startLine < 0 || endLine < 0) {
+        return { ok: false, error: `Subshader "${subshaderName}" not found in .rs file.` };
+    }
+
+    // Detect indentation inside block
+    let indent = "\t";
+    for (let i = startLine + 1; i < endLine; i++) {
+        const mInd = /^(\s+)\S/.exec(lines[i]);
+        if (mInd) { indent = mInd[1]; break; }
+    }
+
+    const fmtF = (n) => {
+        const v = Math.max(0, Math.min(1, Number(n) || 0));
+        return Number(v.toFixed(4)).toString();
+    };
+    const desired = [];
+    if (typeof updates.texture === "string" && updates.texture.trim()) {
+        desired.push({ key: "texture", re: /^(\s*)texture\s+/i, line: `${indent}texture "${updates.texture.trim()}";` });
+    }
+    if (Array.isArray(updates.diffuse) && updates.diffuse.length === 3) {
+        const dStr = `${fmtF(updates.diffuse[0])} ${fmtF(updates.diffuse[1])} ${fmtF(updates.diffuse[2])}`;
+        desired.push({ key: "materialdiffuse", re: /^(\s*)materialDiffuse\s+/i, line: `${indent}materialDiffuse ${dStr};` });
+    }
+    if (typeof updates.lighting === "boolean") {
+        desired.push({ key: "lighting", re: /^(\s*)lighting\s+/i, line: `${indent}lighting ${updates.lighting ? "true" : "false"};` });
+    }
+    if (typeof updates.transparent === "boolean") {
+        desired.push({ key: "transparent", re: /^(\s*)transparent\s+/i, line: `${indent}transparent ${updates.transparent ? "true" : "false"};` });
+    }
+    if (typeof updates.twosided === "boolean") {
+        desired.push({ key: "twosided", re: /^(\s*)twosided\s+/i, line: `${indent}twosided ${updates.twosided ? "true" : "false"};` });
+    }
+    if (typeof updates.alphaTestRef === "number") {
+        if (updates.alphaTestRef > 0) {
+            desired.push({ key: "alphatestref", re: /^(\s*)alphaTestRef\s+/i, line: `${indent}alphaTestRef ${fmtF(updates.alphaTestRef)};` });
+        } else {
+            desired.push({ key: "alphatestref", re: /^(\s*)alphaTestRef\s+/i, remove: true });
+        }
+    }
+
+    const replaced = new Set();
+    const outBody = [];
+    for (let i = startLine + 1; i < endLine; i++) {
+        const ln = lines[i];
+        let handled = false;
+        for (const d of desired) {
+            if (!replaced.has(d.key) && d.re.test(ln)) {
+                replaced.add(d.key);
+                if (!d.remove) {
+                    const mInd = /^(\s*)/.exec(ln);
+                    const curInd = (mInd && mInd[1]) ? mInd[1] : indent;
+                    outBody.push(curInd + d.line.trimStart());
+                }
+                handled = true;
+                break;
+            }
+        }
+        if (!handled) outBody.push(ln);
+    }
+    for (const d of desired) {
+        if (!replaced.has(d.key) && !d.remove) {
+            outBody.push(d.line);
+        }
+    }
+
+    const resultLines = [
+        ...lines.slice(0, startLine + 1),
+        ...outBody,
+        ...lines.slice(endLine)
+    ];
+    return { ok: true, text: resultLines.join(eol) };
+}
+
 module.exports = {
     parseStandardMesh,
     parseRsMaterials,
-    parseMaterialManagerDefine
+    parseMaterialManagerDefine,
+    patchSmCollisionMatIds,
+    patchRsSubshaderText
 };

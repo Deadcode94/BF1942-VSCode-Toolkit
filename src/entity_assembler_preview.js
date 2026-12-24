@@ -104,6 +104,176 @@ function transformPointBf(mBf, pt) {
     ];
 }
 
+function fmtBfNum(n) {
+    const v = Number(n) || 0;
+    if (Math.abs(v) < 1e-6) return "0";
+    return Number(v.toFixed(4)).toString();
+}
+
+function fmtBfVec3(v) {
+    return `${fmtBfNum(v[0])}/${fmtBfNum(v[1])}/${fmtBfNum(v[2])}`;
+}
+
+/**
+ * Surgically update `ObjectTemplate.setPosition` and `ObjectTemplate.setRotation` right after the
+ * Nth `ObjectTemplate.addTemplate <childName>` inside `<parentName>`'s ObjectTemplate blocks.
+ * Preserves all surrounding lines, comments, and formatting.
+ * Returns `{ ok, text, matched, seenCount }` so callers can scan across split files (e.g. Objects.con + Physics.con).
+ */
+function patchConPartTransformText(conText, parentName, childName, targetOccurrenceIdx, newPos, newRot) {
+    if (typeof conText !== "string" || !parentName || !childName) {
+        return { ok: false, matched: false, seenCount: 0, error: "Invalid arguments." };
+    }
+    const eol = conText.includes("\r\n") ? "\r\n" : "\n";
+    const lines = conText.split(/\r?\n/);
+    const wantParent = String(parentName).toLowerCase();
+    const wantChild = String(childName).toLowerCase();
+
+    let inBlockRem = false;
+    let curTpl = "";
+    let seen = 0;
+    let matchIdx = -1;
+
+    for (let i = 0; i < lines.length; i++) {
+        const t = lines[i].trim();
+        const low = t.toLowerCase();
+        if (!t) continue;
+        if (low === "beginrem" || low.startsWith("beginrem ")) { inBlockRem = true; continue; }
+        if (low === "endrem" || low.startsWith("endrem ")) { inBlockRem = false; continue; }
+        if (inBlockRem || low === "rem" || low.startsWith("rem ")) continue;
+
+        let m;
+        if ((m = /^ObjectTemplate\.create\s+\S+\s+(\S+)/i.exec(t))) {
+            curTpl = m[1].toLowerCase();
+            continue;
+        }
+        if ((m = /^ObjectTemplate\.active\s+(\S+)/i.exec(t))) {
+            curTpl = m[1].toLowerCase();
+            continue;
+        }
+        if (curTpl === wantParent && (m = /^ObjectTemplate\.addTemplate\s+(\S+)/i.exec(t))) {
+            if (m[1].toLowerCase() === wantChild) {
+                if (seen === targetOccurrenceIdx) {
+                    matchIdx = i;
+                    seen++;
+                    break;
+                }
+                seen++;
+            }
+        }
+    }
+
+    if (matchIdx < 0) {
+        return { ok: false, matched: false, seenCount: seen, error: `addTemplate ${childName} (#${targetOccurrenceIdx}) not found under ${parentName}.` };
+    }
+
+    // Scan lines immediately following addTemplate until next addTemplate/create/active/setActiveTemplate/removeTemplate
+    let posLine = -1;
+    let rotLine = -1;
+    let insertAfter = matchIdx;
+    const mInd = /^(\s*)/.exec(lines[matchIdx]);
+    const indent = (mInd && mInd[1]) ? mInd[1] : "";
+
+    for (let j = matchIdx + 1; j < lines.length; j++) {
+        const t = lines[j].trim();
+        const low = t.toLowerCase();
+        if (!t) break;
+        if (low === "rem" || low.startsWith("rem ") || low.startsWith("beginrem")) break;
+        if (/^ObjectTemplate\.(?:create|active|addTemplate|setActiveTemplate|removeTemplate)\b/i.test(t)) break;
+        if (/^ObjectTemplate\.(?:setPosition|position)\s+/i.test(t)) {
+            posLine = j;
+            insertAfter = j;
+        } else if (/^ObjectTemplate\.(?:setRotation|rotation)\s+/i.test(t)) {
+            rotLine = j;
+            insertAfter = j;
+        } else if (!/^ObjectTemplate\./i.test(t)) {
+            break;
+        }
+    }
+
+    const posStr = fmtBfVec3(newPos || [0, 0, 0]);
+    const rotStr = fmtBfVec3(newRot || [0, 0, 0]);
+    const hasNonZeroPos = (newPos || [0, 0, 0]).some((v) => Math.abs(Number(v) || 0) > 1e-6);
+    const hasNonZeroRot = (newRot || [0, 0, 0]).some((v) => Math.abs(Number(v) || 0) > 1e-6);
+
+    const out = lines.slice();
+    if (posLine >= 0) {
+        out[posLine] = `${indent}ObjectTemplate.setPosition ${posStr}`;
+    }
+    if (rotLine >= 0) {
+        out[rotLine] = `${indent}ObjectTemplate.setRotation ${rotStr}`;
+    }
+    const toInsert = [];
+    if (posLine < 0 && hasNonZeroPos) {
+        toInsert.push(`${indent}ObjectTemplate.setPosition ${posStr}`);
+    }
+    if (rotLine < 0 && hasNonZeroRot) {
+        toInsert.push(`${indent}ObjectTemplate.setRotation ${rotStr}`);
+    }
+    if (toInsert.length > 0) {
+        out.splice(insertAfter + 1, 0, ...toInsert);
+    }
+
+    return { ok: true, matched: true, seenCount: seen, text: out.join(eol) };
+}
+
+/**
+ * Surgically update (or insert) `ObjectTemplate.setEntryRadius <val>` inside an EntryPoint template block.
+ */
+function patchConEntryRadiusText(conText, templateName, newRadius) {
+    if (typeof conText !== "string" || !templateName) {
+        return { ok: false, error: "Invalid arguments." };
+    }
+    const eol = conText.includes("\r\n") ? "\r\n" : "\n";
+    const lines = conText.split(/\r?\n/);
+    const want = String(templateName).toLowerCase();
+
+    let inBlockRem = false;
+    let curTpl = "";
+    let createLine = -1;
+    let radiusLine = -1;
+
+    for (let i = 0; i < lines.length; i++) {
+        const t = lines[i].trim();
+        const low = t.toLowerCase();
+        if (!t) continue;
+        if (low === "beginrem" || low.startsWith("beginrem ")) { inBlockRem = true; continue; }
+        if (low === "endrem" || low.startsWith("endrem ")) { inBlockRem = false; continue; }
+        if (inBlockRem || low === "rem" || low.startsWith("rem ")) continue;
+
+        let m;
+        if ((m = /^ObjectTemplate\.create\s+\S+\s+(\S+)/i.exec(t))) {
+            curTpl = m[1].toLowerCase();
+            if (curTpl === want && createLine < 0) createLine = i;
+            continue;
+        }
+        if ((m = /^ObjectTemplate\.active\s+(\S+)/i.exec(t))) {
+            curTpl = m[1].toLowerCase();
+            if (curTpl === want && createLine < 0) createLine = i;
+            continue;
+        }
+        if (curTpl === want && /^ObjectTemplate\.(?:setEntryRadius|entryRadius)\s+/i.test(t)) {
+            radiusLine = i;
+        }
+    }
+
+    if (createLine < 0 && radiusLine < 0) {
+        return { ok: false, error: `EntryPoint template '${templateName}' not found.` };
+    }
+    const valStr = fmtBfNum(Math.max(0.05, Number(newRadius) || 1.0));
+    const out = lines.slice();
+    if (radiusLine >= 0) {
+        const mInd = /^(\s*)/.exec(out[radiusLine]);
+        const ind = (mInd && mInd[1]) ? mInd[1] : "";
+        out[radiusLine] = `${ind}ObjectTemplate.setEntryRadius ${valStr}`;
+    } else {
+        const mInd = /^(\s*)/.exec(out[createLine]);
+        const ind = (mInd && mInd[1]) ? mInd[1] : "";
+        out.splice(createLine + 1, 0, `${ind}ObjectTemplate.setEntryRadius ${valStr}`);
+    }
+    return { ok: true, text: out.join(eol) };
+}
+
 /**
  * Build a self-contained zero-dependency WebGL 1.0 Assembled 3D Entity Preview webview HTML.
  * Renders all child StandardMesh parts at their exact hierarchical 4x4 transforms, plus
@@ -115,30 +285,34 @@ function buildAssembledEntityHtml(assembly) {
     const rootType = String(assembly.rootType || "ObjectTemplate");
     const modName = String(assembly.modName || "bf1942");
 
-    // Pack deduplicated mesh library (LOD0 + collision meshes) as compact base64 typed arrays
+    // Pack deduplicated mesh library (all LODs + shadow LODs + all collision meshes) as compact base64 typed arrays
     const packedMeshes = {};
     let totalUniqueMeshes = 0;
-    let totalColMeshes = 0;
+    let maxLodCount = 0;
+    let hasShadowLods = false;
+    let maxColCount = 0;
+    const packLodMats = (lod) => (lod && lod.materials ? lod.materials : []).map((m) => {
+        const idxPack = packIndicesB64(m.indices, m.numVertices || 0);
+        return {
+            name: m.name,
+            numVertices: m.numVertices,
+            numTriangles: m.numTriangles,
+            posB64: packFloat32B64(m.positions),
+            normB64: packFloat32B64(m.normals),
+            uvB64: packFloat32B64(m.uvs),
+            idxB64: idxPack.idxB64,
+            idx32: idxPack.idx32
+        };
+    });
     for (const [meshId, mEntry] of Object.entries(assembly.meshes || {})) {
         const md = mEntry && mEntry.meshData;
         if (!md || !md.ok) continue;
         totalUniqueMeshes++;
-        const lod0 = (md.lods && md.lods[0]) || null;
-        const packedMats = lod0 ? (lod0.materials || []).map((m) => {
-            const idxPack = packIndicesB64(m.indices, m.numVertices || 0);
-            return {
-                name: m.name,
-                numVertices: m.numVertices,
-                numTriangles: m.numTriangles,
-                posB64: packFloat32B64(m.positions),
-                normB64: packFloat32B64(m.normals),
-                uvB64: packFloat32B64(m.uvs),
-                idxB64: idxPack.idxB64,
-                idx32: idxPack.idx32
-            };
-        }) : [];
+        const lods = (md.lods || []).map((l) => ({ label: l.label, materials: packLodMats(l) }));
+        const shadowLods = (md.shadowLods || []).map((l) => ({ label: l.label, materials: packLodMats(l) }));
+        if (lods.length > maxLodCount) maxLodCount = lods.length;
+        if (shadowLods.length > 0) hasShadowLods = true;
         const packedCols = (md.collisionMeshes || []).map((c) => {
-            totalColMeshes++;
             const idxPack = packIndicesB64(c.indices, c.numVertices || 0);
             const matArr = new Uint16Array(c.matIds || []);
             const matIdsB64 = Buffer.from(matArr.buffer, matArr.byteOffset, matArr.byteLength).toString("base64");
@@ -149,10 +323,12 @@ function buildAssembledEntityHtml(assembly) {
                 matIdsB64
             };
         });
+        if (packedCols.length > maxColCount) maxColCount = packedCols.length;
         packedMeshes[meshId] = {
             name: mEntry.name || meshId,
             boundingBox: md.boundingBox,
-            materials: packedMats,
+            lods,
+            shadowLods,
             rsMaterials: mEntry.rsMaterials || {},
             collisionMeshes: packedCols
         };
@@ -162,6 +338,33 @@ function buildAssembledEntityHtml(assembly) {
     const meshPartCount = parts.filter((p) => Boolean(p.meshId && packedMeshes[p.meshId])).length;
     const helperCount = parts.filter((p) => p.helperKind).length;
 
+    const lodBtns = [];
+    for (let li = 0; li < maxLodCount; li++) {
+        lodBtns.push(`<button class="btn${li === 0 ? " active" : ""}" data-lod="${li}" title="Show LOD ${li}">LOD ${li}</button>`);
+    }
+    if (hasShadowLods) {
+        lodBtns.push(`<button class="btn" data-lod="shadow" title="Show Shadow LOD meshes">Shadow</button>`);
+    }
+    if (maxLodCount > 0 || hasShadowLods) {
+        lodBtns.push(`<button class="btn" data-lod="off" title="Hide visual LOD meshes (inspect COL or Helpers only)">Off</button>`);
+    }
+    const lodGroupHtml = lodBtns.length > 0
+        ? `<span class="controls"><span class="grp-lbl">LOD:</span>${lodBtns.join("")}</span><span class="sep"></span>`
+        : "";
+
+    let colGroupHtml = "";
+    if (maxColCount === 1) {
+        colGroupHtml = `<button class="btn" data-col="0" title="Toggle Collision Mesh (COL 0)">COL 0</button>`;
+    } else if (maxColCount > 1) {
+        const colRole = (i) => i === 0 ? "Projectile/Bullet hitmesh" : (i === 1 ? "Physics/Movement hull" : `Collision mesh #${i}`);
+        colGroupHtml = `<span class="controls"><span class="grp-lbl">COL:</span>` +
+            `<button class="btn active" data-col="-1" title="Hide collision meshes">Off</button>` +
+            Array.from({ length: maxColCount }, (_, ci) =>
+                `<button class="btn" data-col="${ci}" title="Show COL ${ci} (${colRole(ci)})">${ci}</button>`
+            ).join("") +
+            `<button class="btn" data-col="all" title="Show all collision layers together">All</button></span>`;
+    }
+
     const scenePayload = {
         rootName,
         rootType,
@@ -169,6 +372,9 @@ function buildAssembledEntityHtml(assembly) {
         boundingBox: assembly.boundingBox || [-2, -1, -2, 2, 2, 2],
         center: assembly.center || [0, 0.5, 0],
         radius: Math.max(0.5, Number(assembly.radius) || 3),
+        maxLodCount,
+        hasShadowLods,
+        maxColCount,
         meshes: packedMeshes,
         textures: assembly.textures || {},
         collisionMaterials: assembly.collisionMaterials || {},
@@ -208,6 +414,7 @@ function buildAssembledEntityHtml(assembly) {
     .title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sub { font-size: 11px; color: var(--vscode-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    .grp-lbl { font-size: 10.5px; color: var(--vscode-descriptionForeground); margin-right: 1px; }
     .sep { width: 1px; height: 16px; background: var(--vscode-panel-border, rgba(128,128,128,0.35)); margin: 0 2px; }
     .btn {
         background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2));
@@ -272,6 +479,60 @@ function buildAssembledEntityHtml(assembly) {
         font-weight: 600;
         font-size: 11.5px;
     }
+    .parts-filter-bar {
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.2));
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+    }
+    .parts-search {
+        width: 100%;
+        box-sizing: border-box;
+        background: var(--vscode-input-background, rgba(0,0,0,0.25));
+        color: var(--vscode-input-foreground, var(--vscode-foreground));
+        border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.35));
+        border-radius: 3px;
+        padding: 3px 6px;
+        font-size: 11px;
+        outline: none;
+    }
+    .parts-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+    .parts-chips .btn { padding: 1px 6px; font-size: 10px; }
+    .twisty {
+        display: inline-block;
+        width: 12px;
+        text-align: center;
+        font-size: 10px;
+        opacity: 0.72;
+        cursor: pointer;
+        flex: 0 0 auto;
+    }
+    .twisty:hover { opacity: 1; }
+    .col-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        margin-right: 6px;
+        padding: 1px 5px;
+        border-radius: 3px;
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 10.5px;
+        background: rgba(128,128,128,0.14);
+        cursor: pointer;
+    }
+    .col-pill:hover { background: rgba(128,128,128,0.28); }
+    .col-pill.active-pill { background: rgba(55, 148, 255, 0.28); box-shadow: 0 0 0 1px rgba(100, 190, 255, 0.8); }
+    .pill-act {
+        background: transparent;
+        border: none;
+        color: inherit;
+        cursor: pointer;
+        font-size: 10.5px;
+        padding: 0 2px;
+        opacity: 0.72;
+    }
+    .pill-act:hover { opacity: 1; }
     .parts-list {
         flex: 1 1 auto;
         overflow-y: auto;
@@ -321,7 +582,29 @@ function buildAssembledEntityHtml(assembly) {
         font-size: 10.5px;
     }
     .detail-row { margin-top: 3px; color: var(--vscode-descriptionForeground); }
-    .detail-actions { margin-top: 6px; display: flex; gap: 6px; }
+    .detail-actions { margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .ed-grid { display: grid; grid-template-columns: 36px repeat(3, 1fr); gap: 4px; align-items: center; margin-top: 5px; }
+    .ed-grid label { font-size: 10.5px; color: var(--vscode-descriptionForeground); }
+    .ed-grid input[type="number"], .ed-single input[type="number"] {
+        width: 100%;
+        box-sizing: border-box;
+        background: var(--vscode-input-background, rgba(0,0,0,0.28));
+        color: var(--vscode-input-foreground, var(--vscode-foreground));
+        border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.38));
+        border-radius: 3px;
+        padding: 2px 4px;
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 11px;
+        outline: none;
+    }
+    .ed-single { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+    .ed-single input[type="number"] { width: 78px; }
+    .btn.primary {
+        background: var(--vscode-button-background, #0e639c);
+        color: var(--vscode-button-foreground, #fff);
+        border-color: var(--vscode-button-background, #0e639c);
+    }
+    .ed-status { font-size: 10.5px; color: var(--vscode-descriptionForeground); margin-top: 4px; }
     .footer {
         border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.28));
         padding: 5px 12px;
@@ -358,9 +641,9 @@ function buildAssembledEntityHtml(assembly) {
         <button class="btn" data-shade="clay">Clay</button>
         <button class="btn" data-shade="normals">Normals</button>
         <span class="sep"></span>
-        <button class="btn active" id="btn-mesh" title="Show/hide visual LOD meshes (turn off to inspect COL or Helpers only)">Mesh</button>
+        ${lodGroupHtml}
         <button class="btn" id="btn-wire">Wire</button>
-        ${totalColMeshes > 0 ? '<button class="btn" id="btn-col">COL</button>' : ""}
+        ${colGroupHtml}
         <button class="btn active" id="btn-helpers" title="Show EntryPoint spheres and Camera/Seat/Weapon/Engine pivot markers">Helpers</button>
         <button class="btn active" id="btn-hide-extra" title="Hide *Wreck*, *Simple*, armor-effect and projectile templates">Hide Wreck/Simple</button>
         <button class="btn" id="btn-bbox">BBox</button>
@@ -374,7 +657,7 @@ function buildAssembledEntityHtml(assembly) {
 <div class="main-split">
     <div class="viewport" id="viewport">
         <canvas id="glcanvas"></canvas>
-        <div class="hud-hint">Left-drag: Orbit &middot; Right-drag / Shift-drag: Pan &middot; Wheel: Zoom &middot; Double-click: Reset</div>
+        <div class="hud-hint">Left-drag: Orbit &middot; Right-drag / Shift-drag: Pan &middot; Wheel: Zoom &middot; F: Focus Part &middot; Double-click: Reset</div>
     </div>
     <aside class="parts-pane" id="parts-pane">
         <div class="parts-hdr">
@@ -384,8 +667,17 @@ function buildAssembledEntityHtml(assembly) {
                 <button class="btn" id="btn-all-off" style="padding:1px 5px;font-size:10px">None</button>
             </span>
         </div>
+        <div class="parts-filter-bar">
+            <input type="text" class="parts-search" id="parts-search" placeholder="Filter parts by name or type..." />
+            <div class="parts-chips" id="parts-chips">
+                <button class="btn active" data-pfilter="all">All</button>
+                <button class="btn" data-pfilter="mesh">Meshes</button>
+                <button class="btn" data-pfilter="helper">Helpers</button>
+                <button class="btn" data-pfilter="col">With COL</button>
+            </div>
+        </div>
         <div class="parts-list" id="parts-list"></div>
-        <div class="part-detail" id="part-detail">Click a part to highlight it and view its local <code>setPosition</code> / <code>setRotation</code>.</div>
+        <div class="part-detail" id="part-detail">Click a part to highlight it (double-click or press <code>F</code> to focus camera).</div>
     </aside>
 </div>
 <div class="footer">
@@ -693,10 +985,9 @@ function buildAssembledEntityHtml(assembly) {
         return groups;
     }
 
-    // --- Upload Unique Meshes ---
-    const gpuMeshes = new Map();
-    for (const [meshId, mObj] of Object.entries(SCENE.meshes || {})) {
-        const mats = (mObj.materials || []).map((m) => {
+    // --- Upload Unique Meshes (all LODs + Shadow LODs + all COL layers) ---
+    function uploadLodMatList(rawMats, rsMaterials) {
+        return (rawMats || []).map((m) => {
             const posBuf = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
             gl.bufferData(gl.ARRAY_BUFFER, flipZInPlace(b64ToFloat32(m.posB64)), gl.STATIC_DRAW);
@@ -716,7 +1007,7 @@ function buildAssembledEntityHtml(assembly) {
                 flippedIdx[i + 2] = tmp;
             }
             const triIdx = makeIndexBuffer(flippedIdx);
-            const rsMat = (mObj.rsMaterials && mObj.rsMaterials[String(m.name || "").toLowerCase()]) || null;
+            const rsMat = (rsMaterials && rsMaterials[String(m.name || "").toLowerCase()]) || null;
             const texKey = rsMat && rsMat.textureKey ? rsMat.textureKey : "";
             const glTex = texKey ? (glTextures.get(texKey) || null) : null;
             return {
@@ -732,6 +1023,11 @@ function buildAssembledEntityHtml(assembly) {
                 unlit: Boolean(rsMat && rsMat.lighting === false)
             };
         });
+    }
+    const gpuMeshes = new Map();
+    for (const [meshId, mObj] of Object.entries(SCENE.meshes || {})) {
+        const lods = (mObj.lods || []).map((l) => uploadLodMatList(l.materials, mObj.rsMaterials));
+        const shadowLods = (mObj.shadowLods || []).map((l) => uploadLodMatList(l.materials, mObj.rsMaterials));
         const cols = (mObj.collisionMeshes || []).map((c) => {
             const posF32 = flipZInPlace(b64ToFloat32(c.posB64));
             const posBuf = gl.createBuffer();
@@ -739,7 +1035,20 @@ function buildAssembledEntityHtml(assembly) {
             gl.bufferData(gl.ARRAY_BUFFER, posF32, gl.STATIC_DRAW);
             return { posBuf, _posF32: posF32, _idxB64: c.idxB64, _idx32: c.idx32, _matIdsB64: c.matIdsB64 || "", matGroups: null };
         });
-        gpuMeshes.set(meshId, { materials: mats, cols });
+        gpuMeshes.set(meshId, { lods, shadowLods, cols });
+    }
+    function getMeshMaterialsForMode(gm, lodMode) {
+        if (!gm || lodMode === "off") return null;
+        if (lodMode === "shadow") return gm.shadowLods.length > 0 ? gm.shadowLods[0] : null;
+        const idx = parseInt(lodMode, 10);
+        if (!Number.isFinite(idx) || idx < 0 || gm.lods.length === 0) return null;
+        return gm.lods[Math.min(idx, gm.lods.length - 1)] || null;
+    }
+    function getMeshColsForMode(gm, colMode) {
+        if (!gm || !gm.cols.length || colMode === "-1") return [];
+        if (colMode === "all") return gm.cols;
+        const idx = parseInt(colMode, 10);
+        return (idx >= 0 && idx < gm.cols.length) ? [gm.cols[idx]] : [];
     }
 
     // --- Unit Wireframe Sphere (3 orthogonal circles) & Cross Gizmo buffers for Helpers ---
@@ -795,15 +1104,62 @@ function buildAssembledEntityHtml(assembly) {
 
     // --- State ---
     let shadeMode = 0; // 0=textured, 1=clay, 2=normals
-    let showMesh = true;
+    let activeLodMode = (SCENE.maxLodCount > 0) ? "0" : (SCENE.hasShadowLods ? "shadow" : "off");
     let showWire = false;
-    let showCol = false;
+    let activeColMode = "-1"; // "-1"=Off, "0"=COL 0, "1"=COL 1, "all"=All
+    let isolatedColMatId = null;
     let showHelpers = true;
     let hideExtra = true;
     let showBbox = false;
     let showGrid = true;
     let selectedPartIdx = -1;
+    let partsFilterKind = "all"; // all | mesh | helper | col
+    let partsSearchText = "";
+    const collapsedParts = new Set();
     const partVisible = (SCENE.parts || []).map(() => true);
+    const origPartTransforms = (SCENE.parts || []).map((p) => ({
+        pos: (p.pos || [0, 0, 0]).slice(0, 3),
+        rot: (p.rot || [0, 0, 0]).slice(0, 3),
+        entryRadius: Number(p.entryRadius) || 0
+    }));
+    const dirtyParts = new Set();
+    let conEdStatus = "";
+
+    function mat4LocalBfWeb(pos, rotDeg) {
+        const tx = Number(pos && pos[0]) || 0;
+        const ty = Number(pos && pos[1]) || 0;
+        const tz = Number(pos && pos[2]) || 0;
+        const d2r = Math.PI / 180;
+        const yaw = (Number(rotDeg && rotDeg[0]) || 0) * d2r;
+        const pitch = (Number(rotDeg && rotDeg[1]) || 0) * d2r;
+        const roll = (Number(rotDeg && rotDeg[2]) || 0) * d2r;
+        const cy = Math.cos(yaw), sy = Math.sin(yaw);
+        const cp = Math.cos(pitch), sp = Math.sin(pitch);
+        const cr = Math.cos(roll), sr = Math.sin(roll);
+        const rY = [cy,0,-sy,0, 0,1,0,0, sy,0,cy,0, 0,0,0,1];
+        const rX = [1,0,0,0, 0,cp,sp,0, 0,-sp,cp,0, 0,0,0,1];
+        const rZ = [cr,-sr,0,0, sr,cr,0,0, 0,0,1,0, 0,0,0,1];
+        const rot = mat4Mul(mat4Mul(rY, rX), rZ);
+        rot[12] = tx; rot[13] = ty; rot[14] = tz;
+        return rot;
+    }
+    function bfMatToGlWeb(mBf) {
+        const out = Array.from(mBf);
+        out[2] = -out[2]; out[6] = -out[6]; out[8] = -out[8]; out[9] = -out[9]; out[14] = -out[14];
+        return out;
+    }
+    function recomputeHierarchyTransforms() {
+        const worldBfs = new Array(SCENE.parts.length);
+        for (let i = 0; i < SCENE.parts.length; i++) {
+            const p = SCENE.parts[i];
+            const loc = mat4LocalBfWeb(p.pos, p.rot);
+            const parIdx = partParentIdx[i];
+            const wBf = (parIdx >= 0 && worldBfs[parIdx]) ? mat4Mul(worldBfs[parIdx], loc) : loc;
+            worldBfs[i] = wBf;
+            p.worldMatrixGl = bfMatToGlWeb(wBf);
+            p.worldCenterGl = [p.worldMatrixGl[12], p.worldMatrixGl[13], p.worldMatrixGl[14]];
+        }
+    }
 
     const baseCenter = [SCENE.center[0], SCENE.center[1], -SCENE.center[2]];
     const baseDist = Math.max(1.2, SCENE.radius * 2.5);
@@ -820,7 +1176,7 @@ function buildAssembledEntityHtml(assembly) {
             vscode.setState({
                 key: entityKeyLow,
                 camYaw, camPitch, camDist, camTarget,
-                shadeMode, showMesh, showWire, showCol, showHelpers, hideExtra, showBbox, showGrid,
+                shadeMode, activeLodMode, showWire, activeColMode, showHelpers, hideExtra, showBbox, showGrid,
                 partsHidden: partsPane.classList.contains("hidden")
             });
         } catch (_e) {}
@@ -840,9 +1196,9 @@ function buildAssembledEntityHtml(assembly) {
                 camTarget = prev.camTarget.slice();
             }
             if (prev.shadeMode === 0 || prev.shadeMode === 1 || prev.shadeMode === 2) shadeMode = prev.shadeMode;
-            if (typeof prev.showMesh === "boolean") showMesh = prev.showMesh;
+            if (typeof prev.activeLodMode === "string") activeLodMode = prev.activeLodMode;
             if (typeof prev.showWire === "boolean") showWire = prev.showWire;
-            if (typeof prev.showCol === "boolean") showCol = prev.showCol;
+            if (typeof prev.activeColMode === "string") activeColMode = prev.activeColMode;
             if (typeof prev.showHelpers === "boolean") showHelpers = prev.showHelpers;
             if (typeof prev.hideExtra === "boolean") hideExtra = prev.hideExtra;
             if (typeof prev.showBbox === "boolean") showBbox = prev.showBbox;
@@ -856,15 +1212,36 @@ function buildAssembledEntityHtml(assembly) {
         for (const o of document.querySelectorAll("button[data-shade]")) {
             o.classList.toggle("active", o.getAttribute("data-shade") === shadeName);
         }
-        document.getElementById("btn-mesh").classList.toggle("active", showMesh);
+        for (const o of document.querySelectorAll("button[data-lod]")) {
+            o.classList.toggle("active", o.getAttribute("data-lod") === activeLodMode);
+        }
+        for (const o of document.querySelectorAll("button[data-col]")) {
+            if (SCENE.maxColCount === 1) {
+                o.classList.toggle("active", activeColMode === "0");
+            } else {
+                o.classList.toggle("active", o.getAttribute("data-col") === activeColMode);
+            }
+        }
         document.getElementById("btn-wire").classList.toggle("active", showWire);
-        const cb = document.getElementById("btn-col");
-        if (cb) cb.classList.toggle("active", showCol);
         document.getElementById("btn-helpers").classList.toggle("active", showHelpers);
         document.getElementById("btn-hide-extra").classList.toggle("active", hideExtra);
         document.getElementById("btn-bbox").classList.toggle("active", showBbox);
         document.getElementById("btn-grid").classList.toggle("active", showGrid);
         document.getElementById("btn-parts").classList.toggle("active", !partsPane.classList.contains("hidden"));
+    }
+
+    function focusPart(idx) {
+        if (idx < 0 || idx >= SCENE.parts.length) return;
+        const p = SCENE.parts[idx];
+        const m = p.worldMatrixGl || [];
+        const ctr = (Array.isArray(p.worldCenterGl) && p.worldCenterGl.length === 3)
+            ? p.worldCenterGl
+            : [m[12] || 0, m[13] || 0, m[14] || 0];
+        const rad = Math.max(0.4, Number(p.partRadius) || (p.entryRadius > 0 ? p.entryRadius : 1.0));
+        camTarget = [ctr[0], ctr[1], ctr[2]];
+        camDist = Math.max(SCENE.radius * 0.15, Math.min(SCENE.radius * 12, rad * 2.8));
+        saveViewStateNow();
+        requestRender();
     }
 
     function isPartEffectivelyVisible(idx) {
@@ -880,23 +1257,25 @@ function buildAssembledEntityHtml(assembly) {
             if (!isPartEffectivelyVisible(i)) continue;
             const p = SCENE.parts[i];
             const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
-            if (!gm) continue;
+            const mats = getMeshMaterialsForMode(gm, activeLodMode);
+            if (!mats) continue;
             drawnParts++;
-            for (const m of gm.materials) {
+            for (const m of mats) {
                 tris += m.numTriangles || 0;
                 verts += m.numVertices || 0;
             }
         }
-        statsEl.textContent = drawnParts + " visible mesh part(s) · " + tris.toLocaleString() + " tris · " + verts.toLocaleString() + " verts";
+        const lodTag = activeLodMode === "off" ? "Mesh Off" : (activeLodMode === "shadow" ? "Shadow" : ("LOD " + activeLodMode));
+        statsEl.textContent = lodTag + " · " + drawnParts + " visible part(s) · " + tris.toLocaleString() + " tris · " + verts.toLocaleString() + " verts";
         if (legendEl) {
-            if (showCol) {
+            if (activeColMode !== "-1") {
                 const agg = new Map();
                 for (let i = 0; i < SCENE.parts.length; i++) {
                     if (!isPartEffectivelyVisible(i)) continue;
                     const p = SCENE.parts[i];
                     const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
-                    if (!gm) continue;
-                    for (const c of gm.cols) {
+                    const cols = getMeshColsForMode(gm, activeColMode);
+                    for (const c of cols) {
                         if (!c.matGroups && c._idxB64) c.matGroups = buildColMatGroups(c);
                         for (const g of (c.matGroups || [])) {
                             const prev = agg.get(g.matId) || { triCount: 0, color: g.color };
@@ -905,40 +1284,112 @@ function buildAssembledEntityHtml(assembly) {
                         }
                     }
                 }
+                if (isolatedColMatId !== null && !agg.has(isolatedColMatId)) isolatedColMatId = null;
                 const colDefs = SCENE.collisionMaterials || {};
                 legendEl.innerHTML = "";
                 const sorted = Array.from(agg.entries()).sort((a, b) => a[0] - b[0]);
                 if (sorted.length === 0) {
-                    legendEl.textContent = "COL active (no collision meshes on visible parts)";
+                    legendEl.textContent = "COL " + activeColMode + " active (no matching collision meshes on visible parts)";
                 } else {
                     for (const [mid, info] of sorted) {
                         const def = colDefs[String(mid)];
                         const sp = document.createElement("span");
-                        sp.style.cssText = "display:inline-flex;align-items:center;gap:4px;margin-right:8px;padding:0 5px;border-radius:3px;border:1px solid " + rgbCss(info.color);
+                        sp.className = "col-pill" + (isolatedColMatId === mid ? " active-pill" : "");
+                        sp.style.border = "1px solid " + rgbCss(info.color);
+                        sp.title = (def ? ("Material #" + mid + ": " + def.name) : ("Material #" + mid)) + "\\nClick to isolate/highlight in 3D";
                         const dot = document.createElement("span");
                         dot.style.cssText = "width:7px;height:7px;border-radius:50%;background:" + rgbCss(info.color);
                         sp.appendChild(dot);
                         sp.appendChild(document.createTextNode("#" + mid + (def && def.name ? " " + def.name : "") + " (" + info.triCount + "t)"));
+                        sp.addEventListener("click", () => {
+                            isolatedColMatId = (isolatedColMatId === mid) ? null : mid;
+                            updateStats();
+                            requestRender();
+                        });
+                        const mtxBtn = document.createElement("button");
+                        mtxBtn.className = "pill-act";
+                        mtxBtn.textContent = "⊞";
+                        mtxBtn.title = "Inspect Material #" + mid + " in Game.rfa Damage Matrix";
+                        mtxBtn.addEventListener("click", (ev) => {
+                            ev.stopPropagation();
+                            vscode.postMessage({ type: "openMaterialMatrix", matId: mid });
+                        });
+                        sp.appendChild(mtxBtn);
                         legendEl.appendChild(sp);
                     }
                 }
             } else {
-                legendEl.textContent = "Legend: Cyan sphere = EntryPoint radius · Yellow = Camera · Green = Seat · Orange = FireArms · Magenta = Engine";
+                legendEl.textContent = "Legend: Cyan = EntryPoint · Yellow = Camera · Green = Seat · Orange = FireArms · Magenta = Engine";
             }
         }
+    }
+
+    // Precompute parent-child relationships from preorder depth sequence for collapsible hierarchy
+    const partHasChildren = SCENE.parts.map((p, idx) =>
+        idx + 1 < SCENE.parts.length && (SCENE.parts[idx + 1].depth || 0) > (p.depth || 0)
+    );
+    const partParentIdx = new Array(SCENE.parts.length).fill(-1);
+    {
+        const stack = [];
+        for (let i = 0; i < SCENE.parts.length; i++) {
+            const d = SCENE.parts[i].depth || 0;
+            while (stack.length > 0 && stack[stack.length - 1].depth >= d) stack.pop();
+            partParentIdx[i] = stack.length > 0 ? stack[stack.length - 1].idx : -1;
+            stack.push({ idx: i, depth: d });
+        }
+    }
+    function isCollapsedByAncestor(idx) {
+        let cur = partParentIdx[idx];
+        while (cur >= 0) {
+            if (collapsedParts.has(cur)) return true;
+            cur = partParentIdx[cur];
+        }
+        return false;
     }
 
     function renderPartsList() {
         partsListEl.innerHTML = "";
         const frag = document.createDocumentFragment();
+        const q = partsSearchText.trim().toLowerCase();
+        const filtering = Boolean(q) || partsFilterKind !== "all";
+
         SCENE.parts.forEach((p, idx) => {
+            if (!filtering && isCollapsedByAncestor(idx)) return;
+            const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
+            const hasCol = Boolean(gm && gm.cols && gm.cols.length > 0);
+            if (partsFilterKind === "mesh" && !p.meshId) return;
+            if (partsFilterKind === "helper" && !p.helperKind) return;
+            if (partsFilterKind === "col" && !hasCol) return;
+            if (q) {
+                const hay = (p.name + " " + p.type + " " + (p.meshName || "")).toLowerCase();
+                if (!hay.includes(q)) return;
+            }
+
             const row = document.createElement("div");
             const hiddenByExtra = hideExtra && p.isExtra;
             row.className = "part-row" + (selectedPartIdx === idx ? " selected" : "") + (hiddenByExtra || !partVisible[idx] ? " dimmed" : "");
-            row.style.paddingLeft = (5 + Math.min(8, p.depth || 0) * 12) + "px";
+            row.style.paddingLeft = (filtering ? 5 : (5 + Math.min(8, p.depth || 0) * 12)) + "px";
 
             const left = document.createElement("span");
             left.className = "part-left";
+            if (!filtering) {
+                const tw = document.createElement("span");
+                tw.className = "twisty";
+                if (partHasChildren[idx]) {
+                    tw.textContent = collapsedParts.has(idx) ? "▸" : "▾";
+                    tw.title = collapsedParts.has(idx) ? "Expand children" : "Collapse children";
+                    tw.addEventListener("click", (ev) => {
+                        ev.stopPropagation();
+                        if (collapsedParts.has(idx)) collapsedParts.delete(idx);
+                        else collapsedParts.add(idx);
+                        renderPartsList();
+                    });
+                } else {
+                    tw.textContent = "";
+                }
+                left.appendChild(tw);
+            }
+
             const cb = document.createElement("input");
             cb.type = "checkbox";
             cb.checked = partVisible[idx] && !hiddenByExtra;
@@ -958,7 +1409,7 @@ function buildAssembledEntityHtml(assembly) {
 
             const nm = document.createElement("span");
             nm.textContent = p.name;
-            nm.title = p.name + " (" + p.type + ")";
+            nm.title = p.name + " (" + p.type + ")" + (hasCol ? (" · " + gm.cols.length + " COL") : "") + "\\nClick to select · Double-click to focus camera";
             left.appendChild(nm);
             row.appendChild(left);
 
@@ -972,6 +1423,13 @@ function buildAssembledEntityHtml(assembly) {
                 renderPartsList();
                 renderPartDetail();
                 requestRender();
+            });
+            row.addEventListener("dblclick", (ev) => {
+                ev.stopPropagation();
+                selectedPartIdx = idx;
+                renderPartsList();
+                renderPartDetail();
+                focusPart(idx);
             });
             frag.appendChild(row);
         });
@@ -988,15 +1446,80 @@ function buildAssembledEntityHtml(assembly) {
         partDetailEl.innerHTML = "";
         const title = document.createElement("div");
         title.style.fontWeight = "600";
-        title.textContent = p.name + " (" + p.type + ")";
+        title.textContent = p.name + " (" + p.type + ")" + (dirtyParts.has(selectedPartIdx) ? " ●" : "");
         partDetailEl.appendChild(title);
 
-        const r1 = document.createElement("div");
-        r1.className = "detail-row";
-        r1.innerHTML = "local pos: <code>" + fmtV(p.pos) + "</code> &middot; rot: <code>" + fmtV(p.rot) + "</code>";
-        partDetailEl.appendChild(r1);
+        if (p.canEditTransform) {
+            const grid = document.createElement("div");
+            grid.className = "ed-grid";
+            const mkNum = (val, step, onCh) => {
+                const inp = document.createElement("input");
+                inp.type = "number";
+                inp.step = String(step);
+                inp.value = String(Number(val || 0).toFixed(3).replace(/\.?0+$/, "") || "0");
+                inp.addEventListener("input", () => {
+                    const nv = parseFloat(inp.value);
+                    if (!Number.isFinite(nv)) return;
+                    onCh(nv);
+                    dirtyParts.add(selectedPartIdx);
+                    conEdStatus = "";
+                    recomputeHierarchyTransforms();
+                    requestRender();
+                    const saveBtn = document.getElementById("btn-apply-con");
+                    if (saveBtn) saveBtn.style.display = "";
+                    const revBtn = document.getElementById("btn-revert-con");
+                    if (revBtn) revBtn.style.display = "";
+                });
+                return inp;
+            };
+            const lPos = document.createElement("label"); lPos.textContent = "Pos";
+            grid.appendChild(lPos);
+            for (let ax = 0; ax < 3; ax++) {
+                const i = mkNum((p.pos || [0,0,0])[ax], 0.05, (v) => { if (!p.pos) p.pos = [0,0,0]; p.pos[ax] = v; });
+                i.title = ["X (right/left, m)", "Y (up/down, m)", "Z (forward/back, m)"][ax];
+                grid.appendChild(i);
+            }
+            const lRot = document.createElement("label"); lRot.textContent = "Rot°";
+            grid.appendChild(lRot);
+            for (let ax = 0; ax < 3; ax++) {
+                const i = mkNum((p.rot || [0,0,0])[ax], 1, (v) => { if (!p.rot) p.rot = [0,0,0]; p.rot[ax] = v; });
+                i.title = ["Yaw (deg)", "Pitch (deg)", "Roll (deg)"][ax];
+                grid.appendChild(i);
+            }
+            partDetailEl.appendChild(grid);
+        } else {
+            const r1 = document.createElement("div");
+            r1.className = "detail-row";
+            r1.innerHTML = "local pos: <code>" + fmtV(p.pos) + "</code> &middot; rot: <code>" + fmtV(p.rot) + "</code>";
+            partDetailEl.appendChild(r1);
+        }
 
-        if (p.entryRadius > 0) {
+        if (p.canEditEntryRadius && p.helperKind === "entrypoint") {
+            const wrap = document.createElement("div");
+            wrap.className = "ed-single";
+            const lbl = document.createElement("span");
+            lbl.className = "detail-row";
+            lbl.style.marginTop = "0";
+            lbl.textContent = "EntryRadius (m):";
+            const inp = document.createElement("input");
+            inp.type = "number"; inp.step = "0.1"; inp.min = "0.1";
+            inp.value = String(Number(p.entryRadius || 1.5).toFixed(2).replace(/\.?0+$/, ""));
+            inp.addEventListener("input", () => {
+                const nv = parseFloat(inp.value);
+                if (!Number.isFinite(nv) || nv <= 0) return;
+                p.entryRadius = nv;
+                dirtyParts.add(selectedPartIdx);
+                conEdStatus = "";
+                requestRender();
+                const saveBtn = document.getElementById("btn-apply-con");
+                if (saveBtn) saveBtn.style.display = "";
+                const revBtn = document.getElementById("btn-revert-con");
+                if (revBtn) revBtn.style.display = "";
+            });
+            wrap.appendChild(lbl);
+            wrap.appendChild(inp);
+            partDetailEl.appendChild(wrap);
+        } else if (p.entryRadius > 0) {
             const rEr = document.createElement("div");
             rEr.className = "detail-row";
             rEr.innerHTML = "entryRadius: <code>" + p.entryRadius + "m</code> (3D sphere, &Oslash; " + (p.entryRadius * 2).toFixed(2).replace(/\.?0+$/, "") + "m)";
@@ -1008,15 +1531,75 @@ function buildAssembledEntityHtml(assembly) {
             rM.innerHTML = "mesh: <code>" + String(p.meshName).replace(/</g, "&lt;") + "</code>";
             partDetailEl.appendChild(rM);
         }
+
+        const acts = document.createElement("div");
+        acts.className = "detail-actions";
+        if (p.canEditTransform || p.canEditEntryRadius) {
+            const isDirty = dirtyParts.has(selectedPartIdx);
+            const bApply = document.createElement("button");
+            bApply.id = "btn-apply-con";
+            bApply.className = "btn primary";
+            bApply.textContent = "Apply to .con";
+            bApply.style.display = isDirty ? "" : "none";
+            bApply.title = "Write live edits to unpacked .con via VS Code WorkspaceEdit (supports Ctrl+Z)";
+            bApply.addEventListener("click", () => {
+                conEdStatus = "Saving to .con...";
+                renderPartDetail();
+                vscode.postMessage({
+                    type: "applyConTransform",
+                    partIdx: selectedPartIdx,
+                    parentName: p.parentName || "",
+                    parentAbsPaths: p.parentAbsPaths || [],
+                    childName: p.name,
+                    occurrenceIdx: p.occurrenceIdx || 0,
+                    pos: p.pos || [0, 0, 0],
+                    rot: p.rot || [0, 0, 0],
+                    canEditTransform: Boolean(p.canEditTransform),
+                    canEditEntryRadius: Boolean(p.canEditEntryRadius),
+                    selfAbsPath: p.selfAbsPath || "",
+                    entryRadius: p.entryRadius || 0
+                });
+            });
+            acts.appendChild(bApply);
+
+            const bRev = document.createElement("button");
+            bRev.id = "btn-revert-con";
+            bRev.className = "btn";
+            bRev.textContent = "Revert";
+            bRev.style.display = isDirty ? "" : "none";
+            bRev.addEventListener("click", () => {
+                const o = origPartTransforms[selectedPartIdx];
+                if (o) {
+                    p.pos = o.pos.slice();
+                    p.rot = o.rot.slice();
+                    p.entryRadius = o.entryRadius;
+                }
+                dirtyParts.delete(selectedPartIdx);
+                conEdStatus = "";
+                recomputeHierarchyTransforms();
+                renderPartDetail();
+                requestRender();
+            });
+            acts.appendChild(bRev);
+        }
+        const bFocus = document.createElement("button");
+        bFocus.className = "btn";
+        bFocus.textContent = "Focus (F)";
+        bFocus.addEventListener("click", () => focusPart(selectedPartIdx));
+        acts.appendChild(bFocus);
         if (p.loc) {
-            const acts = document.createElement("div");
-            acts.className = "detail-actions";
             const bOpen = document.createElement("button");
             bOpen.className = "btn";
-            bOpen.textContent = "Open .con Definition ↗";
+            bOpen.textContent = "Open .con ↗";
             bOpen.addEventListener("click", () => vscode.postMessage({ type: "openSymbol", ...p.loc }));
             acts.appendChild(bOpen);
-            partDetailEl.appendChild(acts);
+        }
+        partDetailEl.appendChild(acts);
+        if (conEdStatus) {
+            const st = document.createElement("div");
+            st.className = "ed-status";
+            st.textContent = conEdStatus;
+            partDetailEl.appendChild(st);
         }
     }
 
@@ -1076,6 +1659,8 @@ function buildAssembledEntityHtml(assembly) {
         }
 
         // 2. Assembled Mesh Parts (opaque pass then transparent pass)
+        const showMesh = activeLodMode !== "off";
+        const showCol = activeColMode !== "-1";
         if (showMesh) {
             gl.useProgram(meshProg);
             const locPos = gl.getAttribLocation(meshProg, "aPos");
@@ -1109,14 +1694,15 @@ function buildAssembledEntityHtml(assembly) {
                     if (!isPartEffectivelyVisible(i)) continue;
                     const p = SCENE.parts[i];
                     const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
-                    if (!gm) continue;
+                    const mats = getMeshMaterialsForMode(gm, activeLodMode);
+                    if (!mats || mats.length === 0) continue;
                     const model = new Float32Array(p.worldMatrixGl);
                     const mvp = mat4Mul(vp, model);
                     gl.uniformMatrix4fv(uModel, false, model);
                     gl.uniformMatrix4fv(uMvp, false, mvp);
                     gl.uniform1i(uHighlight, selectedPartIdx === i ? 1 : 0);
 
-                    for (const m of gm.materials) {
+                    for (const m of mats) {
                         if (Boolean(m.transparent) !== transPass) continue;
                         if (m.triIdx.count === 0) continue;
                         gl.bindBuffer(gl.ARRAY_BUFFER, m.posBuf);
@@ -1164,9 +1750,10 @@ function buildAssembledEntityHtml(assembly) {
                     if (!isPartEffectivelyVisible(i)) continue;
                     const p = SCENE.parts[i];
                     const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
-                    if (!gm) continue;
+                    const mats = getMeshMaterialsForMode(gm, activeLodMode);
+                    if (!mats || mats.length === 0) continue;
                     gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, new Float32Array(p.worldMatrixGl)));
-                    for (const m of gm.materials) {
+                    for (const m of mats) {
                         if (!m.wireIdx && m._triSrc) {
                             m.wireIdx = makeIndexBuffer(buildWireIndices(m._triSrc));
                             m._triSrc = null;
@@ -1183,7 +1770,7 @@ function buildAssembledEntityHtml(assembly) {
             }
         }
 
-        // 4. Optional Collision Meshes (shaded faces + subtle crease edges, color-coded by material ID!)
+        // 4. Optional Collision Meshes (shaded faces + subtle crease edges, COL layer select & material isolation!)
         if (showCol) {
             const colOpaque = !showMesh;
             const faceAlpha = colOpaque ? 1.0 : 0.62;
@@ -1195,27 +1782,30 @@ function buildAssembledEntityHtml(assembly) {
             const fCol = gl.getUniformLocation(colFaceProg, "uColor");
             gl.enable(gl.POLYGON_OFFSET_FILL);
             gl.polygonOffset(1.0, 1.0);
-            if (colOpaque) {
+            if (colOpaque && isolatedColMatId === null) {
                 gl.disable(gl.BLEND);
                 gl.depthMask(true);
             } else {
                 gl.enable(gl.BLEND);
                 gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-                gl.depthMask(false);
+                gl.depthMask(colOpaque);
             }
             for (let i = 0; i < SCENE.parts.length; i++) {
                 if (!isPartEffectivelyVisible(i)) continue;
                 const p = SCENE.parts[i];
                 const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
-                if (!gm || !gm.cols.length) continue;
+                const cols = getMeshColsForMode(gm, activeColMode);
+                if (!cols.length) continue;
                 const model = new Float32Array(p.worldMatrixGl);
                 gl.uniformMatrix4fv(fModel, false, model);
                 gl.uniformMatrix4fv(fMvp, false, mat4Mul(vp, model));
-                for (const c of gm.cols) {
+                for (const c of cols) {
                     if (!c.matGroups && c._idxB64) c.matGroups = buildColMatGroups(c);
                     for (const g of (c.matGroups || [])) {
                         if (!g.facePosBuf || g.faceVertCount === 0) continue;
-                        gl.uniform4f(fCol, g.color[0], g.color[1], g.color[2], faceAlpha);
+                        if (isolatedColMatId !== null && g.matId !== isolatedColMatId) continue;
+                        const a = isolatedColMatId !== null ? 0.95 : faceAlpha;
+                        gl.uniform4f(fCol, g.color[0], g.color[1], g.color[2], a);
                         gl.bindBuffer(gl.ARRAY_BUFFER, g.facePosBuf);
                         gl.enableVertexAttribArray(fPos);
                         gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
@@ -1230,7 +1820,7 @@ function buildAssembledEntityHtml(assembly) {
             gl.depthMask(true);
             if (fNorm >= 0) gl.disableVertexAttribArray(fNorm);
 
-            // Subtle crease lines over collision faces
+            // Subtle crease lines over collision faces (+ ghost wireframe for non-isolated mats)
             gl.useProgram(lineProg);
             const lPos = gl.getAttribLocation(lineProg, "aPos");
             const lMvp = gl.getUniformLocation(lineProg, "uMvp");
@@ -1241,15 +1831,18 @@ function buildAssembledEntityHtml(assembly) {
                 if (!isPartEffectivelyVisible(i)) continue;
                 const p = SCENE.parts[i];
                 const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
-                if (!gm || !gm.cols.length) continue;
+                const cols = getMeshColsForMode(gm, activeColMode);
+                if (!cols.length) continue;
                 gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, new Float32Array(p.worldMatrixGl)));
-                for (const c of gm.cols) {
+                for (const c of cols) {
                     gl.bindBuffer(gl.ARRAY_BUFFER, c.posBuf);
                     gl.enableVertexAttribArray(lPos);
                     gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
                     for (const g of (c.matGroups || [])) {
                         if (!g.wireIdx || g.wireIdx.count === 0) continue;
-                        if (colOpaque) {
+                        if (isolatedColMatId !== null && g.matId !== isolatedColMatId) {
+                            gl.uniform4f(lCol, 0.75, 0.8, 0.9, 0.14);
+                        } else if (colOpaque) {
                             gl.uniform4f(lCol, 0.05, 0.07, 0.1, 0.36);
                         } else {
                             gl.uniform4f(lCol, g.color[0], g.color[1], g.color[2], 0.55);
@@ -1397,11 +1990,75 @@ function buildAssembledEntityHtml(assembly) {
             requestRender();
         });
     }
-    document.getElementById("btn-mesh").addEventListener("click", (e) => { showMesh = !showMesh; e.target.classList.toggle("active", showMesh); saveViewStateNow(); requestRender(); });
+    for (const lb of document.querySelectorAll("button[data-lod]")) {
+        lb.addEventListener("click", () => {
+            activeLodMode = lb.getAttribute("data-lod") || "0";
+            syncToolbarButtons();
+            updateStats();
+            saveViewStateNow();
+            requestRender();
+        });
+    }
+    for (const cb of document.querySelectorAll("button[data-col]")) {
+        cb.addEventListener("click", () => {
+            const val = cb.getAttribute("data-col") || "-1";
+            if (SCENE.maxColCount === 1) {
+                activeColMode = (activeColMode === "0") ? "-1" : "0";
+            } else {
+                activeColMode = val;
+            }
+            isolatedColMatId = null;
+            syncToolbarButtons();
+            updateStats();
+            saveViewStateNow();
+            requestRender();
+        });
+    }
     document.getElementById("btn-wire").addEventListener("click", (e) => { showWire = !showWire; e.target.classList.toggle("active", showWire); saveViewStateNow(); requestRender(); });
-    const colBtn = document.getElementById("btn-col");
-    if (colBtn) colBtn.addEventListener("click", () => { showCol = !showCol; colBtn.classList.toggle("active", showCol); updateStats(); saveViewStateNow(); requestRender(); });
     document.getElementById("btn-helpers").addEventListener("click", (e) => { showHelpers = !showHelpers; e.target.classList.toggle("active", showHelpers); saveViewStateNow(); requestRender(); });
+
+    const partsSearchInput = document.getElementById("parts-search");
+    if (partsSearchInput) {
+        partsSearchInput.addEventListener("input", () => {
+            partsSearchText = partsSearchInput.value || "";
+            renderPartsList();
+        });
+    }
+    for (const pf of document.querySelectorAll("button[data-pfilter]")) {
+        pf.addEventListener("click", () => {
+            for (const o of document.querySelectorAll("button[data-pfilter]")) o.classList.remove("active");
+            pf.classList.add("active");
+            partsFilterKind = pf.getAttribute("data-pfilter") || "all";
+            renderPartsList();
+        });
+    }
+    window.addEventListener("keydown", (ev) => {
+        if (ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA" || ev.target.tagName === "SELECT")) return;
+        if ((ev.key === "f" || ev.key === "F") && selectedPartIdx >= 0) {
+            ev.preventDefault();
+            focusPart(selectedPartIdx);
+        }
+    });
+
+    window.addEventListener("message", (ev) => {
+        const msg = ev.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "applyConResult") {
+            if (msg.ok && Number.isInteger(msg.partIdx) && SCENE.parts[msg.partIdx]) {
+                const p = SCENE.parts[msg.partIdx];
+                origPartTransforms[msg.partIdx] = {
+                    pos: (p.pos || [0, 0, 0]).slice(0, 3),
+                    rot: (p.rot || [0, 0, 0]).slice(0, 3),
+                    entryRadius: Number(p.entryRadius) || 0
+                };
+                dirtyParts.delete(msg.partIdx);
+                conEdStatus = msg.message || "Saved to .con!";
+            } else {
+                conEdStatus = "Error: " + (msg.error || "failed to save .con");
+            }
+            renderPartDetail();
+        }
+    });
     document.getElementById("btn-hide-extra").addEventListener("click", (e) => {
         hideExtra = !hideExtra;
         e.target.classList.toggle("active", hideExtra);
@@ -1459,5 +2116,7 @@ module.exports = {
     mat4MulColMajor,
     bfMatrixToWebGl,
     transformPointBf,
+    patchConPartTransformText,
+    patchConEntryRadiusText,
     buildAssembledEntityHtml
 };

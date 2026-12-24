@@ -8,6 +8,7 @@ const { createConfigPanelController } = require("./config_panel");
 const { createMediaPreviewController } = require("./media_preview");
 const { createSymbolsBrowserController } = require("./symbols_browser");
 const { parseStandardMesh, parseRsMaterials, parseMaterialManagerDefine } = require("./sm_parser");
+const { parseMaterialManagerVfs, buildMaterialMatrixHtml } = require("./material_matrix");
 const { decodeImageToPng } = require("./asset_decoder");
 const {
     mat4IdentityBf,
@@ -15,6 +16,8 @@ const {
     mat4MulColMajor,
     bfMatrixToWebGl,
     transformPointBf,
+    patchConPartTransformText,
+    patchConEntryRadiusText,
     buildAssembledEntityHtml
 } = require("./entity_assembler_preview");
 const backupMgr = require("./backup_manager");
@@ -3889,6 +3892,66 @@ function createVfsController(vscode, context) {
                 if (!msg || typeof msg !== "object") return;
                 if (msg.type === "openSymbol") {
                     await openAuditLocation(msg, vscode.ViewColumn.Active);
+                } else if (msg.type === "openMaterialMatrix") {
+                    await openMaterialMatrixCommand({ matId: msg.matId });
+                } else if (msg.type === "applyConTransform") {
+                    const postResult = (res) => {
+                        if (assemblyPanel && !assemblyDisposed) assemblyPanel.webview.postMessage(res);
+                    };
+                    try {
+                        const savedFiles = [];
+                        if (msg.canEditTransform && Array.isArray(msg.parentAbsPaths) && msg.parentAbsPaths.length > 0 && msg.parentName && msg.childName) {
+                            let remainingOcc = Math.max(0, Number(msg.occurrenceIdx) || 0);
+                            let patched = false;
+                            for (const fPath of msg.parentAbsPaths) {
+                                if (!fPath || !fs.existsSync(fPath)) continue;
+                                const uri = vscode.Uri.file(fPath);
+                                const doc = await vscode.workspace.openTextDocument(uri);
+                                const curText = doc.getText();
+                                const r = patchConPartTransformText(curText, msg.parentName, msg.childName, remainingOcc, msg.pos, msg.rot);
+                                if (r.matched && r.ok) {
+                                    const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(curText.length));
+                                    const edit = new vscode.WorkspaceEdit();
+                                    edit.replace(uri, fullRange, r.text);
+                                    if (await vscode.workspace.applyEdit(edit)) {
+                                        await doc.save();
+                                        savedFiles.push(path.basename(fPath));
+                                        patched = true;
+                                    }
+                                    break;
+                                }
+                                remainingOcc = Math.max(0, remainingOcc - (r.seenCount || 0));
+                            }
+                            if (!patched && !msg.canEditEntryRadius) {
+                                postResult({ type: "applyConResult", ok: false, partIdx: msg.partIdx, error: `Could not locate addTemplate ${msg.childName} in unpacked parent .con.` });
+                                return;
+                            }
+                        }
+                        if (msg.canEditEntryRadius && msg.selfAbsPath && fs.existsSync(msg.selfAbsPath) && msg.entryRadius > 0) {
+                            const uri = vscode.Uri.file(msg.selfAbsPath);
+                            const doc = await vscode.workspace.openTextDocument(uri);
+                            const curText = doc.getText();
+                            const r = patchConEntryRadiusText(curText, msg.childName, msg.entryRadius);
+                            if (r.ok) {
+                                const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(curText.length));
+                                const edit = new vscode.WorkspaceEdit();
+                                edit.replace(uri, fullRange, r.text);
+                                if (await vscode.workspace.applyEdit(edit)) {
+                                    await doc.save();
+                                    if (!savedFiles.includes(path.basename(msg.selfAbsPath))) {
+                                        savedFiles.push(path.basename(msg.selfAbsPath));
+                                    }
+                                }
+                            }
+                        }
+                        if (savedFiles.length > 0) {
+                            postResult({ type: "applyConResult", ok: true, partIdx: msg.partIdx, message: `Saved to ${savedFiles.join(", ")}!` });
+                        } else {
+                            postResult({ type: "applyConResult", ok: false, partIdx: msg.partIdx, error: "No unpacked .con file updated." });
+                        }
+                    } catch (err) {
+                        postResult({ type: "applyConResult", ok: false, partIdx: msg.partIdx, error: err && err.message ? err.message : String(err) });
+                    }
                 } else if (msg.type === "refresh" && assemblyCurrentKey) {
                     const activeEd = vscode.window.activeTextEditor;
                     const activeDoc = activeEd ? activeEd.document : null;
@@ -3938,7 +4001,23 @@ function createVfsController(vscode, context) {
         const uniqueSmTargets = new Map(); // meshId -> { hit, rawName }
         let partBudget = 240;
 
-        function walkAssembly(k, parentWorldBf, depth, localPos, localRot, relLbl, parentIsExtra, ancestorStack) {
+        function getUnpackedDiskPaths(rec) {
+            const seen = new Set();
+            const out = [];
+            for (const tup of (rec && Array.isArray(rec.l) ? rec.l : [])) {
+                const loc = unpackSymbolLocation(syms, tup);
+                if (loc && loc.absPath && !loc.rfaPath && fs.existsSync(loc.absPath)) {
+                    const norm = path.resolve(loc.absPath).toLowerCase();
+                    if (!seen.has(norm)) {
+                        seen.add(norm);
+                        out.push(loc.absPath);
+                    }
+                }
+            }
+            return out;
+        }
+
+        function walkAssembly(k, parentWorldBf, depth, localPos, localRot, relLbl, parentIsExtra, ancestorStack, parentName, parentAbsPaths, occurrenceIdx) {
             if (partBudget <= 0) return;
             const lk = String(k || "").toLowerCase();
             const rec = objReg[lk];
@@ -3975,8 +4054,11 @@ function createVfsController(vscode, context) {
             }
 
             const firstLoc = Array.isArray(rec.l) && rec.l.length > 0 ? unpackSymbolLocation(syms, rec.l[0]) : null;
+            const selfDiskPaths = getUnpackedDiskPaths(rec);
             const helperKind = classifyHelper(typeStr);
             const entryRadius = (helperKind === "entrypoint") ? (Number(rec.er) || 1.5) : 0;
+            const canEditTransform = Boolean(depth > 0 && parentName && Array.isArray(parentAbsPaths) && parentAbsPaths.length > 0 && String(relLbl || "").startsWith("addTemplate"));
+            const canEditEntryRadius = Boolean(helperKind === "entrypoint" && selfDiskPaths.length > 0);
 
             partBudget--;
             parts.push({
@@ -3993,12 +4075,19 @@ function createVfsController(vscode, context) {
                 helperKind,
                 entryRadius,
                 isExtra,
+                parentName: parentName || "",
+                parentAbsPaths: canEditTransform ? parentAbsPaths : [],
+                occurrenceIdx: Number(occurrenceIdx) || 0,
+                selfAbsPath: canEditEntryRadius ? selfDiskPaths[0] : "",
+                canEditTransform,
+                canEditEntryRadius,
                 loc: firstLoc
             });
 
             // Only traverse physical child attachments (addTemplate + random variants)
             const nextStack = new Set(ancestorStack);
             nextStack.add(lk);
+            const childOccCounts = new Map();
             for (const ch of (rec.c || [])) {
                 if (!Array.isArray(ch) || !ch[0]) continue;
                 const cKey = ch[0];
@@ -4006,11 +4095,14 @@ function createVfsController(vscode, context) {
                 if (!String(cRel).startsWith("addTemplate") && !String(cRel).startsWith("addArmorEffect")) continue;
                 const cPos = (Array.isArray(ch[2]) && ch[2].length === 3) ? ch[2] : [0, 0, 0];
                 const cRot = (Array.isArray(ch[3]) && ch[3].length === 3) ? ch[3] : [0, 0, 0];
-                walkAssembly(cKey, worldBf, depth + 1, cPos, cRot, cRel, isExtra, nextStack);
+                const cLow = String(cKey).toLowerCase();
+                const occ = String(cRel).startsWith("addTemplate") ? (childOccCounts.get(cLow) || 0) : 0;
+                if (String(cRel).startsWith("addTemplate")) childOccCounts.set(cLow, occ + 1);
+                walkAssembly(cKey, worldBf, depth + 1, cPos, cRot, cRel, isExtra, nextStack, dispName, selfDiskPaths, occ);
             }
         }
 
-        walkAssembly(keyLow, mat4IdentityBf(), 0, [0, 0, 0], [0, 0, 0], "root", false, new Set());
+        walkAssembly(keyLow, mat4IdentityBf(), 0, [0, 0, 0], [0, 0, 0], "root", false, new Set(), "", [], 0);
 
         // 2. Load & parse unique .sm meshes + companion .rs + unique textures (bounded concurrency 4)
         const loadedMeshes = {};
@@ -4124,6 +4216,16 @@ function createVfsController(vscode, context) {
         const radius = Math.max(0.5, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5);
         const cleanParts = parts.map((p) => {
             const copy = Object.assign({}, p);
+            const lm = p.meshId ? loadedMeshes[p.meshId] : null;
+            if (lm && lm.meshData && Array.isArray(lm.meshData.center)) {
+                const wc = transformPointBf(p.worldBf, lm.meshData.center);
+                copy.worldCenterGl = [wc[0], wc[1], -wc[2]];
+                copy.partRadius = Math.max(0.35, Number(lm.meshData.radius) || 1.0);
+            } else {
+                const wc = transformPointBf(p.worldBf, [0, 0, 0]);
+                copy.worldCenterGl = [wc[0], wc[1], -wc[2]];
+                copy.partRadius = p.entryRadius > 0 ? Math.max(0.6, p.entryRadius) : 0.7;
+            }
             delete copy.worldBf;
             return copy;
         });
@@ -6466,6 +6568,184 @@ function createVfsController(vscode, context) {
         }
     }
 
+    let materialMatrixPanel = null;
+    let materialMatrixDisposed = true;
+
+    async function loadGameMaterialFiles() {
+        const cfg = getEffectiveConfig();
+        const modName = state.activeMod || "bf1942";
+        const modRoot = state.currentModRoot || null;
+        const fileMap = new Map();
+
+        // Build ordered mod cascade from lowest priority (bf1942) to highest (activeMod)
+        const cascadeOrder = [];
+        const seenMod = new Set();
+        const pushMod = (m) => {
+            const clean = String(m || "").trim();
+            if (!clean) return;
+            const low = clean.toLowerCase();
+            if (seenMod.has(low)) return;
+            seenMod.add(low);
+            cascadeOrder.push(clean);
+        };
+        pushMod("bf1942");
+
+        if (cfg.gameInstallPath) {
+            const installed = listInstalledModsFast(cfg.gameInstallPath);
+            const activeMeta = installed.find((x) => x.folder.toLowerCase() === modName.toLowerCase());
+            if (activeMeta && Array.isArray(activeMeta.cascade)) {
+                // activeMeta.cascade is highest->lowest; reverse to load lowest->highest
+                for (const m of activeMeta.cascade.slice().reverse()) pushMod(m);
+            }
+            if (modRoot) {
+                const initCands = [
+                    path.join(modRoot, "Init.con"),
+                    path.join(modRoot, "Mods", modName, "Init.con"),
+                    path.join(path.dirname(modRoot), "Mods", modName, "Init.con")
+                ];
+                for (const ic of initCands) {
+                    if (!fs.existsSync(ic)) continue;
+                    const parsed = parseModInitFast(ic);
+                    if (parsed && Array.isArray(parsed.modPaths)) {
+                        for (const mp of parsed.modPaths.slice().reverse()) pushMod(mp);
+                        break;
+                    }
+                }
+            }
+            pushMod(modName);
+
+            for (const m of cascadeOrder) {
+                if (modRoot && m.toLowerCase() === modName.toLowerCase()) continue; // unpacked mod overlaid from disk below
+                const archDir = path.join(cfg.gameInstallPath, "Mods", m, "Archives");
+                const bfSub = findEntryCaseInsensitive(archDir, "bf1942", true);
+                if (!bfSub) continue;
+                let gameRfas = [];
+                try {
+                    gameRfas = fs.readdirSync(bfSub, { withFileTypes: true })
+                        .filter((e) => e.isFile() && /^game(?:_\d+)?\.rfa$/i.test(e.name))
+                        .map((e) => path.join(bfSub, e.name))
+                        .sort((a, b) => {
+                            const na = (/_(\d+)\.rfa$/i.exec(a) || [0, "0"])[1];
+                            const nb = (/_(\d+)\.rfa$/i.exec(b) || [0, "0"])[1];
+                            return (parseInt(na, 10) - parseInt(nb, 10)) || a.toLowerCase().localeCompare(b.toLowerCase());
+                        });
+                } catch (_e) { /* ignore */ }
+
+                for (const rfaPath of gameRfas) {
+                    const args = [];
+                    if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
+                    if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
+                    args.push("rfa-read-batch", rfaPath, "--prefix", "bf1942/game/", "--ext", ".con");
+                    const res = await execTool(args);
+                    let payload = null;
+                    try { payload = JSON.parse(res.stdout); } catch (_e) { payload = null; }
+                    if (!payload || payload.ok === false || !payload.files) continue;
+                    const layer = m.toLowerCase() === "bf1942" ? "BF1942" : `MOD:${m}`;
+                    for (const [relPath, text] of Object.entries(payload.files)) {
+                        const cleanRel = String(relPath).replace(/\\/g, "/").replace(/^\/+/, "");
+                        fileMap.set(cleanRel.toLowerCase(), {
+                            relPath: cleanRel,
+                            text: String(text || ""),
+                            absPath: "",
+                            rfaPath,
+                            rfaMember: cleanRel,
+                            layer
+                        });
+                    }
+                }
+            }
+        }
+
+        // Overlay unpacked Bf1942/Game/*.con directly from disk (highest priority!)
+        if (modRoot && fs.existsSync(modRoot)) {
+            const bfDir = findEntryCaseInsensitive(modRoot, "bf1942", true);
+            const gameDir = bfDir ? findEntryCaseInsensitive(bfDir, "game", true) : null;
+            if (gameDir) {
+                const walkGameDisk = (dir, relBase) => {
+                    let entries = [];
+                    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_e) { return; }
+                    for (const e of entries) {
+                        const full = path.join(dir, e.name);
+                        const rel = `${relBase}/${e.name}`;
+                        if (e.isDirectory()) {
+                            walkGameDisk(full, rel);
+                        } else if (e.isFile() && e.name.toLowerCase().endsWith(".con")) {
+                            try {
+                                const text = fs.readFileSync(full, "utf8");
+                                fileMap.set(rel.toLowerCase(), {
+                                    relPath: rel,
+                                    text,
+                                    absPath: full,
+                                    rfaPath: "",
+                                    rfaMember: "",
+                                    layer: "DISK"
+                                });
+                            } catch (_err) { /* ignore unreadable */ }
+                        }
+                    }
+                };
+                walkGameDisk(gameDir, "Bf1942/Game");
+            }
+        }
+
+        return { modName, matrixData: parseMaterialManagerVfs(fileMap) };
+    }
+
+    async function openMaterialMatrixCommand(opts = {}) {
+        const initialMatId = (opts && opts.matId !== undefined && opts.matId !== null && Number.isFinite(Number(opts.matId)))
+            ? Number(opts.matId)
+            : null;
+        const modName = state.activeMod || "bf1942";
+
+        if (materialMatrixPanel && !materialMatrixDisposed && !opts.forceReload) {
+            materialMatrixPanel.reveal(vscode.ViewColumn.Active);
+            if (initialMatId !== null) {
+                materialMatrixPanel.webview.postMessage({ type: "focusMatId", matId: initialMatId });
+            }
+            return;
+        }
+
+        if (!materialMatrixPanel || materialMatrixDisposed) {
+            materialMatrixPanel = vscode.window.createWebviewPanel(
+                "bf1942.materialMatrix",
+                `BF1942 Material Matrix: ${modName}`,
+                vscode.ViewColumn.Active,
+                { enableScripts: true, retainContextWhenHidden: true }
+            );
+            materialMatrixDisposed = false;
+            materialMatrixPanel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-symbols.svg"));
+            materialMatrixPanel.onDidDispose(() => {
+                materialMatrixDisposed = true;
+                materialMatrixPanel = null;
+            });
+            materialMatrixPanel.webview.onDidReceiveMessage(async (msg) => {
+                if (!msg || typeof msg !== "object") return;
+                if (msg.type === "openFile") {
+                    await openAuditLocation(msg, vscode.ViewColumn.Active);
+                } else if (msg.type === "refresh") {
+                    await openMaterialMatrixCommand({ matId: msg.matId, forceReload: true });
+                }
+            });
+        }
+
+        const panel = materialMatrixPanel;
+        panel.title = `BF1942 Material Matrix: ${modName}`;
+        panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Loading Bf1942/Game MaterialManager scripts for ${String(modName).replace(/</g, "&lt;")}...</body></html>`;
+
+        const loaded = await loadGameMaterialFiles();
+        if (materialMatrixDisposed || panel !== materialMatrixPanel) return;
+        if (!loaded.matrixData || (loaded.matrixData.materials.length === 0 && loaded.matrixData.rules.length === 0)) {
+            panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;"><h3>No MaterialManager definitions found</h3><p>Configure your BF1942 game install path (with <code>Mods/bf1942/Archives/bf1942/Game.rfa</code>) or open an unpacked mod containing <code>bf1942/Game/materialManagerSettings.con</code>.</p></body></html>`;
+            return;
+        }
+        panel.webview.html = buildMaterialMatrixHtml(loaded.matrixData, {
+            modName: loaded.modName,
+            initialMatId
+        });
+    }
+
+    const subCmdMaterialMatrix = vscode.commands.registerCommand("bf1942.openMaterialMatrix", openMaterialMatrixCommand);
+
     const mediaPreview = createMediaPreviewController(vscode, readAssetBinaryBytes, {
         resolveRsForMesh,
         resolveTextureForRs,
@@ -6500,7 +6780,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdShowCallers, subCmdOpenEnclosingVfs,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subSmCustomEditor, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );

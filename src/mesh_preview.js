@@ -100,17 +100,30 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         collisionMeshes: compactCols,
         collisionMaterials: (rsInfo && rsInfo.collisionMaterials) || {},
         materials: (rsInfo && rsInfo.materials) || {},
-        textures: (rsInfo && rsInfo.textures) || {}
+        textures: (rsInfo && rsInfo.textures) || {},
+        isUnpackedSm: Boolean(payload && payload.absPath && !payload.rfaPath),
+        isUnpackedRs: Boolean(rsInfo && rsInfo.rsPayload && rsInfo.rsPayload.absPath && !rsInfo.rsPayload.rfaPath)
     };
     const safeJson = JSON.stringify(scenePayload).replace(/</g, "\\u003c");
 
-    const lodButtonsHtml = rawLods.map((l, idx) =>
-        `<button class="btn btn-sm${idx === 0 ? " active" : ""}" data-lod="${idx}">${escapeHtml(l.label)}</button>`
-    ).join("");
-    const colCount = compactCols.length;
-    const colBtnHtml = colCount > 0
-        ? `<button class="btn btn-sm" id="btn-col" title="Toggle Collision Mesh overlay (${colCount} mesh${colCount > 1 ? "es" : ""})">COL (${colCount})</button>`
+    const lodButtonsHtml = rawLods.length > 0
+        ? rawLods.map((l, idx) =>
+            `<button class="btn btn-sm${idx === 0 ? " active" : ""}" data-lod="${idx}" title="Show ${escapeHtml(l.label)}">${escapeHtml(l.label)}</button>`
+        ).join("") + `<button class="btn btn-sm" data-lod="-1" title="Hide visual LOD mesh (inspect COL/BBox only)">Off</button>`
         : "";
+    const colCount = compactCols.length;
+    let colBtnHtml = "";
+    if (colCount === 1) {
+        colBtnHtml = `<button class="btn btn-sm" data-col="0" title="Toggle Collision Mesh (COL 0)">COL 0</button>`;
+    } else if (colCount > 1) {
+        const colRole = (i) => i === 0 ? "Projectile/Bullet hitmesh" : (i === 1 ? "Physics/Movement hull" : `Collision mesh #${i}`);
+        colBtnHtml = `<span class="controls" id="col-group"><span class="grp-lbl">COL:</span>` +
+            `<button class="btn btn-sm active" data-col="-1" title="Hide collision meshes">Off</button>` +
+            compactCols.map((_, idx) =>
+                `<button class="btn btn-sm" data-col="${idx}" title="Show COL ${idx} (${colRole(idx)})">${idx}</button>`
+            ).join("") +
+            `<button class="btn btn-sm" data-col="all" title="Show all ${colCount} collision meshes together">All</button></span>`;
+    }
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -144,6 +157,7 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
     .title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sub { font-size: 11px; color: var(--vscode-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    .grp-lbl { font-size: 10.5px; color: var(--vscode-descriptionForeground); margin-right: 1px; }
     .sep { width: 1px; height: 16px; background: var(--vscode-panel-border, rgba(128,128,128,0.35)); margin: 0 2px; }
     .btn {
         background: var(--vscode-button-secondaryBackground, rgba(128,128,128,0.2));
@@ -207,15 +221,83 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
     }
     .mat-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-left: auto; }
     .mat-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         padding: 1px 6px;
         border-radius: 3px;
         font-family: var(--vscode-editor-font-family, monospace);
         font-size: 10.5px;
         background: rgba(128,128,128,0.16);
         border: 1px solid rgba(128,128,128,0.3);
+        cursor: pointer;
     }
+    .mat-pill:hover { background: rgba(128,128,128,0.28); }
+    .mat-pill.active-pill { background: rgba(55, 148, 255, 0.28); box-shadow: 0 0 0 1px rgba(100, 190, 255, 0.8); }
     .mat-pill.has-tex { border-color: rgba(46, 160, 67, 0.55); }
     .mat-pill.no-tex { border-color: rgba(204, 167, 0, 0.55); }
+    .pill-act {
+        background: transparent;
+        border: none;
+        color: inherit;
+        cursor: pointer;
+        font-size: 10.5px;
+        padding: 0 2px;
+        opacity: 0.72;
+    }
+    .pill-act:hover { opacity: 1; }
+    .mat-inspector {
+        position: absolute;
+        right: 10px;
+        bottom: 10px;
+        width: 280px;
+        max-width: calc(100% - 20px);
+        background: var(--vscode-sideBar-background, rgba(28, 32, 38, 0.96));
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.4));
+        border-radius: 5px;
+        padding: 9px 11px;
+        font-size: 11px;
+        box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+        z-index: 10;
+    }
+    .mat-inspector.hidden { display: none; }
+    .mat-insp-hdr { display: flex; align-items: center; justify-content: space-between; font-weight: 600; margin-bottom: 6px; }
+    .mat-insp-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 4px; color: var(--vscode-descriptionForeground); }
+    .mat-insp-row code { color: var(--vscode-foreground); font-family: var(--vscode-editor-font-family, monospace); word-break: break-all; }
+    .mat-insp-row input[type="text"], .mat-insp-row input[type="number"], .mat-insp-row select, .col-ed-bar select, .col-ed-bar input {
+        background: var(--vscode-input-background, rgba(0,0,0,0.28));
+        color: var(--vscode-input-foreground, var(--vscode-foreground));
+        border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.38));
+        border-radius: 3px;
+        padding: 2px 5px;
+        font-size: 11px;
+        outline: none;
+    }
+    .mat-insp-row input[type="color"] { width: 28px; height: 20px; border: 1px solid rgba(128,128,128,0.4); padding: 0; background: transparent; cursor: pointer; }
+    .mat-insp-acts { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+    .status-msg { font-size: 10.5px; color: var(--vscode-descriptionForeground); }
+    .col-ed-bar {
+        position: absolute;
+        left: 10px;
+        top: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 9px;
+        background: var(--vscode-sideBar-background, rgba(24, 28, 34, 0.94));
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.4));
+        border-radius: 5px;
+        font-size: 11px;
+        box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+        z-index: 10;
+    }
+    .col-ed-bar.hidden { display: none; }
+    .btn.primary {
+        background: var(--vscode-button-background, #0e639c);
+        color: var(--vscode-button-foreground, #fff);
+        border-color: var(--vscode-button-background, #0e639c);
+    }
 </style>
 </head>
 <body>
@@ -229,19 +311,20 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         <button class="btn" data-shade="clay" title="Solid clay shading">Clay</button>
         <button class="btn" data-shade="normals" title="Visualize vertex normals (RGB)">Normals</button>
         <span class="sep"></span>
-        <button class="btn active" id="btn-mesh" title="Show/hide visual LOD mesh (turn off to inspect COL only)">Mesh</button>
+        ${rawLods.length > 0 ? `<span id="lod-group" class="controls"><span class="grp-lbl">LOD:</span>${lodButtonsHtml}</span><span class="sep"></span>` : ""}
         <button class="btn" id="btn-wire" title="Toggle wireframe overlay">Wire</button>
         ${colBtnHtml}
         <button class="btn" id="btn-bbox" title="Toggle bounding box">BBox</button>
         <button class="btn active" id="btn-grid" title="Toggle ground grid & axes">Grid</button>
         <button class="btn" id="btn-reset" title="Reset orbit camera">Reset</button>
-        ${rawLods.length > 1 ? `<span class="sep"></span><span id="lod-group" class="controls">${lodButtonsHtml}</span>` : ""}
         <span class="sep"></span>
         ${rsBtn}${locateBtn}${revealBtn}
     </div>
 </div>
 <div class="viewport" id="viewport">
     <canvas id="glcanvas"></canvas>
+    <div class="col-ed-bar hidden" id="col-ed-bar"></div>
+    <div class="mat-inspector hidden" id="mat-inspector"></div>
     <div class="hud-hint">Left-drag: Orbit &middot; Right-drag / Shift-drag: Pan &middot; Wheel: Zoom &middot; Double-click: Reset</div>
 </div>
 <div class="footer">
@@ -256,6 +339,8 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
     const viewport = document.getElementById("viewport");
     const statsEl = document.getElementById("stats-text");
     const matPillsEl = document.getElementById("mat-pills");
+    const matInspectorEl = document.getElementById("mat-inspector");
+    const colEdBarEl = document.getElementById("col-ed-bar");
 
     const openRsBtn = document.getElementById("btn-open-rs");
     if (openRsBtn) openRsBtn.addEventListener("click", () => vscode.postMessage({ type: "openRs" }));
@@ -317,6 +402,30 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             }
         }
         return out;
+    }
+    function mat4Invert(m) {
+        const inv = new Float32Array(16);
+        inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+        inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+        inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+        inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+        inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+        inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+        inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+        inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+        inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
+        inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
+        inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
+        inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
+        inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
+        inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
+        inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
+        inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
+        let det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+        if (!det || Math.abs(det) < 1e-12) return null;
+        det = 1.0 / det;
+        for (let i = 0; i < 16; i++) inv[i] *= det;
+        return inv;
     }
 
     function compileShader(type, src) {
@@ -581,8 +690,23 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         return { facePosBuf, faceNormBuf, faceVertCount: triCount * 3 };
     }
     function buildColMatGroups(c) {
-        const idxArr = b64ToIndices(c._idxB64, c._idx32);
-        const matArr = b64ToIndices(c._matIdsB64, 0);
+        if (!c._idxArr && c._idxB64) {
+            c._idxArr = b64ToIndices(c._idxB64, c._idx32);
+            c._matArr = new Uint16Array(b64ToIndices(c._matIdsB64, 0));
+            c._origMatArr = new Uint16Array(c._matArr);
+            c._idxB64 = null;
+            c._matIdsB64 = null;
+        }
+        const idxArr = c._idxArr || [];
+        const matArr = c._matArr || [];
+        // Free previous GPU buffers if rebuilding after an edit
+        if (Array.isArray(c.matGroups)) {
+            for (const old of c.matGroups) {
+                if (old.facePosBuf) gl.deleteBuffer(old.facePosBuf);
+                if (old.faceNormBuf) gl.deleteBuffer(old.faceNormBuf);
+                if (old.wireIdx && old.wireIdx.buf) gl.deleteBuffer(old.wireIdx.buf);
+            }
+        }
         const byMat = new Map();
         const triCount = Math.floor(idxArr.length / 3);
         for (let t = 0; t < triCount; t++) {
@@ -604,18 +728,21 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
                 color: getColMatColor(mid)
             });
         }
-        c._posF32 = null;
-        c._idxB64 = null;
-        c._matIdsB64 = null;
+        if (!SCENE.isUnpackedSm) {
+            c._posF32 = null;
+            c._idxArr = null;
+            c._matArr = null;
+            c._origMatArr = null;
+        }
         return groups;
     }
 
-    const gpuCols = (SCENE.collisionMeshes || []).map((c) => {
+    const gpuCols = (SCENE.collisionMeshes || []).map((c, idx) => {
         const posF32 = flipZInPlace(b64ToFloat32(c.posB64));
         const posBuf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
         gl.bufferData(gl.ARRAY_BUFFER, posF32, gl.STATIC_DRAW);
-        return { posBuf, _posF32: posF32, _idxB64: c.idxB64, _idx32: c.idx32, _matIdsB64: c.matIdsB64 || "", matGroups: null };
+        return { colIdx: idx, posBuf, _posF32: posF32, _idxB64: c.idxB64, _idx32: c.idx32, _matIdsB64: c.matIdsB64 || "", _idxArr: null, _matArr: null, _origMatArr: null, matGroups: null };
     });
 
     // --- Bounding Box + Ground Grid Buffers ---
@@ -652,27 +779,436 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
     let camTarget = baseCenter.slice();
 
     let shadeMode = 0; // 0=textured, 1=clay, 2=normals
-    let showMesh = true;
     let showWire = false;
-    let showCol = false;
+    let activeColMode = "-1"; // "-1"=Off, "0"=COL 0, "1"=COL 1, "all"=All COL
+    let isolatedColMatId = null;
+    let inspectedRsMatName = null;
     let showBbox = false;
     let showGrid = true;
-    let activeLodIdx = 0;
+    let activeLodIdx = gpuLods.length > 0 ? 0 : -1;
     let renderQueued = false;
+    let lastMvp = null;
+    let paintMode = false;
+    let paintMatId = 50;
+    let colEdStatus = "";
+    let rsEdStatus = "";
+    const colUndoStack = []; // each entry: Array<{ colIdx, faceIdx, oldMatId, newMatId }>
+
+    function getActiveCols() {
+        if (activeColMode === "-1" || gpuCols.length === 0) return [];
+        if (activeColMode === "all") return gpuCols;
+        const idx = parseInt(activeColMode, 10);
+        return (idx >= 0 && idx < gpuCols.length) ? [gpuCols[idx]] : [];
+    }
+
+    function countDirtyColFaces() {
+        let dirty = 0;
+        for (const c of gpuCols) {
+            if (!c._matArr || !c._origMatArr) continue;
+            for (let i = 0; i < c._matArr.length; i++) {
+                if (c._matArr[i] !== c._origMatArr[i]) dirty++;
+            }
+        }
+        return dirty;
+    }
+
+    function collectDirtyColEdits() {
+        const edits = [];
+        for (const c of gpuCols) {
+            if (!c._matArr || !c._origMatArr) continue;
+            for (let i = 0; i < c._matArr.length; i++) {
+                if (c._matArr[i] !== c._origMatArr[i]) {
+                    edits.push({ colIdx: c.colIdx, faceIdx: i, matId: c._matArr[i] });
+                }
+            }
+        }
+        return edits;
+    }
+
+    function renderColEditorBar() {
+        if (!colEdBarEl) return;
+        const activeCols = getActiveCols();
+        if (!SCENE.isUnpackedSm || activeCols.length === 0) {
+            paintMode = false;
+            colEdBarEl.classList.add("hidden");
+            colEdBarEl.innerHTML = "";
+            return;
+        }
+        colEdBarEl.classList.remove("hidden");
+        colEdBarEl.innerHTML = "";
+
+        // Ensure matGroups & _matArr are initialized
+        const curIds = new Set();
+        for (const c of activeCols) {
+            if (!c.matGroups && (c._idxB64 || c._idxArr)) c.matGroups = buildColMatGroups(c);
+            for (const g of (c.matGroups || [])) curIds.add(g.matId);
+        }
+        const sortedCur = Array.from(curIds).sort((a, b) => a - b);
+        const colDefs = SCENE.collisionMaterials || {};
+        const matLabel = (id) => {
+            const d = colDefs[String(id)];
+            return "#" + id + (d && d.name ? (" " + d.name) : "");
+        };
+
+        const lbl = document.createElement("strong");
+        lbl.textContent = "COL Edit:";
+        colEdBarEl.appendChild(lbl);
+
+        const selFrom = document.createElement("select");
+        selFrom.title = "Existing material ID to replace";
+        for (const id of sortedCur) {
+            const opt = document.createElement("option");
+            opt.value = String(id);
+            opt.textContent = matLabel(id);
+            selFrom.appendChild(opt);
+        }
+        colEdBarEl.appendChild(selFrom);
+
+        const arr = document.createElement("span");
+        arr.textContent = "→";
+        colEdBarEl.appendChild(arr);
+
+        const selTo = document.createElement("select");
+        selTo.title = "Target MaterialManager ID (for Remap & Paint)";
+        const allKnownIds = Array.from(new Set([
+            ...sortedCur,
+            ...Object.keys(colDefs).map(Number).filter(Number.isFinite)
+        ])).sort((a, b) => a - b);
+        if (allKnownIds.length === 0) allKnownIds.push(0, 50, 52);
+        if (!allKnownIds.includes(paintMatId) && allKnownIds.length > 0) paintMatId = allKnownIds[0];
+        for (const id of allKnownIds) {
+            const opt = document.createElement("option");
+            opt.value = String(id);
+            opt.textContent = matLabel(id);
+            if (id === paintMatId) opt.selected = true;
+            selTo.appendChild(opt);
+        }
+        selTo.addEventListener("change", () => { paintMatId = parseInt(selTo.value, 10) || 0; });
+        colEdBarEl.appendChild(selTo);
+
+        const btnRemap = document.createElement("button");
+        btnRemap.className = "btn";
+        btnRemap.textContent = "Remap All";
+        btnRemap.title = "Replace all faces of the left material ID with the right material ID in active COL layer(s)";
+        btnRemap.addEventListener("click", () => {
+            const fromId = parseInt(selFrom.value, 10);
+            const toId = parseInt(selTo.value, 10);
+            if (!Number.isFinite(fromId) || !Number.isFinite(toId) || fromId === toId) return;
+            const batch = [];
+            for (const c of activeCols) {
+                if (!c._matArr) continue;
+                let changed = false;
+                for (let f = 0; f < c._matArr.length; f++) {
+                    if (c._matArr[f] === fromId) {
+                        batch.push({ colIdx: c.colIdx, faceIdx: f, oldMatId: fromId, newMatId: toId });
+                        c._matArr[f] = toId;
+                        changed = true;
+                    }
+                }
+                if (changed) c.matGroups = buildColMatGroups(c);
+            }
+            if (batch.length > 0) {
+                colUndoStack.push(batch);
+                colEdStatus = "Remapped " + batch.length + " face(s) (unsaved)";
+                updateFooter();
+                renderColEditorBar();
+                requestRender();
+            }
+        });
+        colEdBarEl.appendChild(btnRemap);
+
+        const btnPaint = document.createElement("button");
+        btnPaint.className = "btn" + (paintMode ? " active" : "");
+        btnPaint.textContent = paintMode ? "Paint: ON (Click Faces)" : "Paint Faces";
+        btnPaint.title = "Click any collision triangle in 3D to paint its Material ID";
+        btnPaint.addEventListener("click", () => {
+            paintMode = !paintMode;
+            canvas.style.cursor = paintMode ? "crosshair" : "";
+            renderColEditorBar();
+        });
+        colEdBarEl.appendChild(btnPaint);
+
+        if (colUndoStack.length > 0) {
+            const btnUndo = document.createElement("button");
+            btnUndo.className = "btn";
+            btnUndo.textContent = "Undo";
+            btnUndo.addEventListener("click", () => {
+                const batch = colUndoStack.pop();
+                if (!batch) return;
+                const touched = new Set();
+                for (let i = batch.length - 1; i >= 0; i--) {
+                    const it = batch[i];
+                    const c = gpuCols[it.colIdx];
+                    if (c && c._matArr && it.faceIdx < c._matArr.length) {
+                        c._matArr[it.faceIdx] = it.oldMatId;
+                        touched.add(c);
+                    }
+                }
+                for (const c of touched) c.matGroups = buildColMatGroups(c);
+                colEdStatus = "";
+                updateFooter();
+                renderColEditorBar();
+                requestRender();
+            });
+            colEdBarEl.appendChild(btnUndo);
+        }
+
+        const dirtyCount = countDirtyColFaces();
+        if (dirtyCount > 0) {
+            const btnSave = document.createElement("button");
+            btnSave.className = "btn primary";
+            btnSave.textContent = "Save .sm (" + dirtyCount + " face" + (dirtyCount > 1 ? "s" : "") + ")";
+            btnSave.title = "Surgically patch uint16 Material IDs into unpacked .sm file (preserves vertices & BSP tree)";
+            btnSave.addEventListener("click", () => {
+                const edits = collectDirtyColEdits();
+                if (edits.length === 0) return;
+                colEdStatus = "Saving .sm...";
+                renderColEditorBar();
+                vscode.postMessage({ type: "saveSmColMatIds", edits });
+            });
+            colEdBarEl.appendChild(btnSave);
+        }
+        if (colEdStatus) {
+            const st = document.createElement("span");
+            st.className = "status-msg";
+            st.textContent = colEdStatus;
+            colEdBarEl.appendChild(st);
+        }
+    }
+
+    function pickAndPaintColFace(clientX, clientY) {
+        if (!paintMode || !SCENE.isUnpackedSm || !lastMvp) return false;
+        const activeCols = getActiveCols();
+        if (activeCols.length === 0) return false;
+        const invMvp = mat4Invert(lastMvp);
+        if (!invMvp) return false;
+
+        const rect = canvas.getBoundingClientRect();
+        const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+        const ndcY = 1 - ((clientY - rect.top) / Math.max(1, rect.height)) * 2;
+        const unproject = (z) => {
+            const x = invMvp[0]*ndcX + invMvp[4]*ndcY + invMvp[8]*z + invMvp[12];
+            const y = invMvp[1]*ndcX + invMvp[5]*ndcY + invMvp[9]*z + invMvp[13];
+            const zz = invMvp[2]*ndcX + invMvp[6]*ndcY + invMvp[10]*z + invMvp[14];
+            const w = invMvp[3]*ndcX + invMvp[7]*ndcY + invMvp[11]*z + invMvp[15] || 1;
+            return [x / w, y / w, zz / w];
+        };
+        const p0 = unproject(-1);
+        const p1 = unproject(1);
+        let dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+        const dlen = Math.hypot(dx, dy, dz) || 1;
+        dx /= dlen; dy /= dlen; dz /= dlen;
+
+        let bestT = Infinity;
+        let bestCol = null;
+        let bestFace = -1;
+
+        for (const c of activeCols) {
+            if (!c.matGroups && (c._idxB64 || c._idxArr)) c.matGroups = buildColMatGroups(c);
+            const pos = c._posF32;
+            const idx = c._idxArr;
+            if (!pos || !idx) continue;
+            const triCount = Math.floor(idx.length / 3);
+            for (let t = 0; t < triCount; t++) {
+                if (isolatedColMatId !== null && c._matArr && c._matArr[t] !== isolatedColMatId) continue;
+                const a = idx[t * 3] * 3, b = idx[t * 3 + 2] * 3, cc = idx[t * 3 + 1] * 3;
+                const v0x = pos[a], v0y = pos[a + 1], v0z = pos[a + 2];
+                const e1x = pos[b] - v0x, e1y = pos[b + 1] - v0y, e1z = pos[b + 2] - v0z;
+                const e2x = pos[cc] - v0x, e2y = pos[cc + 1] - v0y, e2z = pos[cc + 2] - v0z;
+                const px = dy * e2z - dz * e2y;
+                const py = dz * e2x - dx * e2z;
+                const pz = dx * e2y - dy * e2x;
+                const det = e1x * px + e1y * py + e1z * pz;
+                if (Math.abs(det) < 1e-7) continue;
+                const invDet = 1.0 / det;
+                const tx = p0[0] - v0x, ty = p0[1] - v0y, tz = p0[2] - v0z;
+                const u = (tx * px + ty * py + tz * pz) * invDet;
+                if (u < 0 || u > 1) continue;
+                const qx = ty * e1z - tz * e1y;
+                const qy = tz * e1x - tx * e1z;
+                const qz = tx * e1y - ty * e1x;
+                const v = (dx * qx + dy * qy + dz * qz) * invDet;
+                if (v < 0 || u + v > 1) continue;
+                const dist = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+                if (dist > 0 && dist < bestT) {
+                    bestT = dist;
+                    bestCol = c;
+                    bestFace = t;
+                }
+            }
+        }
+        if (!bestCol || bestFace < 0 || !bestCol._matArr) return false;
+        const oldId = bestCol._matArr[bestFace];
+        if (oldId === paintMatId) return true;
+        bestCol._matArr[bestFace] = paintMatId;
+        colUndoStack.push([{ colIdx: bestCol.colIdx, faceIdx: bestFace, oldMatId: oldId, newMatId: paintMatId }]);
+        bestCol.matGroups = buildColMatGroups(bestCol);
+        colEdStatus = "Painted face #" + bestFace + " -> #" + paintMatId;
+        updateFooter();
+        renderColEditorBar();
+        requestRender();
+        return true;
+    }
+
+    function renderRsMatInspector() {
+        if (!matInspectorEl) return;
+        const lod = activeLodIdx >= 0 ? gpuLods[activeLodIdx] : null;
+        const mat = (lod && inspectedRsMatName) ? lod.materials.find((m) => m.name === inspectedRsMatName) : null;
+        if (!mat) {
+            matInspectorEl.classList.add("hidden");
+            matInspectorEl.innerHTML = "";
+            return;
+        }
+        matInspectorEl.classList.remove("hidden");
+        const rs = mat.rsMat || {};
+        const diff = mat.diffuse || [0.76, 0.78, 0.82];
+        const diffHex = "#" + diff.map((v) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, "0")).join("");
+        matInspectorEl.innerHTML = "";
+
+        const hdr = document.createElement("div");
+        hdr.className = "mat-insp-hdr";
+        const title = document.createElement("span");
+        title.textContent = "Material: " + (mat.name || "(unnamed)");
+        const closeBtn = document.createElement("button");
+        closeBtn.className = "btn";
+        closeBtn.style.cssText = "padding:0 6px;font-size:10px";
+        closeBtn.textContent = "×";
+        closeBtn.addEventListener("click", () => { inspectedRsMatName = null; rsEdStatus = ""; renderRsMatInspector(); updateFooter(); });
+        hdr.appendChild(title);
+        hdr.appendChild(closeBtn);
+        matInspectorEl.appendChild(hdr);
+
+        const addRow = (k, v, swatch) => {
+            const r = document.createElement("div");
+            r.className = "mat-insp-row";
+            const sk = document.createElement("span"); sk.textContent = k;
+            const sv = document.createElement("code");
+            if (swatch) {
+                const sw = document.createElement("span");
+                sw.style.cssText = "display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle;border:1px solid rgba(255,255,255,0.35);background:" + swatch;
+                sv.appendChild(sw);
+            }
+            sv.appendChild(document.createTextNode(v));
+            r.appendChild(sk); r.appendChild(sv);
+            matInspectorEl.appendChild(r);
+        };
+        addRow("Geometry", mat.numTriangles + " tris · " + mat.numVertices + " verts");
+
+        if (!SCENE.isUnpackedRs) {
+            addRow("Texture", rs.texture || "(none)");
+            addRow("Diffuse", diff.map((x) => x.toFixed(2)).join(" "), diffHex);
+            addRow("Flags", "lit=" + (mat.unlit ? "false" : "true") + " · transp=" + Boolean(mat.transparent) + " · 2sided=" + Boolean(rs.twosided));
+            if (mat.alphaCut > 0) addRow("AlphaTestRef", String(mat.alphaCut));
+            const ro = document.createElement("div");
+            ro.className = "status-msg";
+            ro.style.marginTop = "6px";
+            ro.textContent = "Read-only (packed .rfa or no unpacked .rs found)";
+            matInspectorEl.appendChild(ro);
+            return;
+        }
+
+        // Editable .rs Material Inspector (unpacked .rs on disk!)
+        const mkRow = (labelText, el) => {
+            const r = document.createElement("div");
+            r.className = "mat-insp-row";
+            const sk = document.createElement("span"); sk.textContent = labelText;
+            r.appendChild(sk);
+            r.appendChild(el);
+            matInspectorEl.appendChild(r);
+        };
+
+        const texInp = document.createElement("input");
+        texInp.type = "text";
+        texInp.style.width = "175px";
+        texInp.value = rs.texture || "";
+        mkRow("Texture", texInp);
+
+        const colInp = document.createElement("input");
+        colInp.type = "color";
+        colInp.value = diffHex;
+        colInp.addEventListener("input", () => {
+            const h = colInp.value;
+            mat.diffuse = [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
+            requestRender();
+        });
+        mkRow("Diffuse", colInp);
+
+        const flagsWrap = document.createElement("span");
+        flagsWrap.style.cssText = "display:inline-flex;gap:8px;align-items:center";
+        const mkChk = (txt, checked, onChange) => {
+            const l = document.createElement("label");
+            l.style.cssText = "display:inline-flex;align-items:center;gap:3px;cursor:pointer";
+            const c = document.createElement("input");
+            c.type = "checkbox"; c.checked = checked;
+            c.addEventListener("change", () => { onChange(c.checked); requestRender(); });
+            l.appendChild(c); l.appendChild(document.createTextNode(txt));
+            return { l, c };
+        };
+        const chkLit = mkChk("Lit", !mat.unlit, (v) => { mat.unlit = !v; });
+        const chkTr = mkChk("Transp", Boolean(mat.transparent), (v) => { mat.transparent = v; });
+        const chk2s = mkChk("2Sided", Boolean(rs.twosided), (v) => { rs.twosided = v; });
+        flagsWrap.appendChild(chkLit.l); flagsWrap.appendChild(chkTr.l); flagsWrap.appendChild(chk2s.l);
+        mkRow("Flags", flagsWrap);
+
+        const alphaInp = document.createElement("input");
+        alphaInp.type = "number";
+        alphaInp.min = "0"; alphaInp.max = "1"; alphaInp.step = "0.05";
+        alphaInp.style.width = "64px";
+        alphaInp.value = String(mat.alphaCut || 0);
+        alphaInp.addEventListener("input", () => {
+            mat.alphaCut = Math.max(0, Math.min(1, parseFloat(alphaInp.value) || 0));
+            requestRender();
+        });
+        mkRow("AlphaCut", alphaInp);
+
+        const acts = document.createElement("div");
+        acts.className = "mat-insp-acts";
+        const btnApply = document.createElement("button");
+        btnApply.className = "btn primary";
+        btnApply.textContent = "Apply to .rs";
+        btnApply.title = "Save edits to unpacked .rs via VS Code WorkspaceEdit (supports Ctrl+Z)";
+        btnApply.addEventListener("click", () => {
+            rsEdStatus = "Saving .rs...";
+            renderRsMatInspector();
+            vscode.postMessage({
+                type: "saveRsMaterial",
+                subshaderName: mat.name,
+                updates: {
+                    texture: texInp.value,
+                    diffuse: mat.diffuse,
+                    lighting: !mat.unlit,
+                    transparent: Boolean(mat.transparent),
+                    twosided: Boolean(rs.twosided),
+                    alphaTestRef: Math.max(0, Math.min(1, parseFloat(alphaInp.value) || 0))
+                }
+            });
+        });
+        acts.appendChild(btnApply);
+        if (rsEdStatus) {
+            const st = document.createElement("span");
+            st.className = "status-msg";
+            st.textContent = rsEdStatus;
+            acts.appendChild(st);
+        }
+        matInspectorEl.appendChild(acts);
+    }
 
     function updateFooter() {
-        const lod = gpuLods[activeLodIdx];
+        const lod = activeLodIdx >= 0 ? gpuLods[activeLodIdx] : null;
+        const activeCols = getActiveCols();
         const d = SCENE.dimensions || [0, 0, 0];
         const dimStr = d.map((v) => v.toFixed(2) + "m").join(" × ");
         const vCnt = lod ? lod.totalVertices.toLocaleString() : "0";
         const tCnt = lod ? lod.totalTriangles.toLocaleString() : "0";
-        const cStr = gpuCols.length > 0 ? (" · " + gpuCols.length + " COL") : "";
-        statsEl.textContent = (lod ? lod.label : "Mesh") + " · " + vCnt + " verts · " + tCnt + " tris · " + dimStr + cStr;
+        const colLbl = activeColMode === "-1"
+            ? (gpuCols.length > 0 ? (" · " + gpuCols.length + " COL") : "")
+            : (activeColMode === "all" ? (" · COL All (" + gpuCols.length + ")") : (" · COL " + activeColMode));
+        statsEl.textContent = (lod ? (lod.label + " · " + vCnt + " verts · " + tCnt + " tris") : "Mesh Off") + " · " + dimStr + colLbl;
 
         matPillsEl.innerHTML = "";
-        if (showCol && gpuCols.length > 0) {
+        if (activeCols.length > 0) {
             const agg = new Map();
-            for (const c of gpuCols) {
+            for (const c of activeCols) {
                 if (!c.matGroups && c._idxB64) c.matGroups = buildColMatGroups(c);
                 for (const g of (c.matGroups || [])) {
                     const prev = agg.get(g.matId) || { triCount: 0, color: g.color };
@@ -680,30 +1216,50 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
                     agg.set(g.matId, prev);
                 }
             }
+            if (isolatedColMatId !== null && !agg.has(isolatedColMatId)) isolatedColMatId = null;
             const colDefs = SCENE.collisionMaterials || {};
             for (const [mid, info] of Array.from(agg.entries()).sort((a, b) => a[0] - b[0])) {
                 const def = colDefs[String(mid)];
                 const sp = document.createElement("span");
-                sp.className = "mat-pill";
+                sp.className = "mat-pill" + (isolatedColMatId === mid ? " active-pill" : "");
                 sp.style.borderColor = rgbCss(info.color);
                 const dot = document.createElement("span");
-                dot.style.cssText = "display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:middle;background:" + rgbCss(info.color);
+                dot.style.cssText = "display:inline-block;width:8px;height:8px;border-radius:50%;background:" + rgbCss(info.color);
                 sp.appendChild(dot);
                 const label = def && def.name ? ("COL #" + mid + " " + def.name) : ("COL #" + mid);
                 sp.appendChild(document.createTextNode(label + " (" + info.triCount + "t)"));
-                sp.title = def
+                sp.title = (def
                     ? ("MaterialManager ID " + mid + ": " + def.name + " (AttGroup " + def.attGroup + ", DefGroup " + def.defGroup + ", Dmg " + def.damage + ")")
-                    : ("Collision Material ID " + mid);
+                    : ("Collision Material ID " + mid)) + "\\nClick to isolate/highlight in 3D";
+                sp.addEventListener("click", () => {
+                    isolatedColMatId = (isolatedColMatId === mid) ? null : mid;
+                    updateFooter();
+                    requestRender();
+                });
+                const mtxBtn = document.createElement("button");
+                mtxBtn.className = "pill-act";
+                mtxBtn.textContent = "⊞";
+                mtxBtn.title = "Inspect Material #" + mid + " in Game.rfa Damage Matrix";
+                mtxBtn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    vscode.postMessage({ type: "openMaterialMatrix", matId: mid });
+                });
+                sp.appendChild(mtxBtn);
                 matPillsEl.appendChild(sp);
             }
         } else if (lod) {
             for (const m of lod.materials) {
                 const sp = document.createElement("span");
-                sp.className = "mat-pill " + (m.glTex ? "has-tex" : "no-tex");
+                sp.className = "mat-pill " + (m.glTex ? "has-tex" : "no-tex") + (inspectedRsMatName === m.name ? " active-pill" : "");
                 sp.textContent = (m.name || "material") + " (" + m.numTriangles + "t)";
-                sp.title = m.rsMat && m.rsMat.texture
+                sp.title = (m.rsMat && m.rsMat.texture
                     ? (m.glTex ? ("Texture loaded: " + m.rsMat.texture) : ("Texture not resolved: " + m.rsMat.texture))
-                    : "No .rs texture bound";
+                    : "No .rs texture bound") + "\\nClick to inspect .rs material properties";
+                sp.addEventListener("click", () => {
+                    inspectedRsMatName = (inspectedRsMatName === m.name) ? null : m.name;
+                    renderRsMatInspector();
+                    updateFooter();
+                });
                 matPillsEl.appendChild(sp);
             }
         }
@@ -739,6 +1295,7 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         const near = Math.max(0.01, camDist * 0.01);
         const far = Math.max(200, camDist * 20 + SCENE.radius * 8);
         const mvp = mat4Mul(mat4Perspective(0.82, aspect, near, far), mat4LookAt(eye, camTarget, [0, 1, 0]));
+        lastMvp = mvp;
 
         // 1. Floor Grid
         if (showGrid) {
@@ -756,8 +1313,10 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         }
 
         // 2. Active LOD Solid / Textured Mesh
-        const lod = gpuLods[activeLodIdx];
-        if (showMesh && lod) {
+        const lod = activeLodIdx >= 0 ? gpuLods[activeLodIdx] : null;
+        const activeCols = getActiveCols();
+        const showMesh = Boolean(lod);
+        if (showMesh) {
             gl.useProgram(meshProg);
             const locPos = gl.getAttribLocation(meshProg, "aPos");
             const locNorm = gl.getAttribLocation(meshProg, "aNorm");
@@ -765,7 +1324,7 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, "uMvp"), false, mvp);
             gl.uniform1i(gl.getUniformLocation(meshProg, "uMode"), shadeMode);
             gl.uniform1i(gl.getUniformLocation(meshProg, "uTex"), 0);
-            if (showCol && gpuCols.length > 0) {
+            if (activeCols.length > 0) {
                 gl.enable(gl.POLYGON_OFFSET_FILL);
                 gl.polygonOffset(2.0, 2.0);
             }
@@ -838,8 +1397,8 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             }
         }
 
-        // 4. Optional Collision Mesh Shaded Faces + Subtle Edge Creases (per-material-ID colors)
-        if (showCol && gpuCols.length > 0) {
+        // 4. Optional Collision Mesh Shaded Faces + Subtle Edge Creases (per-material-ID colors & isolation)
+        if (activeCols.length > 0) {
             const colOpaque = !showMesh;
             const faceAlpha = colOpaque ? 1.0 : 0.62;
             gl.useProgram(colFaceProg);
@@ -849,19 +1408,21 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             gl.uniformMatrix4fv(gl.getUniformLocation(colFaceProg, "uMvp"), false, mvp);
             gl.enable(gl.POLYGON_OFFSET_FILL);
             gl.polygonOffset(1.0, 1.0);
-            if (colOpaque) {
+            if (colOpaque && isolatedColMatId === null) {
                 gl.disable(gl.BLEND);
                 gl.depthMask(true);
             } else {
                 gl.enable(gl.BLEND);
                 gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-                gl.depthMask(false);
+                gl.depthMask(colOpaque);
             }
-            for (const c of gpuCols) {
+            for (const c of activeCols) {
                 if (!c.matGroups && c._idxB64) c.matGroups = buildColMatGroups(c);
                 for (const g of (c.matGroups || [])) {
                     if (!g.facePosBuf || g.faceVertCount === 0) continue;
-                    gl.uniform4f(fCol, g.color[0], g.color[1], g.color[2], faceAlpha);
+                    if (isolatedColMatId !== null && g.matId !== isolatedColMatId) continue;
+                    const a = isolatedColMatId !== null ? 0.95 : faceAlpha;
+                    gl.uniform4f(fCol, g.color[0], g.color[1], g.color[2], a);
                     gl.bindBuffer(gl.ARRAY_BUFFER, g.facePosBuf);
                     gl.enableVertexAttribArray(fPos);
                     gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
@@ -875,20 +1436,22 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             gl.depthMask(true);
             if (fNorm >= 0) gl.disableVertexAttribArray(fNorm);
 
-            // Subtle crease lines over collision faces so facet boundaries remain readable
+            // Subtle crease lines over collision faces (and faint ghost wireframes for non-isolated mats)
             gl.useProgram(lineProg);
             const lPos = gl.getAttribLocation(lineProg, "aPos");
             const lCol = gl.getUniformLocation(lineProg, "uColor");
             gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, "uMvp"), false, mvp);
             gl.enable(gl.BLEND);
             gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-            for (const c of gpuCols) {
+            for (const c of activeCols) {
                 gl.bindBuffer(gl.ARRAY_BUFFER, c.posBuf);
                 gl.enableVertexAttribArray(lPos);
                 gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
                 for (const g of (c.matGroups || [])) {
                     if (!g.wireIdx || g.wireIdx.count === 0) continue;
-                    if (colOpaque) {
+                    if (isolatedColMatId !== null && g.matId !== isolatedColMatId) {
+                        gl.uniform4f(lCol, 0.75, 0.8, 0.9, 0.14);
+                    } else if (colOpaque) {
                         gl.uniform4f(lCol, 0.05, 0.07, 0.1, 0.36);
                     } else {
                         gl.uniform4f(lCol, g.color[0], g.color[1], g.color[2], 0.55);
@@ -920,17 +1483,18 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         }
     }
 
-    // --- Pointer Orbit / Pan / Zoom ---
+    // --- Pointer Orbit / Pan / Zoom (+ Click-to-Paint COL faces when Paint Mode is ON) ---
     let dragging = false;
     let dragMode = "orbit";
     let lastX = 0, lastY = 0;
+    let downX = 0, downY = 0;
 
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     canvas.addEventListener("pointerdown", (e) => {
         dragging = true;
         dragMode = (e.button === 2 || e.shiftKey) ? "pan" : "orbit";
-        lastX = e.clientX;
-        lastY = e.clientY;
+        lastX = downX = e.clientX;
+        lastY = downY = e.clientY;
         canvas.setPointerCapture(e.pointerId);
     });
     canvas.addEventListener("pointermove", (e) => {
@@ -954,7 +1518,13 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         }
         requestRender();
     });
-    canvas.addEventListener("pointerup", () => { dragging = false; });
+    canvas.addEventListener("pointerup", (e) => {
+        const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+        dragging = false;
+        if (paintMode && e.button === 0 && moved < 4) {
+            pickAndPaintColFace(e.clientX, e.clientY);
+        }
+    });
     canvas.addEventListener("pointercancel", () => { dragging = false; });
     canvas.addEventListener("wheel", (e) => {
         e.preventDefault();
@@ -977,12 +1547,46 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             requestRender();
         });
     }
-    const meshBtn = document.getElementById("btn-mesh");
-    if (meshBtn) meshBtn.addEventListener("click", () => { showMesh = !showMesh; meshBtn.classList.toggle("active", showMesh); requestRender(); });
     const wireBtn = document.getElementById("btn-wire");
     if (wireBtn) wireBtn.addEventListener("click", () => { showWire = !showWire; wireBtn.classList.toggle("active", showWire); requestRender(); });
-    const colBtn = document.getElementById("btn-col");
-    if (colBtn) colBtn.addEventListener("click", () => { showCol = !showCol; colBtn.classList.toggle("active", showCol); updateFooter(); requestRender(); });
+    for (const cb of document.querySelectorAll("button[data-col]")) {
+        cb.addEventListener("click", () => {
+            const val = cb.getAttribute("data-col");
+            if (gpuCols.length === 1) {
+                activeColMode = (activeColMode === "0") ? "-1" : "0";
+                cb.classList.toggle("active", activeColMode === "0");
+            } else {
+                for (const o of document.querySelectorAll("button[data-col]")) o.classList.remove("active");
+                cb.classList.add("active");
+                activeColMode = val || "-1";
+            }
+            isolatedColMatId = null;
+            colEdStatus = "";
+            updateFooter();
+            renderColEditorBar();
+            requestRender();
+        });
+    }
+
+    window.addEventListener("message", (ev) => {
+        const msg = ev.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "saveRsResult") {
+            rsEdStatus = msg.ok ? "Saved to .rs!" : ("Error: " + (msg.error || "save failed"));
+            renderRsMatInspector();
+        } else if (msg.type === "saveSmResult") {
+            if (msg.ok) {
+                for (const c of gpuCols) {
+                    if (c._matArr) c._origMatArr = new Uint16Array(c._matArr);
+                }
+                colUndoStack.length = 0;
+                colEdStatus = "Saved " + (msg.patchedFaces || 0) + " face(s) to .sm!";
+            } else {
+                colEdStatus = "Error: " + (msg.error || "save failed");
+            }
+            renderColEditorBar();
+        }
+    });
     const bboxBtn = document.getElementById("btn-bbox");
     if (bboxBtn) bboxBtn.addEventListener("click", () => { showBbox = !showBbox; bboxBtn.classList.toggle("active", showBbox); requestRender(); });
     const gridBtn = document.getElementById("btn-grid");
@@ -996,7 +1600,10 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         lb.addEventListener("click", () => {
             for (const o of document.querySelectorAll("button[data-lod]")) o.classList.remove("active");
             lb.classList.add("active");
-            activeLodIdx = Number(lb.getAttribute("data-lod")) || 0;
+            const v = parseInt(lb.getAttribute("data-lod"), 10);
+            activeLodIdx = Number.isFinite(v) ? v : -1;
+            inspectedRsMatName = null;
+            renderRsMatInspector();
             updateFooter();
             requestRender();
         });

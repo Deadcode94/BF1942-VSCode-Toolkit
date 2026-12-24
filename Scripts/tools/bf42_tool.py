@@ -4053,6 +4053,11 @@ def main() -> int:
     p_rfa_read.add_argument("internal_path", help="Internal relative path inside the .rfa archive.")
     p_rfa_read.add_argument("--base64", action="store_true", dest="as_base64", help="Emit raw binary member as base64.")
 
+    p_rfa_read_batch = subparsers.add_parser("rfa-read-batch", help="Extract multiple text files from a .rfa archive in a single JSON payload.")
+    p_rfa_read_batch.add_argument("archive", type=Path, help="Path to .rfa file.")
+    p_rfa_read_batch.add_argument("--prefix", type=str, default="", help="Optional case-insensitive path prefix filter (e.g. bf1942/game/).")
+    p_rfa_read_batch.add_argument("--ext", type=str, action="append", default=[], help="Optional extension filter(s) (e.g. .con).")
+
     p_rfa_diff = subparsers.add_parser("rfa-diff", help="Byte-hash an unpacked directory against a base .rfa (+ _00x.rfa) stack for delta patching.")
     p_rfa_diff.add_argument("source_dir", type=Path, help="Unpacked directory on disk.")
     p_rfa_diff.add_argument("--base-rfa", type=Path, action="append", required=True, help="Base .rfa and existing _00x.rfa patch archive(s) (repeatable).")
@@ -4176,6 +4181,32 @@ def main() -> int:
                 sys.stdout.write(txt.replace("\r\n", "\n"))
         except RfaBridgeError as exc:
             print(f"[{exc.code}] {exc.message}", file=sys.stderr)
+            return 2
+        return 0
+
+    if args.command == "rfa-read-batch":
+        try:
+            entries = bridge.list_entries(args.archive)
+            pref = str(args.prefix or "").replace("\\", "/").lstrip("/").lower()
+            exts = tuple(e.lower() if e.startswith(".") else ("." + e.lower()) for e in (args.ext or []))
+            wanted: List[str] = []
+            for e in entries:
+                ep = str(e.get("path", "")).replace("\\", "/").lstrip("/")
+                epl = ep.lower()
+                if pref and not epl.startswith(pref):
+                    continue
+                if exts and not epl.endswith(exts):
+                    continue
+                wanted.append(ep)
+            files_map = bridge.read_files_batch(args.archive, wanted) if wanted else {}
+            print(json.dumps({
+                "ok": True,
+                "archive": str(args.archive.resolve()),
+                "count": len(files_map),
+                "files": files_map,
+            }, separators=(",", ":")))
+        except RfaBridgeError as exc:
+            print(json.dumps({"ok": False, "code": exc.code, "error": exc.message}))
             return 2
         return 0
 
