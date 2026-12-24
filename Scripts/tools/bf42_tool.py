@@ -822,8 +822,11 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
         elif cls_name == "ai" and method_name == "addsaistrategy" and len(args) >= 2:
             ai_strat_refs.append([args[1].lower(), line_no])
 
-        elif cls_name == "materialmanager" and method_name in ("seteffecttemplate", "createeffect") and len(args) >= 1:
-            mat_eff_refs.append([args[0].lower(), line_no])
+        elif cls_name == "materialmanager":
+            if method_name == "seteffecttemplate" and len(args) >= 1:
+                mat_eff_refs.append([args[0].lower(), line_no])
+            elif method_name == "setcell" and len(args) >= 3:
+                mat_eff_refs.append([args[2].lower(), line_no])
 
     out: Dict[str, Any] = {}
     if objs:
@@ -2250,8 +2253,11 @@ class BF42Analyzer:
             elif cls_name == "ai" and method_name == "addsaistrategy" and len(args) >= 2:
                 self.ai_strategy_refs.append((args[1].lower(), line_no, abs_str, rfa_str, rfa_mem))
 
-            elif cls_name == "materialmanager" and method_name in ("seteffecttemplate", "createeffect") and len(args) >= 1:
-                self.material_effect_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
+            elif cls_name == "materialmanager":
+                if method_name == "seteffecttemplate" and len(args) >= 1:
+                    self.material_effect_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
+                elif method_name == "setcell" and len(args) >= 3:
+                    self.material_effect_refs.append((args[2].lower(), line_no, abs_str, rfa_str, rfa_mem))
 
             elif cls_name == "game" and method_name == "setkit" and len(args) >= 3:
                 if layer in ("LEVEL", "FILE"):

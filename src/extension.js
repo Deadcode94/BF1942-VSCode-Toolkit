@@ -285,6 +285,18 @@ const DEV_DEBUG_COMMANDS = new Set([
  * Identify engine dev/debug/editor console commands so autocomplete & hover
  * can style them distinctly without blocking users who need them.
  */
+function isBfvOnlyDoc(doc) {
+    if (!doc || typeof doc !== "object" || doc.engine === true) return false;
+    const desc = String(doc.description || "");
+    return /exclusively in \*?Battlefield Vietnam\*?|\*\[Vietnam\]\*/i.test(desc);
+}
+
+function isObsoleteDoc(doc) {
+    if (!doc || typeof doc !== "object" || doc.engine === true) return false;
+    const desc = String(doc.description || "");
+    return /^\s*\*\*(?:OBSOLETE|DEPRECATED)!\*\*/i.test(desc);
+}
+
 function isDevDebugCommand(clsName, propName) {
     const clsLower = String(clsName || "").toLowerCase();
     if (DEV_DEBUG_CLASSES.has(clsLower)) {
@@ -318,7 +330,11 @@ function resolveConHover(docs, lineText, charIndex, activeTemplateCtx) {
                     : `\`${propDoc.usage}\``;
                 const parts = [header];
 
-                if (isDevDebugCommand(propDoc.class, propDoc.name)) {
+                if (isBfvOnlyDoc(propDoc)) {
+                    parts.push("> **Warning (Battlefield Vietnam only):** This command is not supported in BF1942 (Refractor 1).");
+                } else if (isObsoleteDoc(propDoc)) {
+                    parts.push("> **Warning (Obsolete/Deprecated):** This legacy command has no effect in retail BF1942.exe.");
+                } else if (isDevDebugCommand(propDoc.class, propDoc.name)) {
                     parts.push("> **Dev/Debug Command:** Engine console or editor/debugging tool — rarely used in shipping map scripts.");
                 }
 
@@ -368,7 +384,10 @@ function resolveConHover(docs, lineText, charIndex, activeTemplateCtx) {
         if (charIndex >= typeStart && charIndex <= typeEnd) {
             const typeDoc = docs.types && docs.types[createMatch[2].toLowerCase()];
             if (typeDoc) {
-                const md = `**${typeDoc.class} Type: \`${typeDoc.name}\`**\n\n${typeDoc.description}`;
+                const warn = isBfvOnlyDoc(typeDoc)
+                    ? "\n\n> **Warning (Battlefield Vietnam only):** This type is not supported in BF1942 (Refractor 1)."
+                    : "";
+                const md = `**${typeDoc.class} Type: \`${typeDoc.name}\`**${warn}\n\n${typeDoc.description}`;
                 return { markdown: md, start: typeStart, end: typeEnd };
             }
         }
@@ -518,7 +537,6 @@ const CORE_CLASS_META = {
     aicheats: { label: "aiCheats", category: "ai", tier: "1" },
     aitools: { label: "aITools", category: "ai", tier: "1" },
     soldier: { label: "Soldier", category: "gameplay", tier: "1" },
-    musicmanager: { label: "MusicManager", category: "audio", tier: "1" },
     filemanager: { label: "FileManager", category: "engine", tier: "1" },
     resourcemanager: { label: "ResourceManager", category: "engine", tier: "1" },
     objectgrid: { label: "ObjectGrid", category: "engine", tier: "1" },
@@ -548,6 +566,9 @@ function getBaseClassCatalog(docs) {
     const byLower = new Map();
     for (const key of Object.keys(docs.properties)) {
         const pdoc = docs.properties[key];
+        if (!pdoc || isBfvOnlyDoc(pdoc) || isObsoleteDoc(pdoc)) {
+            continue;
+        }
         const rawCls = String((pdoc && pdoc.class) || key.split(".")[0] || "").split(".")[0];
         if (!rawCls) {
             continue;
@@ -657,6 +678,9 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx, conSnippets)
         const seenSubNamespaces = new Set();
         for (const key of Object.keys(docs.properties || {})) {
             const pdoc = docs.properties[key];
+            if (!pdoc || isBfvOnlyDoc(pdoc) || isObsoleteDoc(pdoc)) {
+                continue;
+            }
             const pClsLower = String(pdoc.class || "").toLowerCase();
             if (pClsLower !== clsLower) {
                 // Also suggest sub-namespaces (e.g. `light.` after `rayTracer.`, `geometry.` after `object.`)
@@ -768,7 +792,7 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx, conSnippets)
         const clsLower = createMatch[1].toLowerCase();
         const items = [];
         for (const tdoc of Object.values(docs.types || {})) {
-            if (tdoc.class.toLowerCase() !== clsLower) {
+            if (!tdoc || isBfvOnlyDoc(tdoc) || tdoc.class.toLowerCase() !== clsLower) {
                 continue;
             }
             items.push({

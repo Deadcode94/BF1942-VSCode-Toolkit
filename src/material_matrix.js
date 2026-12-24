@@ -209,6 +209,22 @@ function parseMaterialManagerVfs(fileMap) {
                 curDef = parseInt(m[1], 10);
                 continue;
             }
+            if (curAtt !== null && (m = /^MaterialManager\.setCell\s+(\d+)\s+([+-]?\d*\.?\d+)(?:\s+(\S+))?/i.exec(raw))) {
+                const cellDef = parseInt(m[1], 10);
+                curDef = cellDef;
+                const r = getOrCreateRule(curAtt, cellDef, fileRec, lineNo, sectionLabel);
+                if (r.damageMod !== null) r.overrides++;
+                r.damageMod = parseFloat(m[2]);
+                if (m[3]) r.effectTemplate = m[3];
+                r.sourceFile = fileRec.relPath;
+                r.sourceLine = lineNo;
+                r.absPath = fileRec.absPath || "";
+                r.rfaPath = fileRec.rfaPath || "";
+                r.rfaMember = fileRec.rfaMember || "";
+                r.layer = fileRec.layer || "";
+                if (sectionLabel) r.section = sectionLabel;
+                continue;
+            }
             if (curAtt !== null && curDef !== null) {
                 if ((m = /^MaterialManager\.damageMod\s+([+-]?\d*\.?\d+)/i.exec(raw))) {
                     const r = getOrCreateRule(curAtt, curDef, fileRec, lineNo, sectionLabel);
@@ -223,7 +239,7 @@ function parseMaterialManagerVfs(fileMap) {
                     if (sectionLabel) r.section = sectionLabel;
                     continue;
                 }
-                if ((m = /^MaterialManager\.(?:setEffectTemplate|createEffect)\s+(\S+)/i.exec(raw))) {
+                if ((m = /^MaterialManager\.setEffectTemplate\s+(\S+)/i.exec(raw))) {
                     const r = getOrCreateRule(curAtt, curDef, fileRec, lineNo, sectionLabel);
                     r.effectTemplate = m[1];
                     if (r.damageMod === null) {
@@ -234,11 +250,6 @@ function parseMaterialManagerVfs(fileMap) {
                         r.rfaMember = fileRec.rfaMember || "";
                         r.layer = fileRec.layer || "";
                     }
-                    continue;
-                }
-                if ((m = /^MaterialManager\.setSoundTemplate\s+(\S+)/i.exec(raw))) {
-                    const r = getOrCreateRule(curAtt, curDef, fileRec, lineNo, sectionLabel);
-                    r.soundTemplate = m[1];
                     continue;
                 }
             }
