@@ -249,3 +249,50 @@ When a line like `ObjectTemplate.setTorque 5` or `GeometryTemplate.file myMesh` 
    - Parse string arguments [vtable+0x50] -> call invoke() [vtable+0x48] -> format return [vtable+0x4C].
    - If line had `-> v_target`, store return value into `v_target` (auto-creating if absent).
 ```
+
+---
+
+## 4. `EntryPoint` Geometry & 1:1 Meter World Scale (`BF1942.exe` Proof)
+
+Disassembly of retail `BF1942.exe` confirms both the shape of `EntryPoint.setEntryRadius` and the engine's world unit scale:
+
+- **Storage:** `ObjectTemplate.setEntryRadius <float>` writes the raw float directly to `EntryPointTemplate + 0x1e4` (`VA 0x0051b8f0`) with no hidden scale multiplier.
+- **3D Sphere Check (Not a 2D Cylinder):** Interaction checks test the full 3D Euclidean distance from the soldier to the transformed `EntryPoint` world pivot (`Vec3::lengthSquared <= r²` at `VA 0x005462ff` and `Vec3::distance3D <= r` at `VA 0x00546485` / `0x005465b8`).
+- **1.0 Engine Unit = 1.0 Meter:** StandardMesh (`.sm`) vertex coordinates, `ObjectTemplate.setPosition`, and `ObjectTemplate.setEntryRadius` all share the exact same **1.0 = 1 meter** metric scale (empirically verified against `Willy`, `Kubelwagen`, `Sherman`, `Spitfire`, and `B17` mesh bounding boxes).
+
+---
+
+## 5. StandardMesh (`.sm`) Collision Layers & BSP Dual-`materialID` Invariant
+
+Each `.sm` collision block (`COL 0`, `COL 1`, ...) encodes **both** a triangle face table and an immediately following binary space partitioning (`sm_bsp`) acceleration tree:
+
+- **Layer Roles:**
+  - **`COL 0`** — Projectile / weapon hitmesh (high-detail armor zones mapped to `MaterialManager` IDs in `Game.rfa`).
+  - **`COL 1`** — Physics / movement collision hull (simplified convex/low-poly hull for vehicle/soldier world collisions).
+- **Dual-`materialID` Binary Layout:**
+  1. `faces[numFaces]`: 8-byte face records storing `(v0: u16, v1: u16, v2: u16, materialID: u16)` (`materialID` at byte offset `+6`).
+  2. `sm_bsp`: starts with `(totalFaceListCount: u32, numBspNodes: u32, bspNumFaces: u32)`, followed by `bspNumFaces × 32`-byte `faceNormals` records where each record stores `(nx, ny, nz, d, ...)` **and a mirrored `u32 materialID` at byte offset `+28`**, followed by recursive AABB `sm_bsp_node` tree nodes.
+- **Safe Editing Rule:**
+  - **Remapping `materialID`s in-place** does **not** require rebuilding the BSP tree, **provided BOTH `faces[i].materialID` (`u16`) and `bsp.faceNormals[i].materialID` (`u32` @ `+28`) are updated together**. Updating only `faces[]` leaves projectile raycasts reading the stale `materialID` from `sm_bsp.faceNormals[]`.
+  - **Moving, adding, or deleting collision vertices/triangles** invalidates plane equations and AABB bounds and **requires rebuilding the BSP tree** (e.g., via `makeBsp.exe` or an equivalent BSP builder).
+- **Damage & FX Resolution:** Material IDs resolve through `Game.rfa` (`Bf1942/Game/damage_system/*.con` and `MaterialManager.defineMaterial` / `setCell` / `setEffectTemplate`).
+
+---
+
+## 6. Command Provenance, Autocomplete Filtering & Validator Alignment
+
+Because the official BF1942 MDT HTML docs (`MDTDOC/Confiles/`) contain several inaccuracies — including ~70 genuine BF1942 commands falsely tagged as Battlefield Vietnam-only (e.g. `Game.EnableFreeCamera`, `ObjectTemplate.torque`), broken/removed pre-release commands, and typos (e.g. `ObjectTemplate.setAmomBarPosX/Y`) — the toolkit enforces a strict **binary-first provenance rule**:
+
+1. **`engine: true` Always Wins Over MDT Prose:**
+   - Any command extracted from `BF1942_r.exe` / retail `BF1942.exe` constructors (`Scripts/tools/extract_engine_cmds.py`) carries `"engine": true` in `data/mdt-docs.json` and is **never** hidden from autocomplete, even if MDT prose mentions "Vietnam" or "obsolete".
+2. **Hidden From Autocomplete (Still Documented on Hover with Warning Banner):**
+   - Only entries where `doc.engine !== true` AND MDT marks them as:
+     - **BFV-only:** `132` BFV-only properties, `10` BFV-only `ObjectTemplate` types (e.g. `ClusterProjectile`, `Hook`, `MusicPlayer`, `Turbulence`, `Winch`, `WireLink`), and the `MusicManager` class.
+     - **Obsolete / Deprecated / Unimplemented / Typo:** MDT entries flagged `**OBSOLETE!**` / `**DEPRECATED!**` that are absent from both `BF1942.exe` and `BF1942_r.exe` (e.g. `ObjectTemplate.addDevFire`, `ObjectTemplate.setAmomBarPosX/Y`, `water.baseTex`).
+   - Hovering any of these in an existing script still displays its documentation alongside an explicit warning banner so modders immediately understand why a legacy/copied line is broken.
+3. **Validator Alignment (`Scripts/tools/bf42_tool.py`):**
+   - Hidden commands are **actively flagged** when used in `.con` files:
+     - BFV-only `ObjectTemplate` types → **`ERROR` (`BFV_ONLY_TYPE`)**.
+     - Unregistered / BFV-only / typo properties and class methods → **`WARN` (`UNKNOWN_ENGINE_PROPERTY` / `UNKNOWN_CLASS_METHOD`)**.
+     - Known pre-release Battlecraft lens-flare leftovers (`OBSOLETE_VANILLA_FLARE_PROPERTIES`, e.g. `setBackFlareCount`, `setVisibilityAngleDeg`, `setFlareSrcBlend`) that ship in vanilla maps → downgraded to **`INFO` (`UNKNOWN_ENGINE_PROPERTY`)** to avoid noise.
+

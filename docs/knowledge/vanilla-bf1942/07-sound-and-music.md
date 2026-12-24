@@ -61,6 +61,7 @@ Entry `.ssc` scripts route to quality-specific implementations (`814` `#template
 | **Radio Commands** (`menu/MenuRadioSoundHigh.ssc`, 23 patches) | `0`: `RogerThat` → `1`: `Negative` → `2`: `GoForTheEnemyFlag` → `3`: `ProtectOurFlag` → `4`: `ProtectTheFlagCarrier` → `5`: `GetOurFlagBack` → `6`: `Pickup` → *(patches 7–22 cover remaining F1–F7 voiceovers)* |
 | **Game Announcer** (`Game.rfa/GamePlay.ssc`, 5 patches) | `0`: `GainControlPoint` → `1`: `LoseControlPoint` → `2`: `AutoLoseTickets` → `3`: `TicketLow` → `4`: `LeavingCombat` (`WarningDesertersShot.wav`) |
 | **Menu UI** (`menu/MenuSound.ssc`) | `0`: `Victory` → `1`: `toggleItem` → `2`: `selectItem` → ... (using `addGroup Volume Menu`) |
+| **`EffectBundle` / Explosions** (`e_ExplSmall2/Sounds/explsmall2.ssc`) | **All `newPatch` tracks fire simultaneously** as parallel layers (e.g., `impact` + 2× `debrie` + `draft` + `rev` + `impactdist`), each independently gated by its own `randomPlay 1` and `Distance`/`Time` envelopes. |
 
 ### 2.3 Complete Verified `.ssc` Keyword Census (`Objects.rfa`, 981 files)
 

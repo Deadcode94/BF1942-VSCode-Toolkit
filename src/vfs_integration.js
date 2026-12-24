@@ -1618,9 +1618,15 @@ function resolveVfsScriptEntry(symbols, currentRelOrFsPath, rawTarget, levelDir,
             const normLvl = String(levelDir).replace(/\\/g, "/").replace(/\/+$/, "");
             if (normCur.toLowerCase().startsWith(normLvl.toLowerCase() + "/")) {
                 parentRel = path.posix.dirname(normCur.slice(normLvl.length + 1)).toLowerCase();
+            } else {
+                parentRel = path.posix.dirname(normCur.replace(/^\/+/, "")).toLowerCase();
             }
         } else {
             parentRel = path.posix.dirname(normCur.replace(/^\/+/, "")).toLowerCase();
+        }
+        if (parentRel && /^[a-z]:\//i.test(parentRel)) {
+            const mAnchor = /(?:^|\/)((?:objects|bf1942|sound|sounds|standardmesh|texture|animations|menu|ai)(?:\/.*)?)$/i.exec(parentRel);
+            if (mAnchor) parentRel = mAnchor[1].toLowerCase();
         }
         if (parentRel === ".") parentRel = "";
     }
@@ -3695,42 +3701,70 @@ function createVfsController(vscode, context) {
                 soundScripts.push(sscRec);
                 if (!entry) continue;
                 try {
-                    const buf = await readAssetBinaryBytes(entry);
-                    if (!buf || buf.length === 0) continue;
-                    const text = buf.toString("utf8");
-                    const sscRel = entry.rfaMember || entry.absPath || item.srcRel;
                     const seenLocalWav = new Set();
-                    for (const line of text.split(/\r?\n/)) {
-                        if (!/^\s*load\s+/i.test(line)) continue;
-                        const mLoad = /^(\s*load\s+)("[^"]+"|\S+)/i.exec(line);
-                        if (!mLoad) continue;
-                        const rawWav = mLoad[2].replace(/^"|"$/g, "");
-                        const wk = rawWav.toLowerCase();
-                        if (seenLocalWav.has(wk)) continue;
-                        seenLocalWav.add(wk);
-                        // findSscWavAsset returns { rawPath, fileName, matches: [...] }
-                        const wavHit = findSscWavAsset(syms, line, mLoad[1].length + 1, sscRel, state.currentLevelDir || "");
-                        const wAsset = wavHit && Array.isArray(wavHit.matches) && wavHit.matches.length > 0 ? wavHit.matches[0] : null;
-                        const wpm = splitPathMeta(
-                            wAsset && wAsset.absPath,
-                            wAsset && wAsset.rfaPath,
-                            wAsset && wAsset.rfaMember,
-                            rawWav
-                        );
-                        sscRec.wavs.push({
-                            name: wpm.fileName,
-                            relPath: wpm.relPath,
-                            folder: wpm.folder,
-                            source: wpm.source,
-                            rawPath: rawWav,
-                            layer: (wAsset && wAsset.layer) || "",
-                            absPath: (wAsset && wAsset.absPath) || "",
-                            rfaPath: (wAsset && wAsset.rfaPath) || "",
-                            rfaMember: (wAsset && wAsset.rfaMember) || "",
-                            missing: !wAsset,
-                            kind: "audio"
-                        });
-                    }
+                    const seenSscFiles = new Set();
+                    const MAX_WAVS_PER_SSC = 64;
+                    const collectSscRecursive = async (curEntry, curFallbackRel, depth) => {
+                        if (!curEntry || depth > 4 || sscRec.wavs.length >= MAX_WAVS_PER_SSC) return;
+                        const visitKey = (curEntry.rfaPath ? `${curEntry.rfaPath}::${curEntry.rfaMember}` : curEntry.absPath || curFallbackRel).toLowerCase();
+                        if (seenSscFiles.has(visitKey)) return;
+                        seenSscFiles.add(visitKey);
+                        const buf = await readAssetBinaryBytes(curEntry);
+                        if (!buf || buf.length === 0) return;
+                        const text = buf.toString("utf8");
+                        const sscRel = curEntry.rfaMember || curEntry.relKey || curEntry.absPath || curFallbackRel;
+                        const hasHighTier = /^\s*#templateLevel\s+HIGH\b/im.test(text);
+                        let currentTier = "";
+                        for (const line of text.split(/\r?\n/)) {
+                            if (sscRec.wavs.length >= MAX_WAVS_PER_SSC) break;
+                            const mTier = /^\s*#templateLevel\s+(\S+)/i.exec(line);
+                            if (mTier) {
+                                currentTier = mTier[1].toUpperCase();
+                                continue;
+                            }
+                            const mInc = /^\s*#include\s+("[^"]+"|[^\s;#]+)/i.exec(line);
+                            if (mInc) {
+                                // When a wrapper .ssc dispatches HIGH/MEDIUM/LOW, avoid duplicating LOW/MEDIUM if HIGH exists
+                                if (hasHighTier && (currentTier === "MEDIUM" || currentTier === "LOW")) continue;
+                                const incRaw = mInc[1].replace(/^"|"$/g, "").trim();
+                                const incEntry = resolveVfsScriptEntry(syms, sscRel, incRaw, state.currentLevelDir || "", false);
+                                if (incEntry) {
+                                    await collectSscRecursive(incEntry, incRaw, depth + 1);
+                                }
+                                continue;
+                            }
+                            if (!/^\s*load\s+/i.test(line)) continue;
+                            const mLoad = /^(\s*load\s+)("[^"]+"|\S+)/i.exec(line);
+                            if (!mLoad) continue;
+                            const rawWav = mLoad[2].replace(/^"|"$/g, "");
+                            const wk = rawWav.toLowerCase();
+                            if (seenLocalWav.has(wk)) continue;
+                            seenLocalWav.add(wk);
+                            // findSscWavAsset returns { rawPath, fileName, matches: [...] }
+                            const wavHit = findSscWavAsset(syms, line, mLoad[1].length + 1, sscRel, state.currentLevelDir || "");
+                            const wAsset = wavHit && Array.isArray(wavHit.matches) && wavHit.matches.length > 0 ? wavHit.matches[0] : null;
+                            const wpm = splitPathMeta(
+                                wAsset && wAsset.absPath,
+                                wAsset && wAsset.rfaPath,
+                                wAsset && wAsset.rfaMember,
+                                rawWav
+                            );
+                            sscRec.wavs.push({
+                                name: wpm.fileName,
+                                relPath: wpm.relPath,
+                                folder: wpm.folder,
+                                source: wpm.source,
+                                rawPath: rawWav,
+                                layer: (wAsset && wAsset.layer) || "",
+                                absPath: (wAsset && wAsset.absPath) || "",
+                                rfaPath: (wAsset && wAsset.rfaPath) || "",
+                                rfaMember: (wAsset && wAsset.rfaMember) || "",
+                                missing: !wAsset,
+                                kind: "audio"
+                            });
+                        }
+                    };
+                    await collectSscRecursive(entry, item.srcRel, 0);
                 } catch (_e) { /* skip unreadable .ssc */ }
             }
         });
