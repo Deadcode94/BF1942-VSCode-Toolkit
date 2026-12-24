@@ -6591,6 +6591,32 @@ function createVfsController(vscode, context) {
 
     async function resolveCollisionMaterials() {
         const modKey = `${(state.activeMod || "bf1942").toLowerCase()}::${(state.currentModRoot || "").toLowerCase()}`;
+        const cached = collisionMatCache.get(modKey);
+        if (cached && (Date.now() - cached.ts) < 60000) return cached.map;
+
+        try {
+            // Reuse full merged Game.rfa + parent cascade + unpacked disk loader so
+            // both vanilla fallback AND secondary `run`-included mod material files resolve!
+            const loaded = await loadGameMaterialFiles();
+            const parsed = {};
+            if (loaded && loaded.matrixData && Array.isArray(loaded.matrixData.materials)) {
+                for (const m of loaded.matrixData.materials) {
+                    parsed[m.id] = {
+                        name: m.name || `Material #${m.id}`,
+                        category: m.category || "",
+                        attGroup: m.attGroup,
+                        defGroup: m.defGroup,
+                        damage: m.damage
+                    };
+                }
+            }
+            if (Object.keys(parsed).length > 0) {
+                collisionMatCache.set(modKey, { ts: Date.now(), map: parsed });
+                return parsed;
+            }
+        } catch (_e) { /* fall back below */ }
+
+        // Lightweight single-file fallback if full Game.rfa batch read wasn't available
         const vfsFiles = (state.symbols && state.symbols.vfs_files) || {};
         const rfaTable = (state.symbols && Array.isArray(state.symbols.rfa_table)) ? state.symbols.rfa_table : [];
         let targetPayload = null;
@@ -6602,50 +6628,12 @@ function createVfsController(vscode, context) {
                 targetPayload = { absPath: absP || "", rfaPath, rfaMember: rfaMem || "" };
             }
         }
-        if (!targetPayload) {
-            // Disk / Game.rfa fallback when symbols aren't loaded yet (e.g. direct .sm open)
-            if (state.currentModRoot) {
-                const bfDir = findEntryCaseInsensitive(state.currentModRoot, "bf1942", true);
-                const gameDir = bfDir ? findEntryCaseInsensitive(bfDir, "game", true) : null;
-                const matFile = gameDir ? findEntryCaseInsensitive(gameDir, "materialManagerdefine.con", false) : null;
-                if (matFile) targetPayload = { absPath: matFile, rfaPath: "", rfaMember: "" };
-            }
-            if (!targetPayload) {
-                const cfg = getEffectiveConfig();
-                if (cfg.gameInstallPath) {
-                    const modsToTry = [];
-                    if (state.activeMod && state.activeMod.toLowerCase() !== "bf1942") modsToTry.push(state.activeMod);
-                    modsToTry.push("bf1942");
-                    for (const m of modsToTry) {
-                        const bfSub = findEntryCaseInsensitive(path.join(cfg.gameInstallPath, "Mods", m, "Archives"), "bf1942", true);
-                        if (!bfSub) continue;
-                        const gameRfa = findEntryCaseInsensitive(bfSub, "Game.rfa", false);
-                        if (!gameRfa) continue;
-                        const members = await getRfaMemberIndex(gameRfa);
-                        const exact = members && members.get("bf1942/game/materialmanagerdefine.con");
-                        if (exact) {
-                            targetPayload = { absPath: "", rfaPath: gameRfa, rfaMember: exact };
-                            break;
-                        }
-                    }
-                }
-            }
-        }
         if (!targetPayload) return {};
-        const cacheKey = `${modKey}::${(targetPayload.absPath || targetPayload.rfaPath || "").toLowerCase()}`;
-        let stamp = "";
-        try {
-            const st = await fs.promises.stat(targetPayload.absPath || targetPayload.rfaPath);
-            stamp = `${st.mtimeMs}:${st.size}`;
-        } catch (_e) { /* ignore */ }
-        const cached = collisionMatCache.get(cacheKey);
-        if (cached && cached.stamp === stamp) return cached.map;
-
         try {
             const buf = await readAssetBinaryBytes(targetPayload);
             if (!buf || buf.length === 0) return {};
             const parsed = parseMaterialManagerDefine(buf.toString("utf8"));
-            collisionMatCache.set(cacheKey, { stamp, map: parsed });
+            collisionMatCache.set(modKey, { ts: Date.now(), map: parsed });
             return parsed;
         } catch (_e) {
             return {};
@@ -6806,7 +6794,24 @@ function createVfsController(vscode, context) {
                 if (!msg || typeof msg !== "object") return;
                 if (msg.type === "openFile") {
                     await openAuditLocation(msg, vscode.ViewColumn.Active);
+                } else if (msg.type === "openSymbol") {
+                    const symKey = String(msg.name || "").trim().toLowerCase();
+                    if (!symKey) return;
+                    const objs = (state.symbols && state.symbols.object_templates) || {};
+                    const rfaTable = (state.symbols && Array.isArray(state.symbols.rfa_table)) ? state.symbols.rfa_table : [];
+                    const rec = objs[symKey];
+                    if (rec && Array.isArray(rec.l) && rec.l.length > 0) {
+                        const [layer, line, , absPath, rfaIdx, rfaMember] = rec.l[0];
+                        const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+                        await openAuditLocation({ absPath: absPath || "", rfaPath, rfaMember: rfaMember || "", layer: layer || "BF1942", line: line || 1 }, vscode.ViewColumn.Active);
+                    } else {
+                        vscode.window.showInformationMessage(`Template '${msg.name}' was not found in the indexed mod symbols.`);
+                    }
+                } else if (msg.type === "indexSymbols") {
+                    await runCheck(null, { silent: false, forceSymbolsMod: state.activeMod || "bf1942" });
+                    await openMaterialMatrixCommand({ matId: msg.matId, forceReload: true, skipAutoIndex: true });
                 } else if (msg.type === "refresh") {
+                    collisionMatCache.clear();
                     await openMaterialMatrixCommand({ matId: msg.matId, forceReload: true });
                 }
             });
@@ -6814,7 +6819,14 @@ function createVfsController(vscode, context) {
 
         const panel = materialMatrixPanel;
         panel.title = `BF1942 Material Matrix: ${modName}`;
-        panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Loading Bf1942/Game MaterialManager scripts for ${String(modName).replace(/</g, "&lt;")}...</body></html>`;
+        panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Loading Bf1942/Game MaterialManager scripts &amp; template usage for ${String(modName).replace(/</g, "&lt;")}...</body></html>`;
+
+        // Auto-hydrate mod symbols silently if not yet loaded (fast on cache hit) so Used By & Footsteps appear immediately
+        if ((!state.symbols || !state.symbols.material_users) && !opts.skipAutoIndex) {
+            try {
+                await runCheck(null, { silent: true, forceSymbolsMod: state.currentModRoot ? undefined : modName });
+            } catch (_e) { /* non-fatal */ }
+        }
 
         const loaded = await loadGameMaterialFiles();
         if (materialMatrixDisposed || panel !== materialMatrixPanel) return;
@@ -6822,9 +6834,36 @@ function createVfsController(vscode, context) {
             panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;"><h3>No MaterialManager definitions found</h3><p>Configure your BF1942 game install path (with <code>Mods/bf1942/Archives/bf1942/Game.rfa</code>) or open an unpacked mod containing <code>bf1942/Game/materialManagerSettings.con</code>.</p></body></html>`;
             return;
         }
+
+        // Unpack compact material_users & material_sounds from indexed symbols
+        const materialUsers = {};
+        const rfaTable = (state.symbols && Array.isArray(state.symbols.rfa_table)) ? state.symbols.rfa_table : [];
+        const rawUsers = (state.symbols && state.symbols.material_users) || {};
+        for (const [midKey, list] of Object.entries(rawUsers)) {
+            if (!Array.isArray(list)) continue;
+            materialUsers[midKey] = list.map((item) => {
+                const [name, type, role, layer, line, absPath, rfaIdx, rfaMember] = item;
+                const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+                return {
+                    name: name || "",
+                    type: type || "",
+                    role: role || "direct",
+                    layer: layer || "BF1942",
+                    line: line || 1,
+                    absPath: absPath || "",
+                    rfaPath,
+                    rfaMember: rfaMember || ""
+                };
+            });
+        }
+        const materialSounds = (state.symbols && state.symbols.material_sounds) || {};
+
         panel.webview.html = buildMaterialMatrixHtml(loaded.matrixData, {
             modName: loaded.modName,
-            initialMatId
+            initialMatId,
+            hasSymbols: Boolean(state.symbols && state.symbols.material_users),
+            materialUsers,
+            materialSounds
         });
     }
 

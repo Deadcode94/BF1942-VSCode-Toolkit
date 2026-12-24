@@ -46,7 +46,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 6
+CACHE_SCHEMA_VERSION = 7
 
 # --- Regex Patterns ---
 
@@ -576,6 +576,8 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
     ai_strats: List[Dict[str, Any]] = []
     ai_strat_refs: List[List[Any]] = []
     mat_eff_refs: List[List[Any]] = []
+    mat_refs: List[List[Any]] = []
+    mat_sounds: List[List[Any]] = []
 
     in_block_comment = False
     cur_obj: Optional[Dict[str, Any]] = None
@@ -725,6 +727,18 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                     cur_obj["sc"].append([args_str, line_no])
                 elif method_name in ("aitemplate", "setaitemplate") and len(args) >= 1:
                     cur_obj["ai"].append([args[0].lower(), line_no])
+                elif method_name in ("material", "setmaterial") and len(args) >= 1 and RE_INT.match(args[0]):
+                    mid = int(args[0])
+                    if mid >= 0:
+                        mat_refs.append([mid, cur_obj["name"], cur_obj.get("type") or "", "direct", line_no])
+                elif method_name in ("material2", "setmaterial2") and len(args) >= 1 and RE_INT.match(args[0]):
+                    mid = int(args[0])
+                    if mid >= 0:
+                        mat_refs.append([mid, cur_obj["name"], cur_obj.get("type") or "", "splash", line_no])
+                elif method_name == "addworkonmaterial" and len(args) >= 1 and RE_INT.match(args[0]):
+                    mid = int(args[0])
+                    if mid >= 0:
+                        mat_refs.append([mid, cur_obj["name"], cur_obj.get("type") or "", "emitter", line_no])
 
         elif cls_name == "geometrytemplate":
             if method_name == "create" and len(args) >= 2:
@@ -828,6 +842,11 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
             elif method_name == "setcell" and len(args) >= 3:
                 mat_eff_refs.append([args[2].lower(), line_no])
 
+        elif cls_name == "soldiersound" and method_name == "addmaterialtosound" and len(args) >= 2 and RE_INT.match(args[0]):
+            mid = int(args[0])
+            if mid >= 0:
+                mat_sounds.append([mid, args[1]])
+
     out: Dict[str, Any] = {}
     if objs:
         out["obj"] = objs
@@ -849,6 +868,10 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
         out["ais_ref"] = ai_strat_refs
     if mat_eff_refs:
         out["meff_ref"] = mat_eff_refs
+    if mat_refs:
+        out["mr"] = mat_refs
+    if mat_sounds:
+        out["ms"] = mat_sounds
     return out
 
 
@@ -1376,6 +1399,8 @@ class BF42Analyzer:
             self.ai_strategies: Dict[str, TemplateRecord] = dict(base_snapshot.ai_strategies)
             self.ai_strategy_refs: List[Tuple[str, int, str, str, str]] = list(base_snapshot.ai_strategy_refs)
             self.material_effect_refs: List[Tuple[str, int, str, str, str]] = list(base_snapshot.material_effect_refs)
+            self.material_users: List[Tuple[int, str, str, str, str, int, str, str, str]] = list(base_snapshot.material_users)
+            self.material_sounds: Dict[int, str] = dict(base_snapshot.material_sounds)
             self._created_sites: Dict[Tuple[str, str], List[Tuple[str, str, str, int, str]]] = {
                 k: list(v) for k, v in base_snapshot._created_sites.items()
             }
@@ -1394,6 +1419,8 @@ class BF42Analyzer:
             self.ai_strategies = {}
             self.ai_strategy_refs = []
             self.material_effect_refs = []
+            self.material_users = []
+            self.material_sounds = {}
             self._created_sites = defaultdict(list)
             self._shared_records = set()
 
@@ -1589,6 +1616,12 @@ class BF42Analyzer:
 
         for eff_key, ln in summary.get("meff_ref", []):
             self.material_effect_refs.append((eff_key, ln, abs_str, rfa_str, rfa_mem))
+
+        for mid, tpl_name, tpl_type, role, ln in summary.get("mr", []):
+            self.material_users.append((int(mid), tpl_name, tpl_type, role, layer, int(ln), abs_str, rfa_str, rfa_mem))
+
+        for mid, surf in summary.get("ms", []):
+            self.material_sounds[int(mid)] = str(surf)
 
     def load_standalone_files(self, files: List[Path]) -> None:
         """Parses and validates one or more standalone .con/.inc files."""
@@ -2109,6 +2142,18 @@ class BF42Analyzer:
                         current_obj.sound_scripts.append((args_str, disp, line_no, entry))
                     elif method_name in ("aitemplate", "setaitemplate") and len(args) >= 1:
                         current_obj.ai_templates.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
+                    elif method_name in ("material", "setmaterial") and len(args) >= 1 and RE_INT.match(args[0]):
+                        mid = int(args[0])
+                        if mid >= 0:
+                            self.material_users.append((mid, current_obj.name, current_obj.template_type or "", "direct", layer, line_no, abs_str, rfa_str, rfa_mem))
+                    elif method_name in ("material2", "setmaterial2") and len(args) >= 1 and RE_INT.match(args[0]):
+                        mid = int(args[0])
+                        if mid >= 0:
+                            self.material_users.append((mid, current_obj.name, current_obj.template_type or "", "splash", layer, line_no, abs_str, rfa_str, rfa_mem))
+                    elif method_name == "addworkonmaterial" and len(args) >= 1 and RE_INT.match(args[0]):
+                        mid = int(args[0])
+                        if mid >= 0:
+                            self.material_users.append((mid, current_obj.name, current_obj.template_type or "", "emitter", layer, line_no, abs_str, rfa_str, rfa_mem))
 
             elif cls_name == "geometrytemplate":
                 if method_name == "create" and len(args) >= 2:
@@ -2288,6 +2333,11 @@ class BF42Analyzer:
                     self.material_effect_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
                 elif method_name == "setcell" and len(args) >= 3:
                     self.material_effect_refs.append((args[2].lower(), line_no, abs_str, rfa_str, rfa_mem))
+
+            elif cls_name == "soldiersound" and method_name == "addmaterialtosound" and len(args) >= 2 and RE_INT.match(args[0]):
+                mid = int(args[0])
+                if mid >= 0:
+                    self.material_sounds[mid] = args[1]
 
             elif cls_name == "game" and method_name == "setkit" and len(args) >= 3:
                 if layer in ("LEVEL", "FILE"):
@@ -3119,6 +3169,30 @@ class BF42Analyzer:
 
         entry_files_out: List[str] = sorted({target_export_key(e) for e in self.entry_files})
 
+        # Compact per-material "Used By" map (highest layer wins per (matId, tplKey, role))
+        mat_users_dedup: Dict[Tuple[int, str, str], List[Any]] = {}
+        for mid, tpl_name, tpl_type, role, u_layer, u_ln, u_abs, u_rfa, u_mem in self.material_users:
+            t_key = tpl_name.lower()
+            resolved_type = tpl_type
+            if not resolved_type:
+                o_rec = self.object_templates.get(t_key)
+                if o_rec and o_rec.template_type:
+                    resolved_type = o_rec.template_type
+            mat_users_dedup[(mid, t_key, role)] = [
+                tpl_name,
+                resolved_type,
+                role,
+                u_layer,
+                u_ln,
+                u_abs,
+                rfa_id(u_rfa),
+                u_mem,
+            ]
+        mat_users_out: Dict[str, List[List[Any]]] = defaultdict(list)
+        for (mid, _tk, _rl), rec_arr in sorted(mat_users_dedup.items(), key=lambda kv: (kv[0][0], kv[0][2], kv[0][1])):
+            mat_users_out[str(mid)].append(rec_arr)
+        mat_sounds_out: Dict[str, str] = {str(k): v for k, v in sorted(self.material_sounds.items())}
+
         return {
             "rfa_table": rfa_table,
             "object_templates": pack_registry(self.object_templates, obj_refs, include_type=True),
@@ -3132,6 +3206,8 @@ class BF42Analyzer:
             "vfs_assets": vfs_assets,
             "file_callers": file_callers_out,
             "entry_files": entry_files_out,
+            "material_users": dict(mat_users_out),
+            "material_sounds": mat_sounds_out,
         }
 
     def trace_template_data(self, root_name: str) -> Dict[str, Any]:
