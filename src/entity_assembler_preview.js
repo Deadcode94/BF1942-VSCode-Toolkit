@@ -358,6 +358,7 @@ function buildAssembledEntityHtml(assembly) {
         <button class="btn" data-shade="clay">Clay</button>
         <button class="btn" data-shade="normals">Normals</button>
         <span class="sep"></span>
+        <button class="btn active" id="btn-mesh" title="Show/hide visual LOD meshes (turn off to inspect COL or Helpers only)">Mesh</button>
         <button class="btn" id="btn-wire">Wire</button>
         ${totalColMeshes > 0 ? '<button class="btn" id="btn-col">COL</button>' : ""}
         <button class="btn active" id="btn-helpers" title="Show EntryPoint spheres and Camera/Seat/Weapon/Engine pivot markers">Helpers</button>
@@ -514,6 +515,21 @@ function buildAssembledEntityHtml(assembly) {
         "precision mediump float; uniform vec4 uColor; void main() { gl_FragColor = uColor; }"
     );
 
+    const colFaceProg = createProgram(
+        "attribute vec3 aPos; attribute vec3 aNorm; uniform mat4 uMvp; uniform mat4 uModel; varying vec3 vNorm;" +
+        "void main() { vNorm = mat3(uModel[0].xyz, uModel[1].xyz, uModel[2].xyz) * aNorm; gl_Position = uMvp * vec4(aPos, 1.0); }",
+        "precision mediump float; varying vec3 vNorm; uniform vec4 uColor;" +
+        "void main() {" +
+        "  vec3 n = normalize(vNorm);" +
+        "  if (!gl_FrontFacing) n = -n;" +
+        "  float key = max(dot(n, normalize(vec3(0.55, 0.85, 0.65))), 0.0);" +
+        "  float fill = max(dot(n, normalize(vec3(-0.65, 0.25, -0.55))), 0.0) * 0.35;" +
+        "  float hemi = 0.34 + 0.14 * (n.y * 0.5 + 0.5);" +
+        "  float lit = clamp(hemi + key * 0.65 + fill, 0.25, 1.15);" +
+        "  gl_FragColor = vec4(uColor.rgb * lit, uColor.a);" +
+        "}"
+    );
+
     // --- Upload Textures ---
     function isPow2(v) { return v > 0 && (v & (v - 1)) === 0; }
     const glTextures = new Map();
@@ -592,14 +608,18 @@ function buildAssembledEntityHtml(assembly) {
     }
 
     const colPalette = [
-        [0.15, 0.88, 0.95, 0.88],
-        [0.98, 0.72, 0.15, 0.88],
-        [0.95, 0.35, 0.75, 0.88],
-        [0.42, 0.92, 0.38, 0.88],
-        [1.00, 0.45, 0.25, 0.88],
-        [0.65, 0.52, 1.00, 0.88],
-        [0.95, 0.95, 0.32, 0.88],
-        [0.25, 0.95, 0.68, 0.88]
+        [0.15, 0.85, 0.95, 1.0],
+        [0.98, 0.70, 0.14, 1.0],
+        [0.95, 0.34, 0.72, 1.0],
+        [0.36, 0.88, 0.36, 1.0],
+        [0.98, 0.42, 0.22, 1.0],
+        [0.62, 0.48, 0.98, 1.0],
+        [0.94, 0.92, 0.26, 1.0],
+        [0.22, 0.92, 0.66, 1.0],
+        [0.96, 0.26, 0.32, 1.0],
+        [0.32, 0.62, 0.98, 1.0],
+        [0.86, 0.62, 0.42, 1.0],
+        [0.72, 0.88, 0.45, 1.0]
     ];
     const colMatColorMap = new Map();
     function getColMatColor(matId) {
@@ -608,6 +628,40 @@ function buildAssembledEntityHtml(assembly) {
     }
     function rgbCss(c) {
         return "rgb(" + Math.round(c[0] * 255) + "," + Math.round(c[1] * 255) + "," + Math.round(c[2] * 255) + ")";
+    }
+    function buildFlatFaceBuffers(posF32, tris) {
+        const triCount = Math.floor(tris.length / 3);
+        const fPos = new Float32Array(triCount * 9);
+        const fNorm = new Float32Array(triCount * 9);
+        for (let t = 0; t < triCount; t++) {
+            const i0 = tris[t * 3] * 3;
+            const i1 = tris[t * 3 + 2] * 3;
+            const i2 = tris[t * 3 + 1] * 3;
+            const x0 = posF32[i0], y0 = posF32[i0 + 1], z0 = posF32[i0 + 2];
+            const x1 = posF32[i1], y1 = posF32[i1 + 1], z1 = posF32[i1 + 2];
+            const x2 = posF32[i2], y2 = posF32[i2 + 1], z2 = posF32[i2 + 2];
+            const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
+            const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
+            let nx = e1y * e2z - e1z * e2y;
+            let ny = e1z * e2x - e1x * e2z;
+            let nz = e1x * e2y - e1y * e2x;
+            const len = Math.hypot(nx, ny, nz);
+            if (len > 1e-6) { nx /= len; ny /= len; nz /= len; } else { nx = 0; ny = 1; nz = 0; }
+            const o = t * 9;
+            fPos[o] = x0; fPos[o + 1] = y0; fPos[o + 2] = z0;
+            fPos[o + 3] = x1; fPos[o + 4] = y1; fPos[o + 5] = z1;
+            fPos[o + 6] = x2; fPos[o + 7] = y2; fPos[o + 8] = z2;
+            fNorm[o] = nx; fNorm[o + 1] = ny; fNorm[o + 2] = nz;
+            fNorm[o + 3] = nx; fNorm[o + 4] = ny; fNorm[o + 5] = nz;
+            fNorm[o + 6] = nx; fNorm[o + 7] = ny; fNorm[o + 8] = nz;
+        }
+        const facePosBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, facePosBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, fPos, gl.STATIC_DRAW);
+        const faceNormBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, faceNormBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, fNorm, gl.STATIC_DRAW);
+        return { facePosBuf, faceNormBuf, faceVertCount: triCount * 3 };
     }
     function buildColMatGroups(c) {
         const idxArr = b64ToIndices(c._idxB64, c._idx32);
@@ -622,13 +676,18 @@ function buildAssembledEntityHtml(assembly) {
         }
         const groups = [];
         for (const [mid, tris] of Array.from(byMat.entries()).sort((a, b) => a[0] - b[0])) {
+            const faces = buildFlatFaceBuffers(c._posF32, tris);
             groups.push({
                 matId: mid,
                 triCount: Math.floor(tris.length / 3),
+                facePosBuf: faces.facePosBuf,
+                faceNormBuf: faces.faceNormBuf,
+                faceVertCount: faces.faceVertCount,
                 wireIdx: makeIndexBuffer(buildWireIndices(tris)),
                 color: getColMatColor(mid)
             });
         }
+        c._posF32 = null;
         c._idxB64 = null;
         c._matIdsB64 = null;
         return groups;
@@ -674,10 +733,11 @@ function buildAssembledEntityHtml(assembly) {
             };
         });
         const cols = (mObj.collisionMeshes || []).map((c) => {
+            const posF32 = flipZInPlace(b64ToFloat32(c.posB64));
             const posBuf = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-            gl.bufferData(gl.ARRAY_BUFFER, flipZInPlace(b64ToFloat32(c.posB64)), gl.STATIC_DRAW);
-            return { posBuf, _idxB64: c.idxB64, _idx32: c.idx32, _matIdsB64: c.matIdsB64 || "", matGroups: null };
+            gl.bufferData(gl.ARRAY_BUFFER, posF32, gl.STATIC_DRAW);
+            return { posBuf, _posF32: posF32, _idxB64: c.idxB64, _idx32: c.idx32, _matIdsB64: c.matIdsB64 || "", matGroups: null };
         });
         gpuMeshes.set(meshId, { materials: mats, cols });
     }
@@ -735,6 +795,7 @@ function buildAssembledEntityHtml(assembly) {
 
     // --- State ---
     let shadeMode = 0; // 0=textured, 1=clay, 2=normals
+    let showMesh = true;
     let showWire = false;
     let showCol = false;
     let showHelpers = true;
@@ -759,7 +820,7 @@ function buildAssembledEntityHtml(assembly) {
             vscode.setState({
                 key: entityKeyLow,
                 camYaw, camPitch, camDist, camTarget,
-                shadeMode, showWire, showCol, showHelpers, hideExtra, showBbox, showGrid,
+                shadeMode, showMesh, showWire, showCol, showHelpers, hideExtra, showBbox, showGrid,
                 partsHidden: partsPane.classList.contains("hidden")
             });
         } catch (_e) {}
@@ -779,6 +840,7 @@ function buildAssembledEntityHtml(assembly) {
                 camTarget = prev.camTarget.slice();
             }
             if (prev.shadeMode === 0 || prev.shadeMode === 1 || prev.shadeMode === 2) shadeMode = prev.shadeMode;
+            if (typeof prev.showMesh === "boolean") showMesh = prev.showMesh;
             if (typeof prev.showWire === "boolean") showWire = prev.showWire;
             if (typeof prev.showCol === "boolean") showCol = prev.showCol;
             if (typeof prev.showHelpers === "boolean") showHelpers = prev.showHelpers;
@@ -794,6 +856,7 @@ function buildAssembledEntityHtml(assembly) {
         for (const o of document.querySelectorAll("button[data-shade]")) {
             o.classList.toggle("active", o.getAttribute("data-shade") === shadeName);
         }
+        document.getElementById("btn-mesh").classList.toggle("active", showMesh);
         document.getElementById("btn-wire").classList.toggle("active", showWire);
         const cb = document.getElementById("btn-col");
         if (cb) cb.classList.toggle("active", showCol);
@@ -936,7 +999,7 @@ function buildAssembledEntityHtml(assembly) {
         if (p.entryRadius > 0) {
             const rEr = document.createElement("div");
             rEr.className = "detail-row";
-            rEr.innerHTML = "entryRadius: <code>" + p.entryRadius + "</code>";
+            rEr.innerHTML = "entryRadius: <code>" + p.entryRadius + "m</code> (3D sphere, &Oslash; " + (p.entryRadius * 2).toFixed(2).replace(/\.?0+$/, "") + "m)";
             partDetailEl.appendChild(rEr);
         }
         if (p.meshName) {
@@ -983,6 +1046,7 @@ function buildAssembledEntityHtml(assembly) {
         gl.clearColor(0.09, 0.105, 0.13, 1.0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.enable(gl.DEPTH_TEST);
+        gl.disable(gl.CULL_FACE);
 
         const aspect = canvas.width / Math.max(1, canvas.height);
         const proj = mat4Perspective(45 * Math.PI / 180, aspect, Math.max(0.02, SCENE.radius * 0.01), Math.max(200, SCENE.radius * 60));
@@ -1012,106 +1076,161 @@ function buildAssembledEntityHtml(assembly) {
         }
 
         // 2. Assembled Mesh Parts (opaque pass then transparent pass)
-        gl.useProgram(meshProg);
-        const locPos = gl.getAttribLocation(meshProg, "aPos");
-        const locNorm = gl.getAttribLocation(meshProg, "aNorm");
-        const locUv = gl.getAttribLocation(meshProg, "aUv");
-        const uMvp = gl.getUniformLocation(meshProg, "uMvp");
-        const uModel = gl.getUniformLocation(meshProg, "uModel");
-        const uMode = gl.getUniformLocation(meshProg, "uMode");
-        const uTex = gl.getUniformLocation(meshProg, "uTex");
-        const uHasTex = gl.getUniformLocation(meshProg, "uHasTex");
-        const uDiffuse = gl.getUniformLocation(meshProg, "uDiffuse");
-        const uAlphaCut = gl.getUniformLocation(meshProg, "uAlphaCut");
-        const uUnlit = gl.getUniformLocation(meshProg, "uUnlit");
-        const uHighlight = gl.getUniformLocation(meshProg, "uHighlight");
+        if (showMesh) {
+            gl.useProgram(meshProg);
+            const locPos = gl.getAttribLocation(meshProg, "aPos");
+            const locNorm = gl.getAttribLocation(meshProg, "aNorm");
+            const locUv = gl.getAttribLocation(meshProg, "aUv");
+            const uMvp = gl.getUniformLocation(meshProg, "uMvp");
+            const uModel = gl.getUniformLocation(meshProg, "uModel");
+            const uMode = gl.getUniformLocation(meshProg, "uMode");
+            const uTex = gl.getUniformLocation(meshProg, "uTex");
+            const uHasTex = gl.getUniformLocation(meshProg, "uHasTex");
+            const uDiffuse = gl.getUniformLocation(meshProg, "uDiffuse");
+            const uAlphaCut = gl.getUniformLocation(meshProg, "uAlphaCut");
+            const uUnlit = gl.getUniformLocation(meshProg, "uUnlit");
+            const uHighlight = gl.getUniformLocation(meshProg, "uHighlight");
 
-        gl.uniform1i(uMode, shadeMode);
-        gl.uniform1i(uTex, 0);
+            gl.uniform1i(uMode, shadeMode);
+            gl.uniform1i(uTex, 0);
+            if (showCol) {
+                gl.enable(gl.POLYGON_OFFSET_FILL);
+                gl.polygonOffset(2.0, 2.0);
+            }
 
-        for (const transPass of [false, true]) {
-            if (transPass && shadeMode === 0) {
+            for (const transPass of [false, true]) {
+                if (transPass && shadeMode === 0) {
+                    gl.enable(gl.BLEND);
+                    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                } else {
+                    gl.disable(gl.BLEND);
+                }
+                for (let i = 0; i < SCENE.parts.length; i++) {
+                    if (!isPartEffectivelyVisible(i)) continue;
+                    const p = SCENE.parts[i];
+                    const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
+                    if (!gm) continue;
+                    const model = new Float32Array(p.worldMatrixGl);
+                    const mvp = mat4Mul(vp, model);
+                    gl.uniformMatrix4fv(uModel, false, model);
+                    gl.uniformMatrix4fv(uMvp, false, mvp);
+                    gl.uniform1i(uHighlight, selectedPartIdx === i ? 1 : 0);
+
+                    for (const m of gm.materials) {
+                        if (Boolean(m.transparent) !== transPass) continue;
+                        if (m.triIdx.count === 0) continue;
+                        gl.bindBuffer(gl.ARRAY_BUFFER, m.posBuf);
+                        gl.enableVertexAttribArray(locPos);
+                        gl.vertexAttribPointer(locPos, 3, gl.FLOAT, false, 0, 0);
+
+                        gl.bindBuffer(gl.ARRAY_BUFFER, m.normBuf);
+                        gl.enableVertexAttribArray(locNorm);
+                        gl.vertexAttribPointer(locNorm, 3, gl.FLOAT, false, 0, 0);
+
+                        gl.bindBuffer(gl.ARRAY_BUFFER, m.uvBuf);
+                        gl.enableVertexAttribArray(locUv);
+                        gl.vertexAttribPointer(locUv, 2, gl.FLOAT, false, 0, 0);
+
+                        gl.uniform3f(uDiffuse, m.diffuse[0], m.diffuse[1], m.diffuse[2]);
+                        gl.uniform1f(uAlphaCut, m.alphaCut);
+                        gl.uniform1i(uUnlit, m.unlit ? 1 : 0);
+                        if (m.glTex && shadeMode === 0) {
+                            gl.activeTexture(gl.TEXTURE0);
+                            gl.bindTexture(gl.TEXTURE_2D, m.glTex);
+                            gl.uniform1i(uHasTex, 1);
+                        } else {
+                            gl.uniform1i(uHasTex, 0);
+                        }
+                        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.triIdx.buf);
+                        gl.drawElements(gl.TRIANGLES, m.triIdx.count, m.triIdx.type, 0);
+                    }
+                }
+            }
+            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.disable(gl.BLEND);
+            if (locNorm >= 0) gl.disableVertexAttribArray(locNorm);
+            if (locUv >= 0) gl.disableVertexAttribArray(locUv);
+
+            // 3. Optional Wireframe Overlay
+            if (showWire) {
+                gl.useProgram(lineProg);
+                const lPos = gl.getAttribLocation(lineProg, "aPos");
+                const lMvp = gl.getUniformLocation(lineProg, "uMvp");
+                const lCol = gl.getUniformLocation(lineProg, "uColor");
+                gl.uniform4f(lCol, 0.85, 0.95, 1.0, 0.36);
                 gl.enable(gl.BLEND);
                 gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-            } else {
+                for (let i = 0; i < SCENE.parts.length; i++) {
+                    if (!isPartEffectivelyVisible(i)) continue;
+                    const p = SCENE.parts[i];
+                    const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
+                    if (!gm) continue;
+                    gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, new Float32Array(p.worldMatrixGl)));
+                    for (const m of gm.materials) {
+                        if (!m.wireIdx && m._triSrc) {
+                            m.wireIdx = makeIndexBuffer(buildWireIndices(m._triSrc));
+                            m._triSrc = null;
+                        }
+                        if (!m.wireIdx || m.wireIdx.count === 0) continue;
+                        gl.bindBuffer(gl.ARRAY_BUFFER, m.posBuf);
+                        gl.enableVertexAttribArray(lPos);
+                        gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
+                        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.wireIdx.buf);
+                        gl.drawElements(gl.LINES, m.wireIdx.count, m.wireIdx.type, 0);
+                    }
+                }
                 gl.disable(gl.BLEND);
             }
-            for (let i = 0; i < SCENE.parts.length; i++) {
-                if (!isPartEffectivelyVisible(i)) continue;
-                const p = SCENE.parts[i];
-                const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
-                if (!gm) continue;
-                const model = new Float32Array(p.worldMatrixGl);
-                const mvp = mat4Mul(vp, model);
-                gl.uniformMatrix4fv(uModel, false, model);
-                gl.uniformMatrix4fv(uMvp, false, mvp);
-                gl.uniform1i(uHighlight, selectedPartIdx === i ? 1 : 0);
-
-                for (const m of gm.materials) {
-                    if (Boolean(m.transparent) !== transPass) continue;
-                    if (m.triIdx.count === 0) continue;
-                    gl.bindBuffer(gl.ARRAY_BUFFER, m.posBuf);
-                    gl.enableVertexAttribArray(locPos);
-                    gl.vertexAttribPointer(locPos, 3, gl.FLOAT, false, 0, 0);
-
-                    gl.bindBuffer(gl.ARRAY_BUFFER, m.normBuf);
-                    gl.enableVertexAttribArray(locNorm);
-                    gl.vertexAttribPointer(locNorm, 3, gl.FLOAT, false, 0, 0);
-
-                    gl.bindBuffer(gl.ARRAY_BUFFER, m.uvBuf);
-                    gl.enableVertexAttribArray(locUv);
-                    gl.vertexAttribPointer(locUv, 2, gl.FLOAT, false, 0, 0);
-
-                    gl.uniform3f(uDiffuse, m.diffuse[0], m.diffuse[1], m.diffuse[2]);
-                    gl.uniform1f(uAlphaCut, m.alphaCut);
-                    gl.uniform1i(uUnlit, m.unlit ? 1 : 0);
-                    if (m.glTex && shadeMode === 0) {
-                        gl.activeTexture(gl.TEXTURE0);
-                        gl.bindTexture(gl.TEXTURE_2D, m.glTex);
-                        gl.uniform1i(uHasTex, 1);
-                    } else {
-                        gl.uniform1i(uHasTex, 0);
-                    }
-                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.triIdx.buf);
-                    gl.drawElements(gl.TRIANGLES, m.triIdx.count, m.triIdx.type, 0);
-                }
-            }
-        }
-        gl.disable(gl.BLEND);
-
-        // 3. Optional Wireframe Overlay
-        if (showWire) {
-            gl.useProgram(lineProg);
-            const lPos = gl.getAttribLocation(lineProg, "aPos");
-            const lMvp = gl.getUniformLocation(lineProg, "uMvp");
-            const lCol = gl.getUniformLocation(lineProg, "uColor");
-            gl.uniform4f(lCol, 0.85, 0.95, 1.0, 0.36);
-            gl.enable(gl.BLEND);
-            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-            for (let i = 0; i < SCENE.parts.length; i++) {
-                if (!isPartEffectivelyVisible(i)) continue;
-                const p = SCENE.parts[i];
-                const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
-                if (!gm) continue;
-                gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, new Float32Array(p.worldMatrixGl)));
-                for (const m of gm.materials) {
-                    if (!m.wireIdx && m._triSrc) {
-                        m.wireIdx = makeIndexBuffer(buildWireIndices(m._triSrc));
-                        m._triSrc = null;
-                    }
-                    if (!m.wireIdx || m.wireIdx.count === 0) continue;
-                    gl.bindBuffer(gl.ARRAY_BUFFER, m.posBuf);
-                    gl.enableVertexAttribArray(lPos);
-                    gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
-                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.wireIdx.buf);
-                    gl.drawElements(gl.LINES, m.wireIdx.count, m.wireIdx.type, 0);
-                }
-            }
-            gl.disable(gl.BLEND);
         }
 
-        // 4. Optional Collision Meshes (color-coded by material ID!)
+        // 4. Optional Collision Meshes (shaded faces + subtle crease edges, color-coded by material ID!)
         if (showCol) {
+            const colOpaque = !showMesh;
+            const faceAlpha = colOpaque ? 1.0 : 0.62;
+            gl.useProgram(colFaceProg);
+            const fPos = gl.getAttribLocation(colFaceProg, "aPos");
+            const fNorm = gl.getAttribLocation(colFaceProg, "aNorm");
+            const fMvp = gl.getUniformLocation(colFaceProg, "uMvp");
+            const fModel = gl.getUniformLocation(colFaceProg, "uModel");
+            const fCol = gl.getUniformLocation(colFaceProg, "uColor");
+            gl.enable(gl.POLYGON_OFFSET_FILL);
+            gl.polygonOffset(1.0, 1.0);
+            if (colOpaque) {
+                gl.disable(gl.BLEND);
+                gl.depthMask(true);
+            } else {
+                gl.enable(gl.BLEND);
+                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                gl.depthMask(false);
+            }
+            for (let i = 0; i < SCENE.parts.length; i++) {
+                if (!isPartEffectivelyVisible(i)) continue;
+                const p = SCENE.parts[i];
+                const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
+                if (!gm || !gm.cols.length) continue;
+                const model = new Float32Array(p.worldMatrixGl);
+                gl.uniformMatrix4fv(fModel, false, model);
+                gl.uniformMatrix4fv(fMvp, false, mat4Mul(vp, model));
+                for (const c of gm.cols) {
+                    if (!c.matGroups && c._idxB64) c.matGroups = buildColMatGroups(c);
+                    for (const g of (c.matGroups || [])) {
+                        if (!g.facePosBuf || g.faceVertCount === 0) continue;
+                        gl.uniform4f(fCol, g.color[0], g.color[1], g.color[2], faceAlpha);
+                        gl.bindBuffer(gl.ARRAY_BUFFER, g.facePosBuf);
+                        gl.enableVertexAttribArray(fPos);
+                        gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
+                        gl.bindBuffer(gl.ARRAY_BUFFER, g.faceNormBuf);
+                        gl.enableVertexAttribArray(fNorm);
+                        gl.vertexAttribPointer(fNorm, 3, gl.FLOAT, false, 0, 0);
+                        gl.drawArrays(gl.TRIANGLES, 0, g.faceVertCount);
+                    }
+                }
+            }
+            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.depthMask(true);
+            if (fNorm >= 0) gl.disableVertexAttribArray(fNorm);
+
+            // Subtle crease lines over collision faces
             gl.useProgram(lineProg);
             const lPos = gl.getAttribLocation(lineProg, "aPos");
             const lMvp = gl.getUniformLocation(lineProg, "uMvp");
@@ -1125,15 +1244,16 @@ function buildAssembledEntityHtml(assembly) {
                 if (!gm || !gm.cols.length) continue;
                 gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, new Float32Array(p.worldMatrixGl)));
                 for (const c of gm.cols) {
-                    if (!c.matGroups && c._idxB64) {
-                        c.matGroups = buildColMatGroups(c);
-                    }
                     gl.bindBuffer(gl.ARRAY_BUFFER, c.posBuf);
                     gl.enableVertexAttribArray(lPos);
                     gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
                     for (const g of (c.matGroups || [])) {
                         if (!g.wireIdx || g.wireIdx.count === 0) continue;
-                        gl.uniform4f(lCol, g.color[0], g.color[1], g.color[2], g.color[3]);
+                        if (colOpaque) {
+                            gl.uniform4f(lCol, 0.05, 0.07, 0.1, 0.36);
+                        } else {
+                            gl.uniform4f(lCol, g.color[0], g.color[1], g.color[2], 0.55);
+                        }
                         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.wireIdx.buf);
                         gl.drawElements(gl.LINES, g.wireIdx.count, g.wireIdx.type, 0);
                     }
@@ -1142,7 +1262,7 @@ function buildAssembledEntityHtml(assembly) {
             gl.disable(gl.BLEND);
         }
 
-        // 5. Optional Helpers (EntryPoint radius spheres + Camera/Seat/Weapon/Engine pivot markers)
+        // 5. Optional Helpers (always visible via 2-pass X-ray depth rendering: dim through hull, bright in front)
         if (showHelpers) {
             gl.useProgram(lineProg);
             const lPos = gl.getAttribLocation(lineProg, "aPos");
@@ -1150,30 +1270,59 @@ function buildAssembledEntityHtml(assembly) {
             const lCol = gl.getUniformLocation(lineProg, "uColor");
             gl.enable(gl.BLEND);
             gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-            for (let i = 0; i < SCENE.parts.length; i++) {
-                if (!isPartEffectivelyVisible(i)) continue;
-                const p = SCENE.parts[i];
-                if (!p.helperKind) continue;
-                const isSel = selectedPartIdx === i;
-                const col = isSel ? [1.0, 1.0, 1.0, 1.0] : (HELPER_COLORS[p.helperKind] || HELPER_COLORS.other);
-                gl.uniform4f(lCol, col[0], col[1], col[2], col[3]);
-                const model = new Float32Array(p.worldMatrixGl);
-                if (p.helperKind === "entrypoint" && p.entryRadius > 0) {
-                    const r = p.entryRadius;
-                    const sMat = new Float32Array([r,0,0,0, 0,r,0,0, 0,0,r,0, 0,0,0,1]);
-                    gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, mat4Mul(model, sMat)));
-                    gl.bindBuffer(gl.ARRAY_BUFFER, sphereBuf);
-                    gl.enableVertexAttribArray(lPos);
-                    gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
-                    gl.drawArrays(gl.LINES, 0, sphereVertCount);
+            gl.depthMask(false);
+
+            const drawHelperPass = (xray) => {
+                if (xray) {
+                    gl.disable(gl.DEPTH_TEST);
                 } else {
-                    gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, model));
-                    gl.bindBuffer(gl.ARRAY_BUFFER, crossBuf);
-                    gl.enableVertexAttribArray(lPos);
-                    gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
-                    gl.drawArrays(gl.LINES, 0, 8);
+                    gl.enable(gl.DEPTH_TEST);
+                    gl.depthFunc(gl.LEQUAL);
                 }
-            }
+                for (let i = 0; i < SCENE.parts.length; i++) {
+                    if (!isPartEffectivelyVisible(i)) continue;
+                    const p = SCENE.parts[i];
+                    if (!p.helperKind) continue;
+                    const isSel = selectedPartIdx === i;
+                    const base = isSel ? [1.0, 1.0, 1.0, 1.0] : (HELPER_COLORS[p.helperKind] || HELPER_COLORS.other);
+                    const model = new Float32Array(p.worldMatrixGl);
+                    if (p.helperKind === "entrypoint" && p.entryRadius > 0) {
+                        // Draw center pivot crosshair so EntryPoint origin inside hull is always crisp
+                        const pivotAlpha = isSel ? (xray ? 0.65 : 1.0) : (xray ? 0.45 : 0.95);
+                        gl.uniform4f(lCol, base[0], base[1], base[2], pivotAlpha);
+                        gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, model));
+                        gl.bindBuffer(gl.ARRAY_BUFFER, crossBuf);
+                        gl.enableVertexAttribArray(lPos);
+                        gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
+                        gl.drawArrays(gl.LINES, 0, 8);
+
+                        // Draw true 1:1 3D sphere of radius entryRadius (subtle when unselected, bright when selected)
+                        const sphereAlpha = isSel ? (xray ? 0.55 : 0.98) : (xray ? 0.16 : 0.44);
+                        gl.uniform4f(lCol, base[0], base[1], base[2], sphereAlpha);
+                        const r = p.entryRadius;
+                        const sMat = new Float32Array([r,0,0,0, 0,r,0,0, 0,0,r,0, 0,0,0,1]);
+                        gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, mat4Mul(model, sMat)));
+                        gl.bindBuffer(gl.ARRAY_BUFFER, sphereBuf);
+                        gl.enableVertexAttribArray(lPos);
+                        gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
+                        gl.drawArrays(gl.LINES, 0, sphereVertCount);
+                    } else {
+                        const alpha = isSel ? (xray ? 0.65 : 1.0) : (xray ? 0.42 : base[3]);
+                        gl.uniform4f(lCol, base[0], base[1], base[2], alpha);
+                        gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, model));
+                        gl.bindBuffer(gl.ARRAY_BUFFER, crossBuf);
+                        gl.enableVertexAttribArray(lPos);
+                        gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
+                        gl.drawArrays(gl.LINES, 0, 8);
+                    }
+                }
+            };
+
+            drawHelperPass(true);
+            drawHelperPass(false);
+            gl.depthFunc(gl.LESS);
+            gl.depthMask(true);
+            gl.enable(gl.DEPTH_TEST);
             gl.disable(gl.BLEND);
         }
 
@@ -1248,6 +1397,7 @@ function buildAssembledEntityHtml(assembly) {
             requestRender();
         });
     }
+    document.getElementById("btn-mesh").addEventListener("click", (e) => { showMesh = !showMesh; e.target.classList.toggle("active", showMesh); saveViewStateNow(); requestRender(); });
     document.getElementById("btn-wire").addEventListener("click", (e) => { showWire = !showWire; e.target.classList.toggle("active", showWire); saveViewStateNow(); requestRender(); });
     const colBtn = document.getElementById("btn-col");
     if (colBtn) colBtn.addEventListener("click", () => { showCol = !showCol; colBtn.classList.toggle("active", showCol); updateStats(); saveViewStateNow(); requestRender(); });

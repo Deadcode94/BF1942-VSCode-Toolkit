@@ -4086,10 +4086,11 @@ function createVfsController(vscode, context) {
         await Promise.all(texWorkers);
         if (!isAlive()) return;
 
-        // 4. Compute exact assembled world bounding box across all non-extra mesh parts (fallback to all parts)
+        // 4. Compute exact assembled world bounding box across mesh parts first (don't let large
+        //    EntryPoint spheres inflate the vehicle's BBox or push the initial camera too far out!)
         let minX = Infinity, minY = Infinity, minZ = Infinity;
         let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-        const accumulateBounds = (includeExtras) => {
+        const accumulateBounds = (includeExtras, includeHelpers) => {
             for (const p of parts) {
                 if (!includeExtras && p.isExtra) continue;
                 const lm = p.meshId ? loadedMeshes[p.meshId] : null;
@@ -4105,7 +4106,7 @@ function createVfsController(vscode, context) {
                             }
                         }
                     }
-                } else if (p.helperKind) {
+                } else if (includeHelpers && p.helperKind) {
                     const wp = transformPointBf(p.worldBf, [0, 0, 0]);
                     const r = p.entryRadius > 0 ? p.entryRadius : 0.4;
                     if (wp[0] - r < minX) minX = wp[0] - r; if (wp[0] + r > maxX) maxX = wp[0] + r;
@@ -4114,8 +4115,9 @@ function createVfsController(vscode, context) {
                 }
             }
         };
-        accumulateBounds(false);
-        if (!Number.isFinite(minX)) accumulateBounds(true);
+        accumulateBounds(false, false);
+        if (!Number.isFinite(minX)) accumulateBounds(true, false);
+        if (!Number.isFinite(minX)) accumulateBounds(true, true);
         if (!Number.isFinite(minX)) { minX = -2; minY = 0; minZ = -2; maxX = 2; maxY = 2; maxZ = 2; }
 
         const center = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];

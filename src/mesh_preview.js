@@ -229,6 +229,7 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         <button class="btn" data-shade="clay" title="Solid clay shading">Clay</button>
         <button class="btn" data-shade="normals" title="Visualize vertex normals (RGB)">Normals</button>
         <span class="sep"></span>
+        <button class="btn active" id="btn-mesh" title="Show/hide visual LOD mesh (turn off to inspect COL only)">Mesh</button>
         <button class="btn" id="btn-wire" title="Toggle wireframe overlay">Wire</button>
         ${colBtnHtml}
         <button class="btn" id="btn-bbox" title="Toggle bounding box">BBox</button>
@@ -374,6 +375,21 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         "precision mediump float; uniform vec4 uColor; void main() { gl_FragColor = uColor; }"
     );
 
+    const colFaceProg = createProgram(
+        "attribute vec3 aPos; attribute vec3 aNorm; uniform mat4 uMvp; varying vec3 vNorm;" +
+        "void main() { vNorm = aNorm; gl_Position = uMvp * vec4(aPos, 1.0); }",
+        "precision mediump float; varying vec3 vNorm; uniform vec4 uColor;" +
+        "void main() {" +
+        "  vec3 n = normalize(vNorm);" +
+        "  if (!gl_FrontFacing) n = -n;" +
+        "  float key = max(dot(n, normalize(vec3(0.55, 0.85, 0.65))), 0.0);" +
+        "  float fill = max(dot(n, normalize(vec3(-0.65, 0.25, -0.55))), 0.0) * 0.35;" +
+        "  float hemi = 0.34 + 0.14 * (n.y * 0.5 + 0.5);" +
+        "  float lit = clamp(hemi + key * 0.65 + fill, 0.25, 1.15);" +
+        "  gl_FragColor = vec4(uColor.rgb * lit, uColor.a);" +
+        "}"
+    );
+
     // --- Upload Textures ---
     function isPow2(v) { return v > 0 && (v & (v - 1)) === 0; }
     const glTextures = new Map();
@@ -504,16 +520,20 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         return { label: lod.label, totalVertices: lod.totalVertices, totalTriangles: lod.totalTriangles, materials: mats };
     });
 
-    // --- Collision Mesh Wireframes (color-coded by BF1942 material ID from materialManagerdefine.con!) ---
+    // --- Collision Meshes: Shaded Faces + Edge Outlines (color-coded by BF1942 material ID!) ---
     const colPalette = [
-        [0.15, 0.88, 0.95, 0.92],
-        [0.98, 0.72, 0.15, 0.92],
-        [0.95, 0.35, 0.75, 0.92],
-        [0.42, 0.92, 0.38, 0.92],
-        [1.00, 0.45, 0.25, 0.92],
-        [0.65, 0.52, 1.00, 0.92],
-        [0.95, 0.95, 0.32, 0.92],
-        [0.25, 0.95, 0.68, 0.92]
+        [0.15, 0.85, 0.95, 1.0],
+        [0.98, 0.70, 0.14, 1.0],
+        [0.95, 0.34, 0.72, 1.0],
+        [0.36, 0.88, 0.36, 1.0],
+        [0.98, 0.42, 0.22, 1.0],
+        [0.62, 0.48, 0.98, 1.0],
+        [0.94, 0.92, 0.26, 1.0],
+        [0.22, 0.92, 0.66, 1.0],
+        [0.96, 0.26, 0.32, 1.0],
+        [0.32, 0.62, 0.98, 1.0],
+        [0.86, 0.62, 0.42, 1.0],
+        [0.72, 0.88, 0.45, 1.0]
     ];
     const colMatColorMap = new Map();
     function getColMatColor(matId) {
@@ -524,6 +544,41 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
     }
     function rgbCss(c) {
         return "rgb(" + Math.round(c[0] * 255) + "," + Math.round(c[1] * 255) + "," + Math.round(c[2] * 255) + ")";
+    }
+    function buildFlatFaceBuffers(posF32, tris) {
+        const triCount = Math.floor(tris.length / 3);
+        const fPos = new Float32Array(triCount * 9);
+        const fNorm = new Float32Array(triCount * 9);
+        for (let t = 0; t < triCount; t++) {
+            // Flip winding (i0, i2, i1) to match Z negation
+            const i0 = tris[t * 3] * 3;
+            const i1 = tris[t * 3 + 2] * 3;
+            const i2 = tris[t * 3 + 1] * 3;
+            const x0 = posF32[i0], y0 = posF32[i0 + 1], z0 = posF32[i0 + 2];
+            const x1 = posF32[i1], y1 = posF32[i1 + 1], z1 = posF32[i1 + 2];
+            const x2 = posF32[i2], y2 = posF32[i2 + 1], z2 = posF32[i2 + 2];
+            const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
+            const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
+            let nx = e1y * e2z - e1z * e2y;
+            let ny = e1z * e2x - e1x * e2z;
+            let nz = e1x * e2y - e1y * e2x;
+            const len = Math.hypot(nx, ny, nz);
+            if (len > 1e-6) { nx /= len; ny /= len; nz /= len; } else { nx = 0; ny = 1; nz = 0; }
+            const o = t * 9;
+            fPos[o] = x0; fPos[o + 1] = y0; fPos[o + 2] = z0;
+            fPos[o + 3] = x1; fPos[o + 4] = y1; fPos[o + 5] = z1;
+            fPos[o + 6] = x2; fPos[o + 7] = y2; fPos[o + 8] = z2;
+            fNorm[o] = nx; fNorm[o + 1] = ny; fNorm[o + 2] = nz;
+            fNorm[o + 3] = nx; fNorm[o + 4] = ny; fNorm[o + 5] = nz;
+            fNorm[o + 6] = nx; fNorm[o + 7] = ny; fNorm[o + 8] = nz;
+        }
+        const facePosBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, facePosBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, fPos, gl.STATIC_DRAW);
+        const faceNormBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, faceNormBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, fNorm, gl.STATIC_DRAW);
+        return { facePosBuf, faceNormBuf, faceVertCount: triCount * 3 };
     }
     function buildColMatGroups(c) {
         const idxArr = b64ToIndices(c._idxB64, c._idx32);
@@ -538,23 +593,29 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         }
         const groups = [];
         for (const [mid, tris] of Array.from(byMat.entries()).sort((a, b) => a[0] - b[0])) {
+            const faces = buildFlatFaceBuffers(c._posF32, tris);
             groups.push({
                 matId: mid,
                 triCount: Math.floor(tris.length / 3),
+                facePosBuf: faces.facePosBuf,
+                faceNormBuf: faces.faceNormBuf,
+                faceVertCount: faces.faceVertCount,
                 wireIdx: makeIndexBuffer(buildWireIndices(tris)),
                 color: getColMatColor(mid)
             });
         }
+        c._posF32 = null;
         c._idxB64 = null;
         c._matIdsB64 = null;
         return groups;
     }
 
     const gpuCols = (SCENE.collisionMeshes || []).map((c) => {
+        const posF32 = flipZInPlace(b64ToFloat32(c.posB64));
         const posBuf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, flipZInPlace(b64ToFloat32(c.posB64)), gl.STATIC_DRAW);
-        return { posBuf, _idxB64: c.idxB64, _idx32: c.idx32, _matIdsB64: c.matIdsB64 || "", matGroups: null };
+        gl.bufferData(gl.ARRAY_BUFFER, posF32, gl.STATIC_DRAW);
+        return { posBuf, _posF32: posF32, _idxB64: c.idxB64, _idx32: c.idx32, _matIdsB64: c.matIdsB64 || "", matGroups: null };
     });
 
     // --- Bounding Box + Ground Grid Buffers ---
@@ -591,6 +652,7 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
     let camTarget = baseCenter.slice();
 
     let shadeMode = 0; // 0=textured, 1=clay, 2=normals
+    let showMesh = true;
     let showWire = false;
     let showCol = false;
     let showBbox = false;
@@ -695,7 +757,7 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
 
         // 2. Active LOD Solid / Textured Mesh
         const lod = gpuLods[activeLodIdx];
-        if (lod) {
+        if (showMesh && lod) {
             gl.useProgram(meshProg);
             const locPos = gl.getAttribLocation(meshProg, "aPos");
             const locNorm = gl.getAttribLocation(meshProg, "aNorm");
@@ -703,6 +765,10 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, "uMvp"), false, mvp);
             gl.uniform1i(gl.getUniformLocation(meshProg, "uMode"), shadeMode);
             gl.uniform1i(gl.getUniformLocation(meshProg, "uTex"), 0);
+            if (showCol && gpuCols.length > 0) {
+                gl.enable(gl.POLYGON_OFFSET_FILL);
+                gl.polygonOffset(2.0, 2.0);
+            }
 
             // Draw opaque materials first, then transparent materials
             const ordered = [
@@ -743,7 +809,10 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
                 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.triIdx.buf);
                 gl.drawElements(gl.TRIANGLES, m.triIdx.count, m.triIdx.type, 0);
             }
+            gl.disable(gl.POLYGON_OFFSET_FILL);
             gl.disable(gl.BLEND);
+            if (locNorm >= 0) gl.disableVertexAttribArray(locNorm);
+            if (locUv >= 0) gl.disableVertexAttribArray(locUv);
 
             // 3. Optional Wireframe Overlay
             if (showWire) {
@@ -753,7 +822,6 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
                 gl.uniform4f(gl.getUniformLocation(lineProg, "uColor"), 0.85, 0.95, 1.0, 0.42);
                 gl.enable(gl.BLEND);
                 gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-                gl.enable(gl.POLYGON_OFFSET_FILL);
                 for (const m of lod.materials) {
                     if (!m.wireIdx && m._triSrc) {
                         m.wireIdx = makeIndexBuffer(buildWireIndices(m._triSrc));
@@ -766,13 +834,48 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
                     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.wireIdx.buf);
                     gl.drawElements(gl.LINES, m.wireIdx.count, m.wireIdx.type, 0);
                 }
-                gl.disable(gl.POLYGON_OFFSET_FILL);
                 gl.disable(gl.BLEND);
             }
         }
 
-        // 4. Optional Collision Mesh Wireframe Overlay (per-material-ID colors)
+        // 4. Optional Collision Mesh Shaded Faces + Subtle Edge Creases (per-material-ID colors)
         if (showCol && gpuCols.length > 0) {
+            const colOpaque = !showMesh;
+            const faceAlpha = colOpaque ? 1.0 : 0.62;
+            gl.useProgram(colFaceProg);
+            const fPos = gl.getAttribLocation(colFaceProg, "aPos");
+            const fNorm = gl.getAttribLocation(colFaceProg, "aNorm");
+            const fCol = gl.getUniformLocation(colFaceProg, "uColor");
+            gl.uniformMatrix4fv(gl.getUniformLocation(colFaceProg, "uMvp"), false, mvp);
+            gl.enable(gl.POLYGON_OFFSET_FILL);
+            gl.polygonOffset(1.0, 1.0);
+            if (colOpaque) {
+                gl.disable(gl.BLEND);
+                gl.depthMask(true);
+            } else {
+                gl.enable(gl.BLEND);
+                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                gl.depthMask(false);
+            }
+            for (const c of gpuCols) {
+                if (!c.matGroups && c._idxB64) c.matGroups = buildColMatGroups(c);
+                for (const g of (c.matGroups || [])) {
+                    if (!g.facePosBuf || g.faceVertCount === 0) continue;
+                    gl.uniform4f(fCol, g.color[0], g.color[1], g.color[2], faceAlpha);
+                    gl.bindBuffer(gl.ARRAY_BUFFER, g.facePosBuf);
+                    gl.enableVertexAttribArray(fPos);
+                    gl.vertexAttribPointer(fPos, 3, gl.FLOAT, false, 0, 0);
+                    gl.bindBuffer(gl.ARRAY_BUFFER, g.faceNormBuf);
+                    gl.enableVertexAttribArray(fNorm);
+                    gl.vertexAttribPointer(fNorm, 3, gl.FLOAT, false, 0, 0);
+                    gl.drawArrays(gl.TRIANGLES, 0, g.faceVertCount);
+                }
+            }
+            gl.disable(gl.POLYGON_OFFSET_FILL);
+            gl.depthMask(true);
+            if (fNorm >= 0) gl.disableVertexAttribArray(fNorm);
+
+            // Subtle crease lines over collision faces so facet boundaries remain readable
             gl.useProgram(lineProg);
             const lPos = gl.getAttribLocation(lineProg, "aPos");
             const lCol = gl.getUniformLocation(lineProg, "uColor");
@@ -780,15 +883,16 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             gl.enable(gl.BLEND);
             gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
             for (const c of gpuCols) {
-                if (!c.matGroups && c._idxB64) {
-                    c.matGroups = buildColMatGroups(c);
-                }
                 gl.bindBuffer(gl.ARRAY_BUFFER, c.posBuf);
                 gl.enableVertexAttribArray(lPos);
                 gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
                 for (const g of (c.matGroups || [])) {
                     if (!g.wireIdx || g.wireIdx.count === 0) continue;
-                    gl.uniform4f(lCol, g.color[0], g.color[1], g.color[2], g.color[3]);
+                    if (colOpaque) {
+                        gl.uniform4f(lCol, 0.05, 0.07, 0.1, 0.36);
+                    } else {
+                        gl.uniform4f(lCol, g.color[0], g.color[1], g.color[2], 0.55);
+                    }
                     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.wireIdx.buf);
                     gl.drawElements(gl.LINES, g.wireIdx.count, g.wireIdx.type, 0);
                 }
@@ -873,6 +977,8 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
             requestRender();
         });
     }
+    const meshBtn = document.getElementById("btn-mesh");
+    if (meshBtn) meshBtn.addEventListener("click", () => { showMesh = !showMesh; meshBtn.classList.toggle("active", showMesh); requestRender(); });
     const wireBtn = document.getElementById("btn-wire");
     if (wireBtn) wireBtn.addEventListener("click", () => { showWire = !showWire; wireBtn.classList.toggle("active", showWire); requestRender(); });
     const colBtn = document.getElementById("btn-col");
