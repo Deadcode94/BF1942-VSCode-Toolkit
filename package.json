@@ -335,14 +335,49 @@
                     "group": "navigation@4"
                 },
                 {
-                    "command": "bf1942.filterProblemsByLevel",
+                    "command": "bf1942.browseSymbols",
                     "when": "view == bf1942.modExplorer",
-                    "group": "secondary@1"
+                    "group": "1_explore@1"
                 },
                 {
                     "command": "bf1942.openMaterialMatrix",
                     "when": "view == bf1942.modExplorer",
-                    "group": "secondary@2"
+                    "group": "1_explore@2"
+                },
+                {
+                    "command": "bf1942.openFromRfa",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "1_explore@3"
+                },
+                {
+                    "command": "bf1942.scaffoldNew",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "2_create@1"
+                },
+                {
+                    "command": "bf1942.packMod",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "3_pack@1"
+                },
+                {
+                    "command": "bf1942.compileModXml",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "3_pack@2"
+                },
+                {
+                    "command": "bf1942.filterProblemsByLevel",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "4_settings@1"
+                },
+                {
+                    "command": "bf1942.clearAuditProblems",
+                    "when": "view == bf1942.modExplorer && bf1942.hasAuditProblems",
+                    "group": "4_settings@2"
+                },
+                {
+                    "command": "bf1942.configurePaths",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "4_settings@3"
                 },
                 {
                     "command": "bf1942.activeLevelCheck",
@@ -362,12 +397,27 @@
                 {
                     "command": "bf1942.activeLevelOpenVfs",
                     "when": "view == bf1942.activeLevel && bf1942.activeTargetIsPacked",
-                    "group": "secondary@1"
+                    "group": "1_inspect@1"
                 },
                 {
                     "command": "bf1942.activeLevelRevealFolder",
                     "when": "view == bf1942.activeLevel && bf1942.activeTargetIsDisk",
-                    "group": "secondary@2"
+                    "group": "1_inspect@2"
+                },
+                {
+                    "command": "bf1942.diffLevel",
+                    "when": "view == bf1942.activeLevel && bf1942.activeTargetIsLevel && bf1942.activeTargetIsDisk",
+                    "group": "2_pack@1"
+                },
+                {
+                    "command": "bf1942.packLevel",
+                    "when": "view == bf1942.activeLevel && bf1942.activeTargetIsLevel && bf1942.activeTargetIsDisk",
+                    "group": "2_pack@2"
+                },
+                {
+                    "command": "bf1942.packPatch",
+                    "when": "view == bf1942.activeLevel && bf1942.activeTargetIsLevel && bf1942.activeTargetIsDisk",
+                    "group": "2_pack@3"
                 }
             ],
             "view/item/context": [
