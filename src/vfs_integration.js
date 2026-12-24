@@ -7,7 +7,16 @@ const { showAuditReportPanel, attachAuditReportPanel } = require("./audit_report
 const { createConfigPanelController } = require("./config_panel");
 const { createMediaPreviewController } = require("./media_preview");
 const { createSymbolsBrowserController } = require("./symbols_browser");
-const { parseRsMaterials } = require("./sm_parser");
+const { parseStandardMesh, parseRsMaterials } = require("./sm_parser");
+const { decodeImageToPng } = require("./asset_decoder");
+const {
+    mat4IdentityBf,
+    mat4LocalBf,
+    mat4MulColMajor,
+    bfMatrixToWebGl,
+    transformPointBf,
+    buildAssembledEntityHtml
+} = require("./entity_assembler_preview");
 const backupMgr = require("./backup_manager");
 
 const RFA_URI_SCHEME = "bf1942-rfa";
@@ -3767,9 +3776,299 @@ function createVfsController(vscode, context) {
         };
     }
 
+    let assemblyPanel = null;
+    let assemblyDisposed = true;
+    let assemblySeq = 0;
+
+    async function openAssembledEntityPreview(symKey) {
+        const syms = state.symbols;
+        if (!syms || !syms.object_templates) {
+            vscode.window.showInformationMessage("BF1942: No symbols loaded yet. Open a BF1942 mod/level first.");
+            return;
+        }
+        const keyLow = String(symKey || "").toLowerCase();
+        const objReg = syms.object_templates;
+        const geomReg = syms.geometry_templates || {};
+        const rootRec = objReg[keyLow];
+        if (!rootRec) {
+            vscode.window.showWarningMessage(`BF1942: ObjectTemplate '${symKey}' not found in current index.`);
+            return;
+        }
+
+        const mySeq = ++assemblySeq;
+        const title = `3D Assembly: ${rootRec.n || symKey}`;
+        const iconUri = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "lang-sm.svg"));
+        if (assemblyPanel && !assemblyDisposed) {
+            try {
+                assemblyPanel.title = title;
+                assemblyPanel.reveal(vscode.ViewColumn.Beside, false);
+            } catch (_e) {
+                assemblyPanel = null;
+                assemblyDisposed = true;
+            }
+        }
+        if (!assemblyPanel || assemblyDisposed) {
+            assemblyPanel = vscode.window.createWebviewPanel(
+                "bf1942.entityAssembly",
+                title,
+                vscode.ViewColumn.Beside,
+                { enableScripts: true, retainContextWhenHidden: false }
+            );
+            assemblyDisposed = false;
+            assemblyPanel.iconPath = iconUri;
+            assemblyPanel.onDidDispose(() => {
+                assemblyDisposed = true;
+                assemblyPanel = null;
+                assemblySeq++;
+            });
+            assemblyPanel.webview.onDidReceiveMessage(async (msg) => {
+                if (!msg || typeof msg !== "object") return;
+                if (msg.type === "openSymbol") {
+                    await openAuditLocation(msg, vscode.ViewColumn.Active);
+                }
+            });
+        }
+        const panel = assemblyPanel;
+        const isAlive = () => Boolean(panel && !assemblyDisposed && panel === assemblyPanel && mySeq === assemblySeq);
+        const setHtml = (html) => {
+            if (!isAlive()) return;
+            try { panel.webview.html = html; } catch (_e) { /* disposed */ }
+        };
+        setHtml(`<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
+            html,body{height:100%;margin:0;background:var(--vscode-editor-background,#1e1e1e);color:var(--vscode-foreground,#ccc);font-family:var(--vscode-font-family,sans-serif);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;}
+            .spin{width:24px;height:24px;border-radius:50%;border:2.5px solid rgba(128,128,128,.28);border-top-color:var(--vscode-progressBar-background,#0e70c0);animation:s .8s linear infinite;}
+            @keyframes s{to{transform:rotate(360deg)}}
+        </style></head><body><div class="spin"></div><div><b>Assembling ${String(rootRec.n || symKey).replace(/</g, "&lt;")}...</b></div><div style="font-size:11.5px;opacity:.75">Loading child .sm meshes, .rs shaders &amp; textures...</div></body></html>`);
+
+        const curLvlName = state.currentLevelName || "";
+        const ctxInfo = {
+            currentLevelName: curLvlName,
+            levelDir: state.currentLevelDir || "",
+            modRoot: state.currentModRoot || ""
+        };
+
+        const classifyHelper = (typeStr) => {
+            const t = String(typeStr || "").toLowerCase();
+            if (t === "entrypoint") return "entrypoint";
+            if (t === "camera" || t === "overheadcamera" || t === "freecamera") return "camera";
+            if (t === "seatobject") return "seat";
+            if (t === "firearms" || t === "handfirearms") return "weapon";
+            if (t === "engine") return "engine";
+            return "";
+        };
+
+        // 1. Hierarchical transform traversal (proper 4x4 BF1942 left-handed matrix composition)
+        const parts = [];
+        const uniqueSmTargets = new Map(); // meshId -> { hit, rawName }
+        let partBudget = 240;
+
+        function walkAssembly(k, parentWorldBf, depth, localPos, localRot, relLbl, parentIsExtra, ancestorStack) {
+            if (partBudget <= 0) return;
+            const lk = String(k || "").toLowerCase();
+            const rec = objReg[lk];
+            if (!rec) return;
+            if (ancestorStack.has(lk)) return; // cycle guard
+
+            const localBf = mat4LocalBf(localPos, localRot);
+            const worldBf = mat4MulColMajor(parentWorldBf, localBf);
+            const dispName = rec.n || k;
+            const typeStr = rec.t || "ObjectTemplate";
+            const isExtra = parentIsExtra ||
+                /(?:wreck|simple)$/i.test(dispName) ||
+                /^(?:addArmorEffect|projectile|template\(Emitter\))/i.test(String(relLbl || ""));
+
+            // Resolve first .sm geometry on this template (if any)
+            let meshId = "";
+            let meshName = "";
+            for (const gKey of (rec.g || [])) {
+                const gRec = geomReg[String(gKey).toLowerCase()];
+                if (!gRec || !Array.isArray(gRec.m) || gRec.m.length === 0) continue;
+                for (const mf of gRec.m) {
+                    const hit = findExternalAssetLocation(syms, `GeometryTemplate.file ${mf}`, null, ctxInfo);
+                    if (!hit || (!hit.absPath && !(hit.rfaPath && hit.rfaMember))) continue;
+                    const pStr = String(hit.rfaMember || hit.absPath || hit.relPath || "").toLowerCase();
+                    if (!pStr.endsWith(".sm")) continue;
+                    meshId = hit.rfaPath ? `rfa::${hit.rfaPath.toLowerCase()}::${hit.rfaMember.toLowerCase()}` : `disk::${path.resolve(hit.absPath).toLowerCase()}`;
+                    meshName = path.posix.basename(pStr.replace(/\\/g, "/"));
+                    if (!uniqueSmTargets.has(meshId)) {
+                        uniqueSmTargets.set(meshId, { hit, rawName: mf, name: meshName });
+                    }
+                    break;
+                }
+                if (meshId) break;
+            }
+
+            const firstLoc = Array.isArray(rec.l) && rec.l.length > 0 ? unpackSymbolLocation(syms, rec.l[0]) : null;
+            const helperKind = classifyHelper(typeStr);
+            const entryRadius = (helperKind === "entrypoint") ? (Number(rec.er) || 1.5) : 0;
+
+            partBudget--;
+            parts.push({
+                name: dispName,
+                key: lk,
+                type: typeStr,
+                depth,
+                pos: localPos,
+                rot: localRot,
+                worldBf,
+                worldMatrixGl: bfMatrixToWebGl(worldBf),
+                meshId,
+                meshName,
+                helperKind,
+                entryRadius,
+                isExtra,
+                loc: firstLoc
+            });
+
+            // Only traverse physical child attachments (addTemplate + random variants)
+            const nextStack = new Set(ancestorStack);
+            nextStack.add(lk);
+            for (const ch of (rec.c || [])) {
+                if (!Array.isArray(ch) || !ch[0]) continue;
+                const cKey = ch[0];
+                const cRel = ch[1] || "addTemplate";
+                if (!String(cRel).startsWith("addTemplate") && !String(cRel).startsWith("addArmorEffect")) continue;
+                const cPos = (Array.isArray(ch[2]) && ch[2].length === 3) ? ch[2] : [0, 0, 0];
+                const cRot = (Array.isArray(ch[3]) && ch[3].length === 3) ? ch[3] : [0, 0, 0];
+                walkAssembly(cKey, worldBf, depth + 1, cPos, cRot, cRel, isExtra, nextStack);
+            }
+        }
+
+        walkAssembly(keyLow, mat4IdentityBf(), 0, [0, 0, 0], [0, 0, 0], "root", false, new Set());
+
+        // 2. Load & parse unique .sm meshes + companion .rs + unique textures (bounded concurrency 4)
+        const loadedMeshes = {};
+        const textureQueue = new Map(); // texKey -> { rawTex, samplePayload, mats: [] }
+        const smEntries = Array.from(uniqueSmTargets.entries());
+        let smIdx = 0;
+        const smWorkers = Array.from({ length: Math.min(4, smEntries.length) }, async () => {
+            while (smIdx < smEntries.length) {
+                if (!isAlive()) return;
+                const [meshId, info] = smEntries[smIdx++];
+                try {
+                    const raw = await readAssetBinaryBytes(info.hit);
+                    if (!isAlive() || !raw || raw.length === 0) continue;
+                    const parsed = parseStandardMesh(raw);
+                    if (!parsed.ok) continue;
+                    let rsMaterials = {};
+                    const meshPayload = {
+                        absPath: info.hit.absPath || "",
+                        rfaPath: info.hit.rfaPath || "",
+                        rfaMember: info.hit.rfaMember || "",
+                        relPath: info.hit.rfaMember || info.hit.relPath || info.rawName,
+                        layer: info.hit.layer || ""
+                    };
+                    let rsText = "";
+                    if (info.hit.companionRs) {
+                        const rBuf = await readAssetBinaryBytes(info.hit.companionRs);
+                        if (rBuf && rBuf.length > 0) rsText = rBuf.toString("utf8");
+                    } else {
+                        const rsRes = await resolveRsForMesh(meshPayload);
+                        if (rsRes && rsRes.text) rsText = rsRes.text;
+                    }
+                    if (!isAlive()) return;
+                    if (rsText) {
+                        rsMaterials = parseRsMaterials(rsText);
+                        for (const mat of Object.values(rsMaterials)) {
+                            const rawTex = String(mat.texture || "").trim();
+                            if (!rawTex) continue;
+                            const texKey = rawTex.toLowerCase();
+                            if (!textureQueue.has(texKey)) {
+                                textureQueue.set(texKey, { rawTex, samplePayload: meshPayload, mats: [] });
+                            }
+                            textureQueue.get(texKey).mats.push(mat);
+                        }
+                    }
+                    loadedMeshes[meshId] = { name: info.name, meshData: parsed, rsMaterials };
+                } catch (_e) { /* skip unreadable .sm */ }
+            }
+        });
+        await Promise.all(smWorkers);
+        if (!isAlive()) return;
+
+        // 3. Decode unique textures (bounded concurrency 4, maxDim 512)
+        const decodedTextures = {};
+        const texList = Array.from(textureQueue.entries());
+        let tIdx = 0;
+        const texWorkers = Array.from({ length: Math.min(4, texList.length) }, async () => {
+            while (tIdx < texList.length) {
+                if (!isAlive()) return;
+                const [texKey, entry] = texList[tIdx++];
+                try {
+                    const texRes = await resolveTextureForRs(entry.rawTex, entry.samplePayload);
+                    if (!isAlive()) return;
+                    if (texRes && Buffer.isBuffer(texRes.buf) && texRes.buf.length > 0 && texRes.buf.length <= 16 * 1024 * 1024) {
+                        const dec = decodeImageToPng(texRes.buf, texRes.name || entry.rawTex, { maxDim: 512 });
+                        if (dec && dec.ok && dec.pngBase64) {
+                            decodedTextures[texKey] = `data:image/png;base64,${dec.pngBase64}`;
+                            for (const m of entry.mats) m.textureKey = texKey;
+                        }
+                    }
+                } catch (_e) { /* skip unreadable texture */ }
+            }
+        });
+        await Promise.all(texWorkers);
+        if (!isAlive()) return;
+
+        // 4. Compute exact assembled world bounding box across all non-extra mesh parts (fallback to all parts)
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        const accumulateBounds = (includeExtras) => {
+            for (const p of parts) {
+                if (!includeExtras && p.isExtra) continue;
+                const lm = p.meshId ? loadedMeshes[p.meshId] : null;
+                if (lm && lm.meshData && Array.isArray(lm.meshData.boundingBox)) {
+                    const b = lm.meshData.boundingBox;
+                    for (const cx of [b[0], b[3]]) {
+                        for (const cy of [b[1], b[4]]) {
+                            for (const cz of [b[2], b[5]]) {
+                                const wp = transformPointBf(p.worldBf, [cx, cy, cz]);
+                                if (wp[0] < minX) minX = wp[0]; if (wp[0] > maxX) maxX = wp[0];
+                                if (wp[1] < minY) minY = wp[1]; if (wp[1] > maxY) maxY = wp[1];
+                                if (wp[2] < minZ) minZ = wp[2]; if (wp[2] > maxZ) maxZ = wp[2];
+                            }
+                        }
+                    }
+                } else if (p.helperKind) {
+                    const wp = transformPointBf(p.worldBf, [0, 0, 0]);
+                    const r = p.entryRadius > 0 ? p.entryRadius : 0.4;
+                    if (wp[0] - r < minX) minX = wp[0] - r; if (wp[0] + r > maxX) maxX = wp[0] + r;
+                    if (wp[1] - r < minY) minY = wp[1] - r; if (wp[1] + r > maxY) maxY = wp[1] + r;
+                    if (wp[2] - r < minZ) minZ = wp[2] - r; if (wp[2] + r > maxZ) maxZ = wp[2] + r;
+                }
+            }
+        };
+        accumulateBounds(false);
+        if (!Number.isFinite(minX)) accumulateBounds(true);
+        if (!Number.isFinite(minX)) { minX = -2; minY = 0; minZ = -2; maxX = 2; maxY = 2; maxZ = 2; }
+
+        const center = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+        const radius = Math.max(0.5, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5);
+        const cleanParts = parts.map((p) => {
+            const copy = Object.assign({}, p);
+            delete copy.worldBf;
+            return copy;
+        });
+
+        setHtml(buildAssembledEntityHtml({
+            rootName: rootRec.n || symKey,
+            rootType: rootRec.t || "ObjectTemplate",
+            modName: state.activeMod || "bf1942",
+            boundingBox: [minX, minY, minZ, maxX, maxY, maxZ],
+            center,
+            radius,
+            meshes: loadedMeshes,
+            textures: decodedTextures,
+            parts: cleanParts
+        }));
+    }
+
     const symbolsBrowser = createSymbolsBrowserController(vscode, {
         openSymbol: async (msg) => {
             await openAuditLocation(msg, vscode.ViewColumn.Active);
+        },
+        assembleEntity: async (msg) => {
+            if (msg && msg.key) await openAssembledEntityPreview(msg.key);
         },
         previewAsset: async (msg) => {
             if (!msg || typeof msg !== "object") return;
@@ -3873,6 +4172,49 @@ function createVfsController(vscode, context) {
         }
 
         symbolsBrowser.open(state.symbols, buildSymbolsMeta(), targetKey ? { kind: targetKind, key: targetKey } : null);
+    }
+
+    async function assembleEntity3DCommand() {
+        const activeEditor = vscode.window.activeTextEditor;
+        const activeDoc = activeEditor ? activeEditor.document : null;
+        if (!(await ensureSymbolsLoadedForUi())) {
+            vscode.window.showInformationMessage("No BF1942 symbols loaded yet. Configure your BF1942 folder or select a mod first.");
+            return;
+        }
+        let targetKey = "";
+        if (activeEditor && activeDoc && isBfDocument(activeDoc)) {
+            const pos = activeEditor.selection.active;
+            const wordRange = activeDoc.getWordRangeAtPosition(pos, /[A-Za-z0-9_.-]+/);
+            const word = wordRange ? activeDoc.getText(wordRange).toLowerCase() : "";
+            if (word && state.symbols.object_templates && state.symbols.object_templates[word]) {
+                targetKey = word;
+            } else {
+                for (let ln = pos.line; ln >= 0; ln--) {
+                    const txt = activeDoc.lineAt(ln).text.trim();
+                    const m = /^ObjectTemplate\.(?:create\s+\S+\s+|active\s+)(\S+)/i.exec(txt);
+                    if (m) {
+                        const k = m[1].toLowerCase();
+                        if (state.symbols.object_templates && state.symbols.object_templates[k]) {
+                            targetKey = k;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!targetKey) {
+            const items = Object.entries(state.symbols.object_templates || {})
+                .filter(([, r]) => r && (r.t === "PlayerControlObject" || (Array.isArray(r.c) && r.c.length > 0)))
+                .map(([k, r]) => ({ label: r.n || k, description: r.t || "ObjectTemplate", key: k }))
+                .sort((a, b) => (a.description === "PlayerControlObject" ? 0 : 1) - (b.description === "PlayerControlObject" ? 0 : 1) || a.label.localeCompare(b.label));
+            const picked = await vscode.window.showQuickPick(items, {
+                title: "BF1942: 3D Assemble Vehicle / Entity",
+                placeHolder: "Pick a PlayerControlObject or multi-part ObjectTemplate to assemble in 3D..."
+            });
+            if (!picked) return;
+            targetKey = picked.key;
+        }
+        await openAssembledEntityPreview(targetKey);
     }
 
     async function pickAndSaveGameDir() {
@@ -5448,6 +5790,7 @@ function createVfsController(vscode, context) {
     const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
     const subCmdInspectEntity = vscode.commands.registerCommand("bf1942.inspectEntity", inspectEntityCommand);
+    const subCmdAssembleEntity = vscode.commands.registerCommand("bf1942.assembleEntity3D", assembleEntity3DCommand);
     const subCmdShowCallers = vscode.commands.registerCommand("bf1942.showFileCallers", showFileCallersCommand);
     const subCmdOpenEnclosingVfs = vscode.commands.registerCommand("bf1942.openEnclosingVfs", openEnclosingVfsCommand);
     const subCmdOpenRfaLink = vscode.commands.registerCommand("bf1942.openRfaLink", async (arg) => {
@@ -5869,7 +6212,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdShowCallers, subCmdOpenEnclosingVfs,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subSmCustomEditor, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );

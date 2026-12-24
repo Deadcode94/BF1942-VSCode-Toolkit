@@ -2,7 +2,7 @@
     "name": "bf1942-toolkit",
     "displayName": "Battlefield 1942 Toolkit",
     "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts, sound scripts, and shaders.",
-    "version": "0.9.0",
+    "version": "0.10.0",
     "publisher": "local-dev",
     "license": "MIT",
     "engines": {
@@ -117,6 +117,11 @@
             {
                 "command": "bf1942.inspectEntity",
                 "title": "Explore: Inspect Entity & Assets...",
+                "category": "BF1942"
+            },
+            {
+                "command": "bf1942.assembleEntity3D",
+                "title": "Explore: 3D Assemble Vehicle / Entity...",
                 "category": "BF1942"
             },
             {
@@ -376,6 +381,11 @@
                     "command": "bf1942.inspectEntity",
                     "when": "editorLangId == bf1942",
                     "group": "navigation@1"
+                },
+                {
+                    "command": "bf1942.assembleEntity3D",
+                    "when": "editorLangId == bf1942",
+                    "group": "navigation@2"
                 }
             ],
             "editor/title": [

@@ -682,6 +682,7 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
                 <div class="insp-title" id="insp-title">Entity Inspector</div>
                 <div class="insp-btns">
                     <button id="insp-back" style="display:none" title="Back to previous entity">&larr; Back</button>
+                    <button id="insp-assemble" style="display:none" title="Assemble full 3D entity with all child parts, wheels, turrets, and EntryPoint helpers">🧊 3D Assemble</button>
                     <button id="insp-jump" style="display:none" title="Open definition in editor">Open Def &nearr;</button>
                     <button id="insp-close" title="Close Entity Inspector">&times;</button>
                 </div>
@@ -706,6 +707,7 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
     const inspSubEl = document.getElementById("insp-sub");
     const inspBodyEl = document.getElementById("insp-body");
     const inspBackBtn = document.getElementById("insp-back");
+    const inspAssembleBtn = document.getElementById("insp-assemble");
     const inspJumpBtn = document.getElementById("insp-jump");
 
     let groupBy = "type"; // "type" | "layer" | "folder"
@@ -856,6 +858,7 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         selectedKind = kind || "obj";
         selectedKey = String(key).toLowerCase();
         inspBackBtn.style.display = inspHistory.length > 0 ? "" : "none";
+        inspAssembleBtn.style.display = "none";
         inspJumpBtn.style.display = "none";
         currentInspLoc = null;
         inspEl.classList.add("open");
@@ -950,6 +953,7 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         const ent = res.entity || {};
         inspTitleEl.textContent = ent.name || selectedKey;
         currentInspLoc = ent.loc || null;
+        inspAssembleBtn.style.display = (ent.kind === "obj") ? "" : "none";
         inspJumpBtn.style.display = currentInspLoc ? "" : "none";
 
         inspSubEl.innerHTML = "";
@@ -1921,6 +1925,11 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         const prev = inspHistory.pop();
         if (prev) requestInspect(prev.kind, prev.key, false);
     });
+    inspAssembleBtn.addEventListener("click", () => {
+        if (selectedKey && selectedKind === "obj") {
+            vscode.postMessage({ type: "assembleEntity", key: selectedKey });
+        }
+    });
     inspJumpBtn.addEventListener("click", () => {
         if (currentInspLoc) openSymbolDef(currentInspLoc);
     });
@@ -1986,6 +1995,8 @@ function createSymbolsBrowserController(vscode, callbacks) {
             if (!msg || typeof msg !== "object") return;
             if (msg.type === "openSymbol" && callbacks && typeof callbacks.openSymbol === "function") {
                 await callbacks.openSymbol(msg);
+            } else if (msg.type === "assembleEntity" && callbacks && typeof callbacks.assembleEntity === "function") {
+                await callbacks.assembleEntity(msg);
             } else if (msg.type === "previewAsset" && callbacks && typeof callbacks.previewAsset === "function") {
                 await callbacks.previewAsset(msg);
             } else if (msg.type === "inspectEntity" && callbacks && typeof callbacks.inspectEntity === "function") {

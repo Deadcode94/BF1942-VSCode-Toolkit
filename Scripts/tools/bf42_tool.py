@@ -46,7 +46,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 4
+CACHE_SCHEMA_VERSION = 5
 
 # --- Regex Patterns ---
 
@@ -534,7 +534,19 @@ class TemplateRecord:
     lod_selectors: List[Tuple[str, str, int, str, str, str]] = field(default_factory=list)      # (sel_lower, disp, line, abs, rfa, member)
     sound_scripts: List[Tuple[str, str, int, Optional[VFSEntry]]] = field(default_factory=list) # (raw_path, disp, line, source_entry)
     ai_templates: List[Tuple[str, str, int, str, str, str]] = field(default_factory=list)       # (ai_lower, disp, line, abs, rfa, member)
+    child_xforms: List[Tuple[List[float], List[float]]] = field(default_factory=list)          # 1:1 with children: (pos[3], rot[3])
+    entry_radius: Optional[float] = None
     blocks: List[CodeBlock] = field(default_factory=list)
+
+
+def _parse_vec3_slash(tok: str) -> Optional[List[float]]:
+    parts = tok.strip().split("/")
+    if len(parts) != 3:
+        return None
+    try:
+        return [round(float(parts[0]), 5), round(float(parts[1]), 5), round(float(parts[2]), 5)]
+    except ValueError:
+        return None
 
 
 # --- Lightweight Per-File Parser (for Per-Layer .rfa Caching) ---
@@ -564,6 +576,7 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
 
     in_block_comment = False
     cur_obj: Optional[Dict[str, Any]] = None
+    cur_add_slot: Optional[int] = None
     cur_geom: Optional[Dict[str, Any]] = None
     cur_other: Optional[Dict[str, Any]] = None
 
@@ -617,6 +630,7 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                     "ai": [],
                 }
                 objs.append(cur_obj)
+                cur_add_slot = None
                 cur_geom = cur_other = None
                 continue
             if method_name == "active" and len(args) >= 1:
@@ -634,34 +648,68 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
                     "ai": [],
                 }
                 objs.append(cur_obj)
+                cur_add_slot = None
                 cur_geom = cur_other = None
                 continue
             if cur_obj is not None:
                 cur_obj["end"] = line_no
                 if method_name == "addtemplate" and len(args) >= 1:
-                    cur_obj["ch"].append([args[0].lower(), line_no, "addTemplate"])
+                    cur_obj["ch"].append([args[0].lower(), line_no, "addTemplate", [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+                    cur_add_slot = len(cur_obj["ch"]) - 1
+                elif method_name == "setactivetemplate" and len(args) >= 1 and RE_INT.match(args[0]):
+                    slot_i = int(args[0])
+                    add_indices = [i for i, ch in enumerate(cur_obj["ch"]) if ch[2] == "addTemplate"]
+                    if 0 <= slot_i < len(add_indices):
+                        cur_add_slot = add_indices[slot_i]
+                    else:
+                        cur_add_slot = None
+                        cur_obj.setdefault("xf", []).append(["act", slot_i])
+                elif method_name in ("setposition", "position") and len(args) >= 1:
+                    vec = _parse_vec3_slash(args[0])
+                    if vec is not None:
+                        if cur_add_slot is not None and 0 <= cur_add_slot < len(cur_obj["ch"]):
+                            cur_obj["ch"][cur_add_slot][3] = vec
+                        elif cur_obj.get("xf"):
+                            cur_obj["xf"].append(["pos", vec])
+                elif method_name in ("setrotation", "rotation") and len(args) >= 1:
+                    vec = _parse_vec3_slash(args[0])
+                    if vec is not None:
+                        if cur_add_slot is not None and 0 <= cur_add_slot < len(cur_obj["ch"]):
+                            cur_obj["ch"][cur_add_slot][4] = vec
+                        elif cur_obj.get("xf"):
+                            cur_obj["xf"].append(["rot", vec])
+                elif method_name in ("setentryradius", "entryradius") and len(args) >= 1:
+                    try:
+                        cur_obj["er"] = round(float(args[0]), 4)
+                    except ValueError:
+                        pass
                 elif method_name in ("setrandomgeometries", "randomgeometries") and len(args) >= 1 and RE_INT.match(args[0]):
                     count = int(args[0])
                     if 2 <= count <= 64:
                         for idx in range(len(cur_obj["ch"]) - 1, -1, -1):
                             if cur_obj["ch"][idx][2] == "addTemplate":
-                                base_key, add_ln, _ = cur_obj["ch"].pop(idx)
-                                expanded = [[f"{base_key}{i}", add_ln, f"addTemplate(random {i}/{count})"] for i in range(1, count + 1)]
+                                entry_c = cur_obj["ch"].pop(idx)
+                                base_key, add_ln = entry_c[0], entry_c[1]
+                                c_pos = entry_c[3] if len(entry_c) > 3 else [0.0, 0.0, 0.0]
+                                c_rot = entry_c[4] if len(entry_c) > 4 else [0.0, 0.0, 0.0]
+                                expanded = [[f"{base_key}{i}", add_ln, f"addTemplate(random {i}/{count})", list(c_pos), list(c_rot)] for i in range(1, count + 1)]
                                 cur_obj["ch"][idx:idx] = expanded
+                                cur_add_slot = None
                                 break
                 elif method_name == "removetemplate" and len(args) >= 1 and RE_INT.match(args[0]):
                     idx = int(args[0])
                     add_indices = [i for i, ch in enumerate(cur_obj["ch"]) if ch[2] == "addTemplate"]
                     if 0 <= idx < len(add_indices):
                         cur_obj["ch"].pop(add_indices[idx])
+                        cur_add_slot = None
                 elif method_name == "setobjecttemplate" and len(args) >= 2:
-                    cur_obj["ch"].append([args[1].lower(), line_no, f"setObjectTemplate(team {args[0]})"])
+                    cur_obj["ch"].append([args[1].lower(), line_no, f"setObjectTemplate(team {args[0]})", [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
                 elif method_name in ("template", "settemplate") and len(args) >= 1:
-                    cur_obj["ch"].append([args[0].lower(), line_no, "template(Emitter)"])
+                    cur_obj["ch"].append([args[0].lower(), line_no, "template(Emitter)", [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
                 elif method_name in ("projectiletemplate", "setprojectiletemplate") and len(args) >= 1:
-                    cur_obj["ch"].append([args[0].lower(), line_no, "projectileTemplate"])
+                    cur_obj["ch"].append([args[0].lower(), line_no, "projectileTemplate", [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
                 elif method_name == "addarmoreffect" and len(args) >= 2:
-                    cur_obj["ch"].append([args[1].lower(), line_no, f"addArmorEffect({args[0]})"])
+                    cur_obj["ch"].append([args[1].lower(), line_no, f"addArmorEffect({args[0]})", [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
                 elif method_name in ("geometry", "setgeometry") and len(args) >= 1:
                     cur_obj["gm"].append([args[0].lower(), line_no])
                 elif method_name == "setteamgeometry" and len(args) >= 2:
@@ -1383,8 +1431,25 @@ class BF42Analyzer:
                     (layer, "common", disp, int(o.get("start") or 1), str(o.get("type") or ""))
                 )
             rec.blocks.append(CodeBlock(layer, disp, o["start"], o["end"], o["action"], [], abs_str, rfa_str, rfa_mem))
-            for ch_key, ln, rel in o.get("ch", []):
+            if o.get("er") is not None:
+                rec.entry_radius = float(o["er"])
+            for ch_item in o.get("ch", []):
+                ch_key, ln, rel = ch_item[0], ch_item[1], ch_item[2]
+                c_pos = list(ch_item[3]) if len(ch_item) > 3 and ch_item[3] else [0.0, 0.0, 0.0]
+                c_rot = list(ch_item[4]) if len(ch_item) > 4 and ch_item[4] else [0.0, 0.0, 0.0]
                 rec.children.append((ch_key, disp, ln, rel, abs_str, rfa_str, rfa_mem))
+                rec.child_xforms.append((c_pos, c_rot))
+            if o.get("xf"):
+                xf_slot: Optional[int] = None
+                add_indices = [i for i, ch in enumerate(rec.children) if ch[3] == "addTemplate"]
+                for op_item in o["xf"]:
+                    op_kind, op_val = op_item[0], op_item[1]
+                    if op_kind == "act" and isinstance(op_val, int) and 0 <= op_val < len(add_indices):
+                        xf_slot = add_indices[op_val]
+                    elif op_kind == "pos" and xf_slot is not None and xf_slot < len(rec.child_xforms):
+                        rec.child_xforms[xf_slot] = (list(op_val), rec.child_xforms[xf_slot][1])
+                    elif op_kind == "rot" and xf_slot is not None and xf_slot < len(rec.child_xforms):
+                        rec.child_xforms[xf_slot] = (rec.child_xforms[xf_slot][0], list(op_val))
             for gm_key, ln in o.get("gm", []):
                 rec.geometries.append((gm_key, disp, ln, abs_str, rfa_str, rfa_mem))
             for nt_key, ln in o.get("nt", []):
@@ -1573,6 +1638,7 @@ class BF42Analyzer:
         if_stack: List[int] = []
 
         current_obj: Optional[TemplateRecord] = None
+        active_add_slot: Optional[int] = None
         current_geom: Optional[TemplateRecord] = None
         current_net: Optional[TemplateRecord] = None
         current_lod: Optional[TemplateRecord] = None
@@ -1799,6 +1865,7 @@ class BF42Analyzer:
                         self._created_sites[("ObjectTemplate", t_key)].append((layer, self._gamemode_bucket(entry.rel_path), disp, line_no, t_type))
                     rec = self._get_or_create_template(self.object_templates, t_key, t_name, "ObjectTemplate", t_type, layer, disp)
                     current_obj = rec
+                    active_add_slot = None
                     current_geom = current_net = current_lod = current_ai = None
                     active_block = CodeBlock(layer, disp, line_no, line_no, "create", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
@@ -1809,6 +1876,7 @@ class BF42Analyzer:
                     t_key = t_name.lower()
                     rec = self._get_or_create_template(self.object_templates, t_key, t_name, "ObjectTemplate", None, layer, disp)
                     current_obj = rec
+                    active_add_slot = None
                     current_geom = current_net = current_lod = current_ai = None
                     active_block = CodeBlock(layer, disp, line_no, line_no, "active", [raw_line], abs_str, rfa_str, rfa_mem)
                     rec.blocks.append(active_block)
@@ -1868,31 +1936,62 @@ class BF42Analyzer:
 
                     if method_name == "addtemplate" and len(args) >= 1:
                         current_obj.children.append((args[0].lower(), disp, line_no, "addTemplate", abs_str, rfa_str, rfa_mem))
+                        current_obj.child_xforms.append(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
+                        active_add_slot = len(current_obj.children) - 1
+                    elif method_name == "setactivetemplate" and len(args) >= 1 and RE_INT.match(args[0]):
+                        slot_i = int(args[0])
+                        add_indices = [i for i, ch in enumerate(current_obj.children) if ch[3] == "addTemplate"]
+                        active_add_slot = add_indices[slot_i] if 0 <= slot_i < len(add_indices) else None
+                    elif method_name in ("setposition", "position") and len(args) >= 1:
+                        vec = _parse_vec3_slash(args[0])
+                        if vec is not None and active_add_slot is not None and 0 <= active_add_slot < len(current_obj.child_xforms):
+                            current_obj.child_xforms[active_add_slot] = (vec, current_obj.child_xforms[active_add_slot][1])
+                    elif method_name in ("setrotation", "rotation") and len(args) >= 1:
+                        vec = _parse_vec3_slash(args[0])
+                        if vec is not None and active_add_slot is not None and 0 <= active_add_slot < len(current_obj.child_xforms):
+                            current_obj.child_xforms[active_add_slot] = (current_obj.child_xforms[active_add_slot][0], vec)
+                    elif method_name in ("setentryradius", "entryradius") and len(args) >= 1:
+                        try:
+                            current_obj.entry_radius = round(float(args[0]), 4)
+                        except ValueError:
+                            pass
                     elif method_name in ("setrandomgeometries", "randomgeometries") and len(args) >= 1 and RE_INT.match(args[0]):
                         count = int(args[0])
                         if 2 <= count <= 64:
                             for idx in range(len(current_obj.children) - 1, -1, -1):
                                 if current_obj.children[idx][3] == "addTemplate":
                                     base_key, c_disp, c_ln, _, c_abs, c_rfa, c_mem = current_obj.children.pop(idx)
+                                    c_pos, c_rot = current_obj.child_xforms.pop(idx) if idx < len(current_obj.child_xforms) else ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
                                     expanded = [
                                         (f"{base_key}{i}", c_disp, c_ln, f"addTemplate(random {i}/{count})", c_abs, c_rfa, c_mem)
                                         for i in range(1, count + 1)
                                     ]
+                                    expanded_xf = [(list(c_pos), list(c_rot)) for _ in range(count)]
                                     current_obj.children[idx:idx] = expanded
+                                    current_obj.child_xforms[idx:idx] = expanded_xf
+                                    active_add_slot = None
                                     break
                     elif method_name == "removetemplate" and len(args) >= 1 and RE_INT.match(args[0]):
                         idx = int(args[0])
                         add_indices = [i for i, ch in enumerate(current_obj.children) if ch[3] == "addTemplate"]
                         if 0 <= idx < len(add_indices):
-                            current_obj.children.pop(add_indices[idx])
+                            pop_i = add_indices[idx]
+                            current_obj.children.pop(pop_i)
+                            if pop_i < len(current_obj.child_xforms):
+                                current_obj.child_xforms.pop(pop_i)
+                            active_add_slot = None
                     elif method_name == "setobjecttemplate" and len(args) >= 2:
                         current_obj.children.append((args[1].lower(), disp, line_no, f"setObjectTemplate(team {args[0]})", abs_str, rfa_str, rfa_mem))
+                        current_obj.child_xforms.append(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
                     elif method_name in ("template", "settemplate") and len(args) >= 1:
                         current_obj.children.append((args[0].lower(), disp, line_no, "template(Emitter)", abs_str, rfa_str, rfa_mem))
+                        current_obj.child_xforms.append(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
                     elif method_name in ("projectiletemplate", "setprojectiletemplate") and len(args) >= 1:
                         current_obj.children.append((args[0].lower(), disp, line_no, "projectileTemplate", abs_str, rfa_str, rfa_mem))
+                        current_obj.child_xforms.append(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
                     elif method_name == "addarmoreffect" and len(args) >= 2:
                         current_obj.children.append((args[1].lower(), disp, line_no, f"addArmorEffect({args[0]})", abs_str, rfa_str, rfa_mem))
+                        current_obj.child_xforms.append(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
                     elif method_name in ("geometry", "setgeometry") and len(args) >= 1:
                         current_obj.geometries.append((args[0].lower(), disp, line_no, abs_str, rfa_str, rfa_mem))
                     elif method_name == "setteamgeometry" and len(args) >= 2:
@@ -2742,14 +2841,23 @@ class BF42Analyzer:
                 if rlist:
                     item["r"] = rlist
                 if rec.children:
-                    c_out: List[List[str]] = []
-                    c_seen: Set[str] = set()
-                    for c_key, _, _, rel_lbl, _, _, _ in rec.children:
-                        if c_key not in c_seen:
-                            c_seen.add(c_key)
+                    c_out: List[List[Any]] = []
+                    c_seen: Set[Tuple[Any, ...]] = set()
+                    for idx_c, (c_key, _, _, rel_lbl, _, _, _) in enumerate(rec.children):
+                        c_pos, c_rot = rec.child_xforms[idx_c] if idx_c < len(rec.child_xforms) else ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+                        has_xf = any(v != 0.0 for v in c_pos) or any(v != 0.0 for v in c_rot)
+                        sig_c = (c_key, rel_lbl, tuple(c_pos), tuple(c_rot))
+                        if rel_lbl != "addTemplate" and sig_c in c_seen:
+                            continue
+                        c_seen.add(sig_c)
+                        if has_xf:
+                            c_out.append([c_key, rel_lbl, c_pos, c_rot])
+                        else:
                             c_out.append([c_key, rel_lbl])
                     if c_out:
                         item["c"] = c_out
+                if rec.entry_radius is not None and rec.entry_radius > 0:
+                    item["er"] = round(rec.entry_radius, 4)
                 if rec.geometries:
                     g_out: List[str] = []
                     g_seen: Set[str] = set()

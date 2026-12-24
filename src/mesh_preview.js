@@ -839,5 +839,7 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
 }
 
 module.exports = {
+    packFloat32B64,
+    packIndicesB64,
     buildMeshPreviewHtml
 };
