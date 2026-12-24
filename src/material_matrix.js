@@ -420,6 +420,12 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         overflow: auto;
         padding: 8px 14px 16px 14px;
     }
+    .main-pane.hm-mode {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        padding: 8px 14px 10px 14px;
+    }
     .detail-pane {
         flex: 0 0 380px;
         border-left: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3));
@@ -506,33 +512,64 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         font-size: 11px;
     }
     .mini-row:hover { background: rgba(128,128,128,0.12); }
-    .heatmap-wrap { overflow: auto; }
+    .heatmap-wrap {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: auto;
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.28));
+        border-radius: 4px;
+    }
+    table.hm {
+        width: max-content;
+        border-collapse: separate;
+        border-spacing: 0;
+    }
+    table.hm thead th {
+        position: sticky;
+        top: 0;
+        z-index: 3;
+        background: var(--vscode-sideBar-background, #22252b);
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.48));
+        border-right: 1px solid rgba(128,128,128,0.18);
+    }
+    table.hm thead th:first-child {
+        left: 0;
+        z-index: 5;
+        vertical-align: bottom;
+        border-right: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.45));
+    }
     table.hm th.hm-col {
         writing-mode: vertical-rl;
-        transform: rotate(180deg);
-        max-height: 140px;
-        padding: 6px 3px;
-        font-size: 10px;
+        text-orientation: mixed;
+        max-height: 155px;
+        padding: 7px 4px;
+        font-size: 11px;
         font-weight: 500;
+        line-height: 1.25;
         text-align: left;
+        vertical-align: bottom;
+        white-space: nowrap;
     }
     table.hm td.hm-cell {
         text-align: center;
-        padding: 3px 4px;
+        padding: 3px 5px;
         font-family: var(--vscode-editor-font-family, monospace);
-        font-size: 10px;
+        font-size: 10.5px;
         cursor: pointer;
-        border: 1px solid rgba(128,128,128,0.15);
-        min-width: 28px;
+        border-right: 1px solid rgba(128,128,128,0.15);
+        border-bottom: 1px solid rgba(128,128,128,0.15);
+        min-width: 30px;
     }
-    table.hm td.hm-cell:hover { outline: 1px solid #fff; }
+    table.hm td.hm-cell:hover { outline: 1px solid #fff; outline-offset: -1px; }
     table.hm td.hm-rowhdr {
         position: sticky;
         left: 0;
         background: var(--vscode-sideBar-background, #22252b);
-        z-index: 1;
+        z-index: 2;
         white-space: nowrap;
         font-size: 11px;
+        border-right: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.45));
+        border-bottom: 1px solid rgba(128,128,128,0.15);
     }
     .chk-lbl { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; cursor: pointer; }
 </style>
@@ -1012,6 +1049,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         for (const b of document.querySelectorAll("button[data-tab]")) {
             b.classList.toggle("active", b.getAttribute("data-tab") === activeTab);
         }
+        mainPane.classList.toggle("hm-mode", activeTab === "heatmap");
         renderFilterBar();
         if (activeTab === "catalog") renderCatalog();
         else if (activeTab === "rules") renderRules();
