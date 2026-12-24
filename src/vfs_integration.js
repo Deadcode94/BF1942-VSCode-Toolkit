@@ -5735,6 +5735,11 @@ function createVfsController(vscode, context) {
             if (lvl) searchRoots.push(lvl.levelDir);
             const mod = detectUnpackedModRoot(meshPayload.absPath);
             if (mod) searchRoots.push(mod.modRoot);
+            // Also include parent of standardMesh/ (handles standalone dumps without an objects/ sibling)
+            const smDir = path.dirname(meshPayload.absPath);
+            if (path.basename(smDir).toLowerCase() === "standardmesh") {
+                searchRoots.push(path.dirname(smDir));
+            }
         }
         if (state.currentLevelDir) searchRoots.push(state.currentLevelDir);
         if (state.currentModRoot) searchRoots.push(state.currentModRoot);
@@ -5835,6 +5840,7 @@ function createVfsController(vscode, context) {
         resolveRsForMesh,
         resolveTextureForRs
     });
+    const subSmCustomEditor = mediaPreview.registerSmCustomEditor();
     const subCmdPreviewAsset = vscode.commands.registerCommand("bf1942.previewAsset", async (arg) => {
         if (!arg || typeof arg !== "object") return;
         await mediaPreview.openPreview(arg);
@@ -5864,7 +5870,7 @@ function createVfsController(vscode, context) {
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdShowCallers, subCmdOpenEnclosingVfs,
-        subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subMdRfaLinks,
+        subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subSmCustomEditor, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
 

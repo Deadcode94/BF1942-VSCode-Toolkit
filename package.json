@@ -18,6 +18,7 @@
         "onWebviewPanel:bf1942.configPanel",
         "onWebviewPanel:bf1942.auditReport",
         "onWebviewPanel:bf1942.levelDiffPanel",
+        "onCustomEditor:bf1942.smPreview",
         "onLanguage:rust",
         "onLanguage:markdown",
         "workspaceContains:objects",
@@ -402,6 +403,16 @@
                 "selector": [
                     {
                         "filenamePattern": "*.rfa"
+                    }
+                ],
+                "priority": "default"
+            },
+            {
+                "viewType": "bf1942.smPreview",
+                "displayName": "BF1942 3D StandardMesh Preview",
+                "selector": [
+                    {
+                        "filenamePattern": "*.sm"
                     }
                 ],
                 "priority": "default"

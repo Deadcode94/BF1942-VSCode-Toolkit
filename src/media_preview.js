@@ -700,6 +700,61 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         return previewPanel;
     }
 
+    async function buildMeshPreviewForPayload(payload, raw, checkAlive) {
+        const fileName = path.posix.basename(String(payload.rfaMember || payload.relPath || payload.absPath || "mesh.sm").replace(/\\/g, "/"));
+        const meshData = parseStandardMesh(raw);
+        if (!meshData.ok) {
+            return { html: buildErrorHtml(fileName, meshData.error || "Unsupported StandardMesh (.sm) format."), rsPayload: null };
+        }
+        const rsInfo = { materials: {}, textures: {}, rsPayload: null };
+        if (meshCompanionHooks && typeof meshCompanionHooks.resolveRsForMesh === "function") {
+            try {
+                const rsRes = await meshCompanionHooks.resolveRsForMesh(payload);
+                if (!checkAlive()) return null;
+                if (rsRes && rsRes.text) {
+                    rsInfo.rsPayload = rsRes.rsPayload || null;
+                    const parsedMats = parseRsMaterials(rsRes.text);
+                    rsInfo.materials = parsedMats;
+                    if (typeof meshCompanionHooks.resolveTextureForRs === "function") {
+                        const byTexKey = new Map();
+                        for (const mat of Object.values(parsedMats)) {
+                            const rawTex = String(mat.texture || "").trim();
+                            if (!rawTex) continue;
+                            const texKey = rawTex.toLowerCase();
+                            if (!byTexKey.has(texKey)) byTexKey.set(texKey, { rawTex, mats: [] });
+                            byTexKey.get(texKey).mats.push(mat);
+                        }
+                        const queue = Array.from(byTexKey.entries());
+                        let cursor = 0;
+                        const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+                            while (cursor < queue.length) {
+                                if (!checkAlive()) return;
+                                const [texKey, entry] = queue[cursor++];
+                                try {
+                                    const texRes = await meshCompanionHooks.resolveTextureForRs(entry.rawTex, payload);
+                                    if (!checkAlive()) return;
+                                    if (texRes && Buffer.isBuffer(texRes.buf) && texRes.buf.length > 0 && texRes.buf.length <= 16 * 1024 * 1024) {
+                                        const dec = decodeImageToPng(texRes.buf, texRes.name || entry.rawTex, { maxDim: 512 });
+                                        if (dec && dec.ok && dec.pngBase64) {
+                                            rsInfo.textures[texKey] = `data:image/png;base64,${dec.pngBase64}`;
+                                            for (const m of entry.mats) m.textureKey = texKey;
+                                        }
+                                    }
+                                } catch (_texErr) { /* skip broken texture gracefully */ }
+                            }
+                        });
+                        await Promise.all(workers);
+                    }
+                }
+            } catch (_rsErr) { /* render clay fallback cleanly */ }
+        }
+        if (!checkAlive()) return null;
+        return {
+            html: buildMeshPreviewHtml(meshData, rsInfo, payload, raw.length),
+            rsPayload: rsInfo.rsPayload
+        };
+    }
+
     async function openPreview(payload) {
         if (!payload || typeof payload !== "object") return;
         const mySeq = ++loadSeq;
@@ -726,57 +781,10 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         }
 
         if (isMesh) {
-            const meshData = parseStandardMesh(raw);
-            if (!meshData.ok) {
-                safeSetHtml(panel, mySeq, buildErrorHtml(fileName, meshData.error || "Unsupported StandardMesh (.sm) format."));
-                return;
-            }
-            const rsInfo = { materials: {}, textures: {}, rsPayload: null };
-            if (meshCompanionHooks && typeof meshCompanionHooks.resolveRsForMesh === "function") {
-                try {
-                    const rsRes = await meshCompanionHooks.resolveRsForMesh(payload);
-                    if (!isPanelAlive(panel, mySeq)) return;
-                    if (rsRes && rsRes.text) {
-                        rsInfo.rsPayload = rsRes.rsPayload || null;
-                        currentRsPayload = rsInfo.rsPayload;
-                        const parsedMats = parseRsMaterials(rsRes.text);
-                        rsInfo.materials = parsedMats;
-                        if (typeof meshCompanionHooks.resolveTextureForRs === "function") {
-                            // Deduplicate unique texture paths and resolve with bounded concurrency
-                            const byTexKey = new Map();
-                            for (const mat of Object.values(parsedMats)) {
-                                const rawTex = String(mat.texture || "").trim();
-                                if (!rawTex) continue;
-                                const texKey = rawTex.toLowerCase();
-                                if (!byTexKey.has(texKey)) byTexKey.set(texKey, { rawTex, mats: [] });
-                                byTexKey.get(texKey).mats.push(mat);
-                            }
-                            const queue = Array.from(byTexKey.entries());
-                            let cursor = 0;
-                            const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
-                                while (cursor < queue.length) {
-                                    if (!isPanelAlive(panel, mySeq)) return;
-                                    const [texKey, entry] = queue[cursor++];
-                                    try {
-                                        const texRes = await meshCompanionHooks.resolveTextureForRs(entry.rawTex, payload);
-                                        if (!isPanelAlive(panel, mySeq)) return;
-                                        if (texRes && Buffer.isBuffer(texRes.buf) && texRes.buf.length > 0 && texRes.buf.length <= 16 * 1024 * 1024) {
-                                            const dec = decodeImageToPng(texRes.buf, texRes.name || entry.rawTex, { maxDim: 512 });
-                                            if (dec && dec.ok && dec.pngBase64) {
-                                                rsInfo.textures[texKey] = `data:image/png;base64,${dec.pngBase64}`;
-                                                for (const m of entry.mats) m.textureKey = texKey;
-                                            }
-                                        }
-                                    } catch (_texErr) { /* skip broken texture gracefully */ }
-                                }
-                            });
-                            await Promise.all(workers);
-                        }
-                    }
-                } catch (_rsErr) { /* render clay fallback cleanly */ }
-            }
-            if (!isPanelAlive(panel, mySeq)) return;
-            safeSetHtml(panel, mySeq, buildMeshPreviewHtml(meshData, rsInfo, payload, raw.length));
+            const res = await buildMeshPreviewForPayload(payload, raw, () => isPanelAlive(panel, mySeq));
+            if (!res || !isPanelAlive(panel, mySeq)) return;
+            currentRsPayload = res.rsPayload;
+            safeSetHtml(panel, mySeq, res.html);
             return;
         }
 
@@ -798,9 +806,74 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         safeSetHtml(panel, mySeq, buildImagePreviewHtml(decoded, payload));
     }
 
+    function registerSmCustomEditor() {
+        const provider = {
+            async openCustomDocument(uri) {
+                return { uri, dispose: () => {} };
+            },
+            async resolveCustomEditor(document, webviewPanel) {
+                let alive = true;
+                let rsPayload = null;
+                const absPath = document.uri.fsPath;
+                const fileName = path.basename(absPath);
+                const payload = {
+                    kind: "mesh",
+                    absPath,
+                    rfaPath: "",
+                    rfaMember: "",
+                    relPath: fileName,
+                    layer: "DISK"
+                };
+
+                webviewPanel.webview.options = { enableScripts: true };
+                webviewPanel.onDidDispose(() => { alive = false; });
+                webviewPanel.webview.onDidReceiveMessage(async (msg) => {
+                    if (!msg) return;
+                    if (msg.type === "openRs" && rsPayload) {
+                        await vscode.commands.executeCommand("bf1942.openRfaLink", rsPayload);
+                    } else if (msg.type === "reveal") {
+                        await vscode.commands.executeCommand("bf1942.revealAsset", {
+                            action: "reveal",
+                            absPath,
+                            rfaPath: ""
+                        });
+                    }
+                });
+
+                const setHtml = (html) => {
+                    if (!alive) return;
+                    try { webviewPanel.webview.html = html; } catch (_e) { /* disposed */ }
+                };
+
+                setHtml(buildLoadingHtml(fileName, "Parsing 3D mesh & resolving materials..."));
+                let raw = null;
+                try {
+                    raw = await fs.promises.readFile(absPath);
+                } catch (err) {
+                    setHtml(buildErrorHtml(fileName, `Failed to read .sm file: ${err && err.message ? err.message : String(err)}`));
+                    return;
+                }
+                if (!alive) return;
+                if (!raw || raw.length === 0) {
+                    setHtml(buildErrorHtml(fileName, "Empty .sm file."));
+                    return;
+                }
+                const res = await buildMeshPreviewForPayload(payload, raw, () => alive);
+                if (!res || !alive) return;
+                rsPayload = res.rsPayload;
+                setHtml(res.html);
+            }
+        };
+        return vscode.window.registerCustomEditorProvider("bf1942.smPreview", provider, {
+            webviewOptions: { retainContextWhenHidden: false },
+            supportsMultipleEditorsPerDocument: false
+        });
+    }
+
     return {
         openPreview,
-        getImageHoverThumbnail
+        getImageHoverThumbnail,
+        registerSmCustomEditor
     };
 }
 
