@@ -7,7 +7,7 @@ const { showAuditReportPanel, attachAuditReportPanel } = require("./audit_report
 const { createConfigPanelController } = require("./config_panel");
 const { createMediaPreviewController } = require("./media_preview");
 const { createSymbolsBrowserController } = require("./symbols_browser");
-const { parseStandardMesh, parseRsMaterials } = require("./sm_parser");
+const { parseStandardMesh, parseRsMaterials, parseMaterialManagerDefine } = require("./sm_parser");
 const { decodeImageToPng } = require("./asset_decoder");
 const {
     mat4IdentityBf,
@@ -2365,6 +2365,17 @@ function createVfsController(vscode, context) {
         statusBarItem.show();
     }
 
+    function killProcessTree(child) {
+        if (!child) return;
+        const pid = child.pid;
+        if (process.platform === "win32" && pid) {
+            try {
+                cp.spawn("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, stdio: "ignore" }).unref();
+            } catch (_e) { /* ignore */ }
+        }
+        try { child.kill(); } catch (_e) { /* ignore */ }
+    }
+
     function execTool(args, opts = {}) {
         return new Promise((resolve, reject) => {
             if (!fs.existsSync(toolPath)) {
@@ -2373,34 +2384,82 @@ function createVfsController(vscode, context) {
             }
             const cfg = getEffectiveConfig();
             const fullArgs = [toolPath, ...args];
+            let settled = false;
             let cancelDisp = null;
-            const child = cp.execFile(
+            let timeoutHandle = null;
+            let child = null;
+
+            const cleanup = () => {
+                if (cancelDisp) {
+                    try { cancelDisp.dispose(); } catch (_e) { /* ignore */ }
+                    cancelDisp = null;
+                }
+                if (timeoutHandle) {
+                    clearTimeout(timeoutHandle);
+                    timeoutHandle = null;
+                }
+                if (opts.trackChild && state.activeChild === child) {
+                    state.activeChild = null;
+                    state.cancelActiveChild = null;
+                }
+            };
+
+            const finish = (result) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(result);
+            };
+
+            child = cp.execFile(
                 cfg.pythonPath,
                 fullArgs,
                 { maxBuffer: MAX_BUFFER_BYTES, windowsHide: true },
                 (err, stdout, stderr) => {
-                    if (cancelDisp) {
-                        try { cancelDisp.dispose(); } catch (_e) { /* ignore */ }
-                        cancelDisp = null;
-                    }
-                    if (opts.trackChild && state.activeChild === child) {
-                        state.activeChild = null;
-                    }
                     // bf42_tool.py returns exit code 1 when diagnostics include ERRORs (valid JSON on stdout)
                     const exitCode = err && typeof err.code === "number" ? err.code : (err ? -1 : 0);
-                    resolve({ exitCode, stdout: stdout || "", stderr: stderr || "", err, cancelled: Boolean(opts.token && opts.token.isCancellationRequested) });
+                    finish({
+                        exitCode,
+                        stdout: stdout || "",
+                        stderr: stderr || "",
+                        err,
+                        cancelled: Boolean(opts.token && opts.token.isCancellationRequested)
+                    });
                 }
             );
-            if (opts.token && typeof opts.token.onCancellationRequested === "function") {
-                cancelDisp = opts.token.onCancellationRequested(() => {
-                    try { child.kill(); } catch (_e) { /* ignore */ }
+
+            const abortThisChild = (reason) => {
+                killProcessTree(child);
+                finish({
+                    exitCode: -1,
+                    stdout: "",
+                    stderr: reason || "",
+                    err: null,
+                    cancelled: true
                 });
+            };
+
+            const timeoutMs = typeof opts.timeoutMs === "number" ? opts.timeoutMs : 90000;
+            if (timeoutMs > 0) {
+                timeoutHandle = setTimeout(() => {
+                    if (!settled) {
+                        outputChannel.appendLine(`[BF1942] Command timed out after ${Math.round(timeoutMs / 1000)}s: ${args.join(" ")}`);
+                        abortThisChild(`Timed out after ${Math.round(timeoutMs / 1000)}s`);
+                    }
+                }, timeoutMs);
+            }
+
+            if (opts.token && typeof opts.token.onCancellationRequested === "function") {
+                cancelDisp = opts.token.onCancellationRequested(() => abortThisChild("Cancelled by user"));
             }
             if (opts.trackChild) {
-                if (state.activeChild) {
-                    try { state.activeChild.kill(); } catch (_e) { /* ignore */ }
+                if (typeof state.cancelActiveChild === "function") {
+                    try { state.cancelActiveChild("Superseded by newer check"); } catch (_e) { /* ignore */ }
+                } else if (state.activeChild) {
+                    killProcessTree(state.activeChild);
                 }
                 state.activeChild = child;
+                state.cancelActiveChild = abortThisChild;
             }
         });
     }
@@ -3158,10 +3217,7 @@ function createVfsController(vscode, context) {
             state.symbolsKey = "";
             state.lastSummary = null;
             updateStatusBar();
-            const res = await vscode.window.withProgress(
-                { location: vscode.ProgressLocation.Notification, title: "BF1942: Reloading auto-detected dev environment..." },
-                () => runCheck(activeEditor ? activeEditor.document : null, { silent: false })
-            );
+            const res = await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
             if (res && res.symbols && !res.summary) {
                 const count = Object.keys(res.symbols.object_templates || {}).length;
                 vscode.window.showInformationMessage(`BF1942: Switched to '${state.activeMod}' (${count} ObjectTemplates indexed).`);
@@ -3181,13 +3237,14 @@ function createVfsController(vscode, context) {
             await setWorkspaceDevEnvOverride({ mode: "mod-root", modRoot: det.modRoot, modName: det.modName });
             state.activeMod = det.modName;
             state.currentModRoot = det.modRoot;
+            state.currentLevelDir = null;
+            state.currentLevelName = null;
+            state.currentLevelRfa = null;
             state.symbolsKey = "";
             state.lastSummary = null;
+            persistLastSession();
             updateStatusBar();
-            const payload = await vscode.window.withProgress(
-                { location: vscode.ProgressLocation.Notification, title: `BF1942: Indexing unpacked mod '${det.modName}'...` },
-                () => runCheck(activeEditor ? activeEditor.document : null, { silent: false })
-            );
+            const payload = await runCheck(null, { silent: false, modRootPath: det.modRoot, modName: det.modName });
             if (payload && payload.symbols && !payload.summary) {
                 const count = Object.keys(payload.symbols.object_templates || {}).length;
                 vscode.window.showInformationMessage(`BF1942: Active dev environment set to '${det.modName}' (${count} ObjectTemplates indexed).`);
@@ -3207,10 +3264,7 @@ function createVfsController(vscode, context) {
             state.symbolsKey = "";
             state.lastSummary = null;
             updateStatusBar();
-            await vscode.window.withProgress(
-                { location: vscode.ProgressLocation.Notification, title: `BF1942: Checking level '${path.basename(picked)}'...` },
-                () => runCheck(activeEditor ? activeEditor.document : null, { silent: false })
-            );
+            await runCheck(null, { silent: false, levelDir: path.resolve(picked) });
             return;
         }
         if (chosen.action === "select-installed-mod") {
@@ -3232,10 +3286,9 @@ function createVfsController(vscode, context) {
             state.lastSummary = null;
             persistLastSession();
             updateStatusBar();
-            const payload = await vscode.window.withProgress(
-                { location: vscode.ProgressLocation.Notification, title: `BF1942: Loading symbols for '${chosen.modFolder}'...` },
-                () => runCheck(activeEditor ? activeEditor.document : null, { silent: false })
-            );
+            const payload = levelInfo
+                ? await runCheck(activeEditor ? activeEditor.document : null, { silent: false })
+                : await runCheck(null, { silent: false, forceSymbolsMod: chosen.modFolder });
             if (payload && payload.symbols && !payload.summary) {
                 const count = Object.keys(payload.symbols.object_templates || {}).length;
                 vscode.window.showInformationMessage(`BF1942: Active mod set to '${chosen.modFolder}' (${count} ObjectTemplates indexed).`);
@@ -4073,6 +4126,9 @@ function createVfsController(vscode, context) {
             return copy;
         });
 
+        const collisionMaterials = await resolveCollisionMaterials();
+        if (!isAlive()) return;
+
         setHtml(buildAssembledEntityHtml({
             rootName: rootRec.n || symKey,
             rootType: rootRec.t || "ObjectTemplate",
@@ -4082,6 +4138,7 @@ function createVfsController(vscode, context) {
             radius,
             meshes: loadedMeshes,
             textures: decodedTextures,
+            collisionMaterials,
             parts: cleanParts
         }));
     }
@@ -6271,9 +6328,75 @@ function createVfsController(vscode, context) {
         return null;
     }
 
+    const collisionMatCache = new Map();
+
+    async function resolveCollisionMaterials() {
+        const modKey = `${(state.activeMod || "bf1942").toLowerCase()}::${(state.currentModRoot || "").toLowerCase()}`;
+        const vfsFiles = (state.symbols && state.symbols.vfs_files) || {};
+        const rfaTable = (state.symbols && Array.isArray(state.symbols.rfa_table)) ? state.symbols.rfa_table : [];
+        let targetPayload = null;
+        const vRec = vfsFiles["bf1942/game/materialmanagerdefine.con"];
+        if (Array.isArray(vRec) && vRec.length >= 4) {
+            const [, absP, rfaIdx, rfaMem] = vRec;
+            const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+            if (absP || (rfaPath && rfaMem)) {
+                targetPayload = { absPath: absP || "", rfaPath, rfaMember: rfaMem || "" };
+            }
+        }
+        if (!targetPayload) {
+            // Disk / Game.rfa fallback when symbols aren't loaded yet (e.g. direct .sm open)
+            if (state.currentModRoot) {
+                const bfDir = findEntryCaseInsensitive(state.currentModRoot, "bf1942", true);
+                const gameDir = bfDir ? findEntryCaseInsensitive(bfDir, "game", true) : null;
+                const matFile = gameDir ? findEntryCaseInsensitive(gameDir, "materialManagerdefine.con", false) : null;
+                if (matFile) targetPayload = { absPath: matFile, rfaPath: "", rfaMember: "" };
+            }
+            if (!targetPayload) {
+                const cfg = getEffectiveConfig();
+                if (cfg.gameInstallPath) {
+                    const modsToTry = [];
+                    if (state.activeMod && state.activeMod.toLowerCase() !== "bf1942") modsToTry.push(state.activeMod);
+                    modsToTry.push("bf1942");
+                    for (const m of modsToTry) {
+                        const bfSub = findEntryCaseInsensitive(path.join(cfg.gameInstallPath, "Mods", m, "Archives"), "bf1942", true);
+                        if (!bfSub) continue;
+                        const gameRfa = findEntryCaseInsensitive(bfSub, "Game.rfa", false);
+                        if (!gameRfa) continue;
+                        const members = await getRfaMemberIndex(gameRfa);
+                        const exact = members && members.get("bf1942/game/materialmanagerdefine.con");
+                        if (exact) {
+                            targetPayload = { absPath: "", rfaPath: gameRfa, rfaMember: exact };
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!targetPayload) return {};
+        const cacheKey = `${modKey}::${(targetPayload.absPath || targetPayload.rfaPath || "").toLowerCase()}`;
+        let stamp = "";
+        try {
+            const st = await fs.promises.stat(targetPayload.absPath || targetPayload.rfaPath);
+            stamp = `${st.mtimeMs}:${st.size}`;
+        } catch (_e) { /* ignore */ }
+        const cached = collisionMatCache.get(cacheKey);
+        if (cached && cached.stamp === stamp) return cached.map;
+
+        try {
+            const buf = await readAssetBinaryBytes(targetPayload);
+            if (!buf || buf.length === 0) return {};
+            const parsed = parseMaterialManagerDefine(buf.toString("utf8"));
+            collisionMatCache.set(cacheKey, { stamp, map: parsed });
+            return parsed;
+        } catch (_e) {
+            return {};
+        }
+    }
+
     const mediaPreview = createMediaPreviewController(vscode, readAssetBinaryBytes, {
         resolveRsForMesh,
-        resolveTextureForRs
+        resolveTextureForRs,
+        resolveCollisionMaterials
     });
     const subSmCustomEditor = mediaPreview.registerSmCustomEditor();
     const subCmdPreviewAsset = vscode.commands.registerCommand("bf1942.previewAsset", async (arg) => {

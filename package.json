@@ -2,7 +2,7 @@
     "name": "bf1942-toolkit",
     "displayName": "Battlefield 1942 Toolkit",
     "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts, sound scripts, and shaders.",
-    "version": "0.10.0",
+    "version": "0.10.1",
     "publisher": "local-dev",
     "license": "MIT",
     "engines": {
@@ -367,12 +367,12 @@
                 },
                 {
                     "command": "bf1942.explorerRevealFolder",
-                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder)",
+                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile || viewItem == packedArchive || viewItem == packedLevel)",
                     "group": "1_actions@2"
                 },
                 {
                     "command": "bf1942.explorerRevealFolder",
-                    "when": "view == bf1942.activeLevel && viewItem == diskFolder",
+                    "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile || viewItem == rfaFile)",
                     "group": "1_actions@1"
                 }
             ],

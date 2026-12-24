@@ -748,6 +748,12 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                 }
             } catch (_rsErr) { /* render clay fallback cleanly */ }
         }
+        if (meshData.collisionMeshes && meshData.collisionMeshes.length > 0 &&
+            meshCompanionHooks && typeof meshCompanionHooks.resolveCollisionMaterials === "function") {
+            try {
+                rsInfo.collisionMaterials = await meshCompanionHooks.resolveCollisionMaterials();
+            } catch (_e) { /* ignore */ }
+        }
         if (!checkAlive()) return null;
         return {
             html: buildMeshPreviewHtml(meshData, rsInfo, payload, raw.length),

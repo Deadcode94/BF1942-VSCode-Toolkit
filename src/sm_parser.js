@@ -408,7 +408,64 @@ function parseRsMaterials(rsText) {
     return map;
 }
 
+/**
+ * Parse Bf1942/Game/materialManagerdefine.con into a map of material ID -> { id, name, attGroup, defGroup, damage }.
+ * Uses preceding `rem <name>` comments as human-readable labels (standard BF1942 convention).
+ */
+function parseMaterialManagerDefine(text) {
+    const out = {};
+    if (!text || typeof text !== "string") return out;
+
+    const lines = text.split(/\r?\n/);
+    let pendingLabel = "";
+    let sectionLabel = "";
+    let current = null;
+
+    for (const raw of lines) {
+        const line = raw.trim();
+        if (!line) {
+            pendingLabel = "";
+            continue;
+        }
+        const mRem = /^rem\s+(.+)$/i.exec(line);
+        if (mRem) {
+            const rawComment = mRem[1].trim();
+            const isSection = /^\*{2,}/.test(rawComment) && /\*{2,}$/.test(rawComment);
+            const cleaned = rawComment.replace(/^\*+|\*+$/g, "").replace(/^[-=]+|[-=]+$/g, "").trim();
+            if (cleaned) {
+                if (isSection) {
+                    sectionLabel = cleaned;
+                    pendingLabel = cleaned;
+                } else {
+                    pendingLabel = cleaned;
+                }
+            }
+            continue;
+        }
+
+        let m;
+        if ((m = /^MaterialManager\.material\s+(\d+)/i.exec(line))) {
+            const id = parseInt(m[1], 10);
+            if (!Number.isFinite(id)) continue;
+            const name = pendingLabel || (sectionLabel ? `${sectionLabel} #${id}` : `Material #${id}`);
+            current = { id, name, attGroup: id, defGroup: id, damage: 0 };
+            out[String(id)] = current;
+            pendingLabel = "";
+        } else if (current) {
+            if ((m = /^MaterialManager\.materialAttGroup\s+(\d+)/i.exec(line))) {
+                current.attGroup = parseInt(m[1], 10);
+            } else if ((m = /^MaterialManager\.materialDefGroup\s+(\d+)/i.exec(line))) {
+                current.defGroup = parseInt(m[1], 10);
+            } else if ((m = /^MaterialManager\.materialDamage\s+([\d.+-]+)/i.exec(line))) {
+                current.damage = parseFloat(m[1]) || 0;
+            }
+        }
+    }
+    return out;
+}
+
 module.exports = {
     parseStandardMesh,
-    parseRsMaterials
+    parseRsMaterials,
+    parseMaterialManagerDefine
 };

@@ -142,16 +142,22 @@ function listModRootArchives(gameInstallPath, modFolder) {
     const archDir = path.join(gameInstallPath, "Mods", modFolder, "Archives");
     if (!fs.existsSync(archDir)) return [];
     const out = [];
-    try {
-        for (const e of fs.readdirSync(archDir, { withFileTypes: true })) {
-            if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
-            const full = path.join(archDir, e.name);
-            let size = 0;
-            try { size = fs.statSync(full).size; } catch (_e) { /* ignore */ }
-            out.push({ name: e.name, fsPath: full, size });
-        }
-    } catch (_e) {
-        return [];
+    const scanDir = (dir, labelPrefix = "") => {
+        try {
+            for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
+                const full = path.join(dir, e.name);
+                let size = 0;
+                try { size = fs.statSync(full).size; } catch (_err) { /* ignore */ }
+                out.push({ name: labelPrefix ? `${labelPrefix}${e.name}` : e.name, fsPath: full, size });
+            }
+        } catch (_err) { /* ignore */ }
+    };
+    scanDir(archDir, "");
+    // Also include Archives/bf1942/*.rfa (e.g. Game.rfa, Game_001.rfa) — global game/material/damage rules!
+    const bfSub = findDirCaseInsensitive(archDir, "bf1942");
+    if (bfSub) {
+        scanDir(bfSub, "bf1942/");
     }
     out.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
     return out;
@@ -1658,8 +1664,9 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         }
     });
     const subRevealFolder = vscode.commands.registerCommand("bf1942.explorerRevealFolder", async (node) => {
-        if (node && node.fsPath && fs.existsSync(node.fsPath)) {
-            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(node.fsPath));
+        const target = node && (node.fsPath || node.rfaPath || node.topRfaPath);
+        if (target && fs.existsSync(target)) {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(target));
         }
     });
 

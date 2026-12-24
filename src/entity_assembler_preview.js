@@ -140,10 +140,13 @@ function buildAssembledEntityHtml(assembly) {
         const packedCols = (md.collisionMeshes || []).map((c) => {
             totalColMeshes++;
             const idxPack = packIndicesB64(c.indices, c.numVertices || 0);
+            const matArr = new Uint16Array(c.matIds || []);
+            const matIdsB64 = Buffer.from(matArr.buffer, matArr.byteOffset, matArr.byteLength).toString("base64");
             return {
                 posB64: packFloat32B64(c.positions),
                 idxB64: idxPack.idxB64,
-                idx32: idxPack.idx32
+                idx32: idxPack.idx32,
+                matIdsB64
             };
         });
         packedMeshes[meshId] = {
@@ -168,6 +171,7 @@ function buildAssembledEntityHtml(assembly) {
         radius: Math.max(0.5, Number(assembly.radius) || 3),
         meshes: packedMeshes,
         textures: assembly.textures || {},
+        collisionMaterials: assembly.collisionMaterials || {},
         parts
     };
     const safeJson = JSON.stringify(scenePayload).replace(/</g, "\\u003c");
@@ -385,7 +389,7 @@ function buildAssembledEntityHtml(assembly) {
 </div>
 <div class="footer">
     <span id="stats-text"></span>
-    <span>Legend: Cyan sphere = EntryPoint radius &middot; Yellow = Camera &middot; Green = Seat &middot; Orange = FireArms &middot; Magenta = Engine</span>
+    <span id="footer-legend">Legend: Cyan sphere = EntryPoint radius &middot; Yellow = Camera &middot; Green = Seat &middot; Orange = FireArms &middot; Magenta = Engine</span>
 </div>
 <script nonce="${nonce}">
 (function () {
@@ -397,6 +401,7 @@ function buildAssembledEntityHtml(assembly) {
     const partsListEl = document.getElementById("parts-list");
     const partDetailEl = document.getElementById("part-detail");
     const statsEl = document.getElementById("stats-text");
+    const legendEl = document.getElementById("footer-legend");
 
     const gl = canvas.getContext("webgl", { antialias: true, alpha: false }) ||
                canvas.getContext("experimental-webgl", { antialias: true, alpha: false });
@@ -586,6 +591,49 @@ function buildAssembledEntityHtml(assembly) {
         return { buf, count: data.length, type: use32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
     }
 
+    const colPalette = [
+        [0.15, 0.88, 0.95, 0.88],
+        [0.98, 0.72, 0.15, 0.88],
+        [0.95, 0.35, 0.75, 0.88],
+        [0.42, 0.92, 0.38, 0.88],
+        [1.00, 0.45, 0.25, 0.88],
+        [0.65, 0.52, 1.00, 0.88],
+        [0.95, 0.95, 0.32, 0.88],
+        [0.25, 0.95, 0.68, 0.88]
+    ];
+    const colMatColorMap = new Map();
+    function getColMatColor(matId) {
+        if (!colMatColorMap.has(matId)) colMatColorMap.set(matId, colPalette[colMatColorMap.size % colPalette.length]);
+        return colMatColorMap.get(matId);
+    }
+    function rgbCss(c) {
+        return "rgb(" + Math.round(c[0] * 255) + "," + Math.round(c[1] * 255) + "," + Math.round(c[2] * 255) + ")";
+    }
+    function buildColMatGroups(c) {
+        const idxArr = b64ToIndices(c._idxB64, c._idx32);
+        const matArr = b64ToIndices(c._matIdsB64, 0);
+        const byMat = new Map();
+        const triCount = Math.floor(idxArr.length / 3);
+        for (let t = 0; t < triCount; t++) {
+            const mid = t < matArr.length ? matArr[t] : 0;
+            let list = byMat.get(mid);
+            if (!list) { list = []; byMat.set(mid, list); }
+            list.push(idxArr[t * 3], idxArr[t * 3 + 1], idxArr[t * 3 + 2]);
+        }
+        const groups = [];
+        for (const [mid, tris] of Array.from(byMat.entries()).sort((a, b) => a[0] - b[0])) {
+            groups.push({
+                matId: mid,
+                triCount: Math.floor(tris.length / 3),
+                wireIdx: makeIndexBuffer(buildWireIndices(tris)),
+                color: getColMatColor(mid)
+            });
+        }
+        c._idxB64 = null;
+        c._matIdsB64 = null;
+        return groups;
+    }
+
     // --- Upload Unique Meshes ---
     const gpuMeshes = new Map();
     for (const [meshId, mObj] of Object.entries(SCENE.meshes || {})) {
@@ -629,7 +677,7 @@ function buildAssembledEntityHtml(assembly) {
             const posBuf = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
             gl.bufferData(gl.ARRAY_BUFFER, flipZInPlace(b64ToFloat32(c.posB64)), gl.STATIC_DRAW);
-            return { posBuf, _idxB64: c.idxB64, _idx32: c.idx32, wireIdx: null };
+            return { posBuf, _idxB64: c.idxB64, _idx32: c.idx32, _matIdsB64: c.matIdsB64 || "", matGroups: null };
         });
         gpuMeshes.set(meshId, { materials: mats, cols });
     }
@@ -777,6 +825,44 @@ function buildAssembledEntityHtml(assembly) {
             }
         }
         statsEl.textContent = drawnParts + " visible mesh part(s) · " + tris.toLocaleString() + " tris · " + verts.toLocaleString() + " verts";
+        if (legendEl) {
+            if (showCol) {
+                const agg = new Map();
+                for (let i = 0; i < SCENE.parts.length; i++) {
+                    if (!isPartEffectivelyVisible(i)) continue;
+                    const p = SCENE.parts[i];
+                    const gm = p.meshId ? gpuMeshes.get(p.meshId) : null;
+                    if (!gm) continue;
+                    for (const c of gm.cols) {
+                        if (!c.matGroups && c._idxB64) c.matGroups = buildColMatGroups(c);
+                        for (const g of (c.matGroups || [])) {
+                            const prev = agg.get(g.matId) || { triCount: 0, color: g.color };
+                            prev.triCount += g.triCount;
+                            agg.set(g.matId, prev);
+                        }
+                    }
+                }
+                const colDefs = SCENE.collisionMaterials || {};
+                legendEl.innerHTML = "";
+                const sorted = Array.from(agg.entries()).sort((a, b) => a[0] - b[0]);
+                if (sorted.length === 0) {
+                    legendEl.textContent = "COL active (no collision meshes on visible parts)";
+                } else {
+                    for (const [mid, info] of sorted) {
+                        const def = colDefs[String(mid)];
+                        const sp = document.createElement("span");
+                        sp.style.cssText = "display:inline-flex;align-items:center;gap:4px;margin-right:8px;padding:0 5px;border-radius:3px;border:1px solid " + rgbCss(info.color);
+                        const dot = document.createElement("span");
+                        dot.style.cssText = "width:7px;height:7px;border-radius:50%;background:" + rgbCss(info.color);
+                        sp.appendChild(dot);
+                        sp.appendChild(document.createTextNode("#" + mid + (def && def.name ? " " + def.name : "") + " (" + info.triCount + "t)"));
+                        legendEl.appendChild(sp);
+                    }
+                }
+            } else {
+                legendEl.textContent = "Legend: Cyan sphere = EntryPoint radius · Yellow = Camera · Green = Seat · Orange = FireArms · Magenta = Engine";
+            }
+        }
     }
 
     function renderPartsList() {
@@ -1024,13 +1110,12 @@ function buildAssembledEntityHtml(assembly) {
             gl.disable(gl.BLEND);
         }
 
-        // 4. Optional Collision Meshes
+        // 4. Optional Collision Meshes (color-coded by material ID!)
         if (showCol) {
             gl.useProgram(lineProg);
             const lPos = gl.getAttribLocation(lineProg, "aPos");
             const lMvp = gl.getUniformLocation(lineProg, "uMvp");
             const lCol = gl.getUniformLocation(lineProg, "uColor");
-            gl.uniform4f(lCol, 0.15, 0.92, 0.95, 0.78);
             gl.enable(gl.BLEND);
             gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
             for (let i = 0; i < SCENE.parts.length; i++) {
@@ -1040,16 +1125,18 @@ function buildAssembledEntityHtml(assembly) {
                 if (!gm || !gm.cols.length) continue;
                 gl.uniformMatrix4fv(lMvp, false, mat4Mul(vp, new Float32Array(p.worldMatrixGl)));
                 for (const c of gm.cols) {
-                    if (!c.wireIdx && c._idxB64) {
-                        c.wireIdx = makeIndexBuffer(buildWireIndices(b64ToIndices(c._idxB64, c._idx32)));
-                        c._idxB64 = null;
+                    if (!c.matGroups && c._idxB64) {
+                        c.matGroups = buildColMatGroups(c);
                     }
-                    if (!c.wireIdx || c.wireIdx.count === 0) continue;
                     gl.bindBuffer(gl.ARRAY_BUFFER, c.posBuf);
                     gl.enableVertexAttribArray(lPos);
                     gl.vertexAttribPointer(lPos, 3, gl.FLOAT, false, 0, 0);
-                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, c.wireIdx.buf);
-                    gl.drawElements(gl.LINES, c.wireIdx.count, c.wireIdx.type, 0);
+                    for (const g of (c.matGroups || [])) {
+                        if (!g.wireIdx || g.wireIdx.count === 0) continue;
+                        gl.uniform4f(lCol, g.color[0], g.color[1], g.color[2], g.color[3]);
+                        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.wireIdx.buf);
+                        gl.drawElements(gl.LINES, g.wireIdx.count, g.wireIdx.type, 0);
+                    }
                 }
             }
             gl.disable(gl.BLEND);
@@ -1163,7 +1250,7 @@ function buildAssembledEntityHtml(assembly) {
     }
     document.getElementById("btn-wire").addEventListener("click", (e) => { showWire = !showWire; e.target.classList.toggle("active", showWire); saveViewStateNow(); requestRender(); });
     const colBtn = document.getElementById("btn-col");
-    if (colBtn) colBtn.addEventListener("click", () => { showCol = !showCol; colBtn.classList.toggle("active", showCol); saveViewStateNow(); requestRender(); });
+    if (colBtn) colBtn.addEventListener("click", () => { showCol = !showCol; colBtn.classList.toggle("active", showCol); updateStats(); saveViewStateNow(); requestRender(); });
     document.getElementById("btn-helpers").addEventListener("click", (e) => { showHelpers = !showHelpers; e.target.classList.toggle("active", showHelpers); saveViewStateNow(); requestRender(); });
     document.getElementById("btn-hide-extra").addEventListener("click", (e) => {
         hideExtra = !hideExtra;
