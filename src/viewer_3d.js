@@ -1360,7 +1360,7 @@ function buildUnified3dHtml(scene) {
     function focusSelectedPart() {
         const p = selectedIdx >= 0 ? PARTS[selectedIdx] : null;
         if (!p || !p.worldCenterGl) { resetCamera(); return; }
-        if (p.helperKind === "camera") {
+        if (p.helperKind === "camera" || /^(?:free)?camera$/i.test(String(p.type || ""))) {
             enterCameraPov(p._idx);
             return;
         }
@@ -1427,19 +1427,21 @@ function buildUnified3dHtml(scene) {
     function pick3dAt(clientX, clientY) {
         const ray = screenToWorldRay(clientX, clientY);
         const selSubtree = selectedIdx >= 0 ? getSubtreeSet(selectedIdx) : new Set();
-        let bestT = Infinity;
-        let bestIdx = -1;
+        let bestHelperT = Infinity;
+        let bestHelperIdx = -1;
+        let bestMeshT = Infinity;
+        let bestMeshIdx = -1;
 
         for (let i = 0; i < PARTS.length; i++) {
             const p = PARTS[i];
             if (!isPartRendered(p)) continue;
             if (soloSelected && selectedIdx >= 0 && !selSubtree.has(i)) continue;
 
-            // 1. Check helper gizmo sphere (if helpers visible)
-            if (showHelpers && p.helperKind && !p.meshId) {
-                const hitR = p.helperKind === "entrypoint" ? Math.max(0.28, Math.min(0.6, p.entryRadius * 0.35)) : 0.3;
+            // 1. Check helper gizmo center sphere (drawn X-ray on top of meshes, so give direct hits priority!)
+            if (showHelpers && p.helperKind && !p.meshId && i !== povPartIdx) {
+                const hitR = p.helperKind === "entrypoint" ? Math.max(0.24, Math.min(0.45, p.entryRadius * 0.25)) : 0.28;
                 const t = raySphereIntersect(ray.orig, ray.dir, p.worldCenterGl, hitR);
-                if (t > 0 && t < bestT) { bestT = t; bestIdx = i; }
+                if (t > 0 && t < bestHelperT) { bestHelperT = t; bestHelperIdx = i; }
                 continue;
             }
 
@@ -1459,7 +1461,7 @@ function buildUnified3dHtml(scene) {
                     for (let k = 0; k + 2 < idx.length; k += 3) {
                         const i0 = idx[k]*3, i1 = idx[k+1]*3, i2 = idx[k+2]*3;
                         const t = rayTriIntersect(lOrig, lDir, [gp[i0],gp[i0+1],gp[i0+2]], [gp[i1],gp[i1+1],gp[i1+2]], [gp[i2],gp[i2+1],gp[i2+2]]);
-                        if (t > 0 && t < bestT) { bestT = t; bestIdx = i; }
+                        if (t > 0 && t < bestMeshT) { bestMeshT = t; bestMeshIdx = i; }
                     }
                 }
             }
@@ -1472,12 +1474,12 @@ function buildUnified3dHtml(scene) {
                     for (let k = 0; k + 2 < idx.length; k += 3) {
                         const i0 = idx[k]*3, i1 = idx[k+1]*3, i2 = idx[k+2]*3;
                         const t = rayTriIntersect(lOrig, lDir, [cp[i0],cp[i0+1],-cp[i0+2]], [cp[i1],cp[i1+1],-cp[i1+2]], [cp[i2],cp[i2+1],-cp[i2+2]]);
-                        if (t > 0 && t < bestT) { bestT = t; bestIdx = i; }
+                        if (t > 0 && t < bestMeshT) { bestMeshT = t; bestMeshIdx = i; }
                     }
                 }
             }
         }
-        return bestIdx;
+        return bestHelperIdx >= 0 ? bestHelperIdx : bestMeshIdx;
     }
 
     function applyMaterialToFaces(meshId, m, faceKeys, targetMatId) {
@@ -2047,7 +2049,7 @@ function buildUnified3dHtml(scene) {
             row.addEventListener("mouseenter", () => { hoveredIdx = p._idx; requestRender(); });
             row.addEventListener("mouseleave", () => { if (hoveredIdx === p._idx) { hoveredIdx = -1; requestRender(); } });
             row.addEventListener("click", () => selectPart(p._idx));
-            row.addEventListener("dblclick", () => { selectPart(p._idx); focusSelectedPart(); });
+            row.addEventListener("dblclick", (ev) => { ev.stopPropagation(); selectPart(p._idx); focusSelectedPart(); });
             secBody.appendChild(row);
         }
     }
@@ -2055,11 +2057,15 @@ function buildUnified3dHtml(scene) {
     function selectPart(idx) {
         selectedIdx = idx;
         hoveredMatKey = "";
-        renderTree();
+        // Update selection highlight in-place (never destroy/rebuild tree DOM on click #1, which breaks dblclick!)
+        document.querySelectorAll(".tree-row.selected").forEach((el) => el.classList.remove("selected"));
+        const selRow = document.querySelector('.tree-row[data-idx="' + idx + '"]');
+        if (selRow) {
+            selRow.classList.add("selected");
+            selRow.scrollIntoView({ block: "nearest" });
+        }
         renderInspector();
         requestRender();
-        const selRow = document.querySelector('.tree-row[data-idx="' + idx + '"]');
-        if (selRow) selRow.scrollIntoView({ block: "nearest" });
     }
 
     // --- Drag-Scrubber Helper (Blender/Unity-style horizontal drag on axis labels!) ---
