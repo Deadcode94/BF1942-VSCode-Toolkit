@@ -1,5 +1,6 @@
 # Interstate SirEpica (`interstateEpic`) — Architecture, Rally Physics & Visual Systems
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope:** Complete, archive-verified delta analysis of **`Mods/interstateEpic/`** (*Interstate SirEpica v0.1b*, by ApacheThunder). Covers its **3-tier mod cascade**, exact file-by-file diff against `Mods/interstate/`, the **`RalliCars/Astra`** AWD rally driving physics overhaul, **live `LensFlare` car lights**, **Burnout-style destructible street furniture** (`material 2013` + `ObjectTemplate.destroyed 1` debris), **live `.bik` Bink video mesh textures** (`material 2014` forcefields), RalliSport Challenge shader/audio artifacts, and 4-file level patch `.rfa`s.
 >
 > **Companion files:**

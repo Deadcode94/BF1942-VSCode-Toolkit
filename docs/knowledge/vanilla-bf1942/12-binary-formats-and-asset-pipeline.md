@@ -1,5 +1,6 @@
 # Vanilla Battlefield 1942 — Binary Formats & Asset Pipeline Reference
 
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Byte-verified binary format contracts from vanilla `Mods/bf1942/` archives and retail `BF1942.exe` / `BF1942_r.exe` loaders.
 > **Scope & Provenance:** Archive-verified binary format specifications and modding pipeline contracts across vanilla `Mods/bf1942/` and analyzed community mods (`ohanami`, `DEV_GHIBLIMOD`, `GCMOD`, `interstateEpic`, `Pirates`, `soccer`). Intended as the canonical **"what lives in binary assets vs. what lives in `.con`"** reference so neither humans nor AI agents attempt to solve binary-mesh/skeleton tasks purely with `.con` commands.
 >
 > **Related references:** [Architecture & Archives](./01-architecture-and-archives.md) · [Materials & Damage](./03-materials-and-damage.md) · [Animations](./06-animations.md) · [Sound & Music](./07-sound-and-music.md) · [Shaders & `.rs`](./08-shaders-and-materials.md) · [UI, Fonts & Localization](./09-ui-fonts-and-localization.md) · [Engine Limits & Debugging](./11-engine-limits-and-debugging.md) · [Master Index](../INDEX.md)

@@ -1,5 +1,6 @@
 # SOCCER MOD 2026 (`Mods/soccer`) — Sports Physics, 3D Drawing & High School Sandbox
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope & Provenance:** Archive-verified technical analysis of the sports physics engine, 3D drawing tools, musical instruments, RC vehicles, gadgets, and `The_Highschool.rfa` campus inside **SOCCER MOD 2026** (`Mods/soccer/`).
 >
 > **Companion document:** [SOCCER MOD 2026 Declarative Computing & Board Games](./01-declarative-computing-and-games.md) · **Related references:** [Vanilla Objects & Archetypes](../../vanilla-bf1942/02-objects-and-archetypes.md) · [Vanilla Materials & Damage](../../vanilla-bf1942/03-materials-and-damage.md) · [Ohanami Vocaloid Piano](../ohanami/01-ohanami-architecture-and-mechanics.md) · [Throw Architecture](../Throw/01-throw-architecture-and-mechanics.md) · [GCMOD Remote Droids](../GCMOD/01-mod-overview-and-mechanics.md)

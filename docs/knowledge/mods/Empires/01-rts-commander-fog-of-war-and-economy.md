@@ -1,5 +1,6 @@
 # Empires V0.2 (Krenzo) — RTS Commander, Fog of War, Economy & Tech Tree
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Source:** `Mods/Empires/Archives/Objects.rfa` (`1,525` files: `610` Imperial + `610` Northern Faction mirrored), `Game.rfa`, `EMP_BaenIsland.rfa`, `EMP_DesertValley.rfa`, `EMP_GlycenPipeline.rfa`, and `changelog.txt` (`Empires V0.2`, April 10, 2004).
 > **Companion Doc:** [02-homing-dropship-infantry-and-engineering.md](./02-homing-dropship-infantry-and-engineering.md) — Autonomous 3D homing missiles, Dropship vehicle airlift, Engineer walls/turrets, Scout prop-hunt disguises, and engine crash lessons.
 > **Cross-references:** [Declarative Computing (SOCCER MOD)](../soccer/01-declarative-computing-and-games.md) · [Multiplayer & Networking](../../vanilla-bf1942/10-networking-and-multiplayer.md) · [Engine Limits & Debugging](../../vanilla-bf1942/11-engine-limits-and-debugging.md)

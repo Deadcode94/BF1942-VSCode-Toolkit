@@ -1,5 +1,6 @@
 # GCN / Mario Kart (ApacheThunder) — Architecture & Technical Mechanics
 
+> **Provenance:** **`[RFA]`** *(unpacked dev workspace)* — Empirically extracted from ApacheThunder's unpacked mod dev tree; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Source:** Unpacked `GCN` mod workspace (`ApacheDevDump/GCN`, by ApacheThunder) — a port of **Mario Kart: Double Dash!!** (plus DS/Wii tracks and *Zelda: Twilight Princess* crossover content) into **Battlefield 1942 (Refractor 1)** (`916` `.con` files, `448` `.rs` files, `14` levels).
 > **Cross-references:** [Materials & Damage](../../vanilla-bf1942/03-materials-and-damage.md) · [Animations](../../vanilla-bf1942/06-animations.md) · [Engine Limits & Debugging](../../vanilla-bf1942/11-engine-limits-and-debugging.md) · [Binary Formats & Asset Pipeline](../../vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
 

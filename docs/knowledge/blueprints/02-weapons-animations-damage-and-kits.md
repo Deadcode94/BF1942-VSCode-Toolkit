@@ -1,7 +1,7 @@
 # Blueprint 02 — Weapons, Animations, Damage & Kits
 
 > **Covers:** Items **`#05`–`#08`** of [FOUNDATION_BLUEPRINTS_TODO.md](../../FOUNDATION_BLUEPRINTS_TODO.md)
-> **Provenance:** Extracted directly from vanilla `Mods/bf1942/` (`Objects.rfa`, `animations.rfa`, `bf1942/Game.rfa`), `Mods/XPack1/` (`animations.rfa`), and `Mods/XPack2/` (`Objects.rfa`), with every property checked against `BF1942_r.exe` matrices via [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) and validated via [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Extracted directly from vanilla `Mods/bf1942/` (`Objects.rfa`, `animations.rfa`, `bf1942/Game.rfa`), `Mods/XPack1/` (`animations.rfa`), and `Mods/XPack2/` (`Objects.rfa`), with every property checked against `BF1942_r.exe` matrices via [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) and validated via [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
 > **Companion References:** [01-mod-setup-overrides-and-debug-loop.md](./01-mod-setup-overrides-and-debug-loop.md) · [02-objects-and-archetypes.md](../vanilla-bf1942/02-objects-and-archetypes.md) · [03-materials-and-damage.md](../vanilla-bf1942/03-materials-and-damage.md) · [03-material-damage-matrix.csv](../vanilla-bf1942/03-material-damage-matrix.csv) · [06-animations.md](../vanilla-bf1942/06-animations.md) · [07-sound-and-music.md](../vanilla-bf1942/07-sound-and-music.md)
 
 ---

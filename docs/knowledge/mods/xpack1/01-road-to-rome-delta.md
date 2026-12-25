@@ -1,5 +1,6 @@
 # XPack1 — The Road to Rome (Delta Reference)
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope:** Archive-verified delta analysis of DICE's first official expansion, **`Mods/XPack1/`** (*The Road to Rome*, v1.6), documenting everything it adds or overrides on top of the vanilla `Mods/bf1942/` baseline.
 >
 > **Vanilla baseline:** [../../vanilla-bf1942/01-architecture-and-archives.md](../../vanilla-bf1942/01-architecture-and-archives.md) through [09-ui-fonts-and-localization.md](../../vanilla-bf1942/09-ui-fonts-and-localization.md).

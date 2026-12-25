@@ -1,5 +1,6 @@
 # BF242 (ApacheThunder) — Architecture & Technical Mechanics
 
+> **Provenance:** **`[RFA]`** *(unpacked dev workspace)* — Empirically extracted from ApacheThunder's unpacked mod dev tree; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Source:** Unpacked `BF242` mod workspace (`ApacheDevDump/BF242`, by ApacheThunder) — a full conversion of **Battlefield 2** weapons, vehicles, squads, radar networks, and Commander systems natively inside **Battlefield 1942 (Refractor 1)** (`2,456` `.con` files, `1,871` `.rs` files, `10` levels, `88` files in `bf1942/Game/`).
 > **Cross-references:** [Vanilla Archetypes](../../vanilla-bf1942/02-objects-and-archetypes.md) · [Materials & Damage](../../vanilla-bf1942/03-materials-and-damage.md) · [Multiplayer & Networking](../../vanilla-bf1942/10-networking-and-multiplayer.md) · [Engine Limits & Debugging](../../vanilla-bf1942/11-engine-limits-and-debugging.md)
 

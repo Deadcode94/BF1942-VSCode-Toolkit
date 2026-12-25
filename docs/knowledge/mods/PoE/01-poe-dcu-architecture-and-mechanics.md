@@ -1,5 +1,6 @@
 # PoE / DC Unauthorized (ApacheThunder) — Architecture & Technical Mechanics
 
+> **Provenance:** **`[RFA]`** *(unpacked dev workspace)* — Empirically extracted from ApacheThunder's unpacked mod dev tree; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Source:** Unpacked `PoE` ("DC Unauthorized") mod workspace (`ApacheDevDump/PoE`, by ApacheThunder) — a massive modern-warfare conversion (`3,826` `.con` files, `1,438` `.rs` files, `60` levels, `114` compiled DX8 shaders in `Shaders/`, plus `DEBUG/` scripts, `BF2Objects`/`BFVObjects` ports, and lightmap/material tools).
 > **Cross-references:** [Shaders & Materials](../../vanilla-bf1942/08-shaders-and-materials.md) · [Engine Limits & Debugging](../../vanilla-bf1942/11-engine-limits-and-debugging.md) · [Binary Formats & Asset Pipeline](../../vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
 

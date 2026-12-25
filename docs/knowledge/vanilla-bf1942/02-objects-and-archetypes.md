@@ -1,5 +1,7 @@
 # Vanilla Battlefield 1942 — Gameplay Archetypes & Template Mechanics
 
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Extracted from stock `Mods/bf1942/Archives/Objects.rfa` and cross-checked against retail `BF1942.exe` template/type matrices (`data/mdt-docs.json`).
+
 Dissection of real vanilla blueprints directly from `Mods/bf1942/Archives/Objects.rfa`. Establishes the exact baseline mechanics for vehicles, weapons, soldiers, kits, support objects, effects, LODs, and networking before comparing expansions and community mods.
 
 ---

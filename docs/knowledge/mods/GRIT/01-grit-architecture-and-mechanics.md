@@ -1,5 +1,6 @@
 # GRIT — Progressive Unlock Engine, Checkpoint Timers & 6DOF Broadcast Drones
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope:** Complete, archive-verified technical reference for **`Mods/GRIT/`** (*"The Quintessential BF42 Driving Mod"*, v1.0, by Flamin/fo0k). Documents its standalone fork from Interstate '82, its **8-tier deterministic car-unlocking state machine** (`FireArms` → `ObjectSpawner` dispensers + remote finish-line `EffectBundle` unlocks + `*_locked` placeholder vaporizers), **arcade OutRun-style checkpoint fuel/timer drain** (`e_carsoldierdrainer` anti-bail reset), **6DOF hovering broadcast drone camera** (`CamUnit` / `CamUnitAssist1`), **30-second 3D countdown starting gate**, high-torque soft-spring AWD desert rally physics across all 8 GRIT vehicles, and `grit_black_rock_circuit.rfa`.
 >
 > **Companion files:**

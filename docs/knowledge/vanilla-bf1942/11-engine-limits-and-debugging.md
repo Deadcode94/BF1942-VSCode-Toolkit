@@ -1,5 +1,6 @@
 # Vanilla Battlefield 1942 — Engine Limits, Crash Triggers & Debugging
 
+> **Provenance:** **`[EXE]`** + **`[DBG]`** + **`[RFA]`** — Verified across retail `BF1942.exe`, `BF1942_r.exe` debug console commands, vanilla `Mods/bf1942/`, and cross-mod archive audits.
 > **Scope & Provenance:** Empirically verified Refractor 1 engine limits, silent-bug traps, `BF1942_r.exe` debugging workflows, and verified diagnostic console commands sourced from `data/mdt-docs.json`, `reference/constants.txt`, vanilla `Mods/bf1942/`, and cross-mod archive audits (`interstate`, `interstateEpic`, `GRIT`, `DEV_GHIBLIMOD`, `GCMOD`, `Pirates`, `soccer`).
 >
 > **Related references:** [BF1942 Basics](../bf1942-basics.md) · [Architecture & Archives](./01-architecture-and-archives.md) · [Networking & Multiplayer](./10-networking-and-multiplayer.md) · [Binary Formats & Asset Pipeline](./12-binary-formats-and-asset-pipeline.md) · [Master Index](../INDEX.md)

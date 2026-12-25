@@ -1,5 +1,6 @@
 # XPack2 — Secret Weapons of WWII: Engine Mechanics & Vehicles (Part 1)
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope:** Deep, archive-verified delta analysis of **`Mods/XPack2/`** (*Secret Weapons of WWII*, v1.6) covering its **37 new engine commands**, its brand-new `ActiveKitPart` class, the complete 16-vehicle XPack2 specification matrix, breakthrough Refractor 1 vehicle hacks (`RocketPack` pickup kit, `Wasserfall` radar + PCO-as-projectile guided missile, `Natter` finite rocket fuel, `C47` 8-seat airborne spawn, jets, amphibious dual-engine vehicles, 4-limb IK motorcycles, super-heavy & rocket armor), and every vanilla `Objects.rfa` override.
 >
 > **Companion files:**

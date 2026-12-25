@@ -1,5 +1,6 @@
 # Battlefield: Pirates 1.0 (`Mods/Pirates`) — Architecture & Refractor 1 Mechanics
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope & Provenance:** Archive-verified technical analysis of **Battlefield: Pirates 1.0** (`Mods/Pirates/`). Every archive size, material ID, weapon spread table, fleet stat, gate mechanism, and level override below was read directly from the mod's `.rfa` archives.
 >
 > **Related references:** [Vanilla Objects & Archetypes](../../vanilla-bf1942/02-objects-and-archetypes.md) · [Vanilla Materials & Damage](../../vanilla-bf1942/03-materials-and-damage.md) · [Vanilla Material Damage Matrix](../../vanilla-bf1942/03-material-damage-matrix.csv) · [Vanilla Animations](../../vanilla-bf1942/06-animations.md) · [Throw Architecture](../Throw/01-throw-architecture-and-mechanics.md) · [GRIT Architecture](../GRIT/01-grit-architecture-and-mechanics.md) · [DEV_GHIBLIMOD Architecture](../DEV_GHIBLIMOD/01-ghiblimod-architecture-and-mechanics.md)

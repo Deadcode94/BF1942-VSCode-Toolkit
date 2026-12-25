@@ -1,5 +1,6 @@
 # Vanilla Battlefield 1942 — Shaders, Textures & Material Definitions
 
+> **Provenance:** **`[RFA]`** + **`[EXE]`** + **`[MDT]`** — Audited across vanilla `shaders.rfa`, `texture*.rfa`, `standardMesh*.rfa` (`4,261` `.rs` subshaders), `treeMesh.rfa`, and official MDT shader docs.
 > **Scope:** Deep, archive-verified reference of Battlefield 1942's rendering, texture, and shader pipeline in vanilla `Mods/bf1942/` (v1.61): DirectX 8 Shader Model 1.1 bytecode (`shaders.rfa`), `.dds` texture compression/mipmap/theater rules (`texture.rfa` + `texture_001.rfa`), full `.rs` Refractor Shader command reference and engine quirks (`standardMesh.rfa`, `StandardMesh_001.rfa`, `aiMeshes.rfa`, `Objects.rfa/*/Art/`, `WaterShader.rs`, cross-checked against `reference/bf_cmd_list/geometryTemplate.html` and community RS documentation in `docs-web/`), foliage rendering (`treeMesh.rfa`), and `Settings/Default/Video*.con` graphics presets.
 >
 > **Companion files:**

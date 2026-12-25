@@ -1,5 +1,6 @@
 # Galactic Conquest 8.5 (`Mods/GCMOD`) — Levels, Space Objectives & Podracing
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope & Provenance:** Archive-verified technical survey of all **`30` levels** under `Mods/GCMOD/Archives/bf1942/levels/`, focusing on `ObjectiveMode` space/assault missions, one-way Conquest Push mechanics, Podracing physics, and map-embedded custom object packs.
 >
 > **Companion document:** [GCMOD Mod Overview & Mechanics](./01-mod-overview-and-mechanics.md) · **Related references:** [XPack2 Objectives & Levels](../xpack2/02-weapons-materials-objectives-and-levels.md) · [Interstate '82 Level Patterns](../interstate/02-level-mechanics-and-patterns.md) · [Battlefield: Pirates Levels](../Pirates/01-pirates-architecture-and-mechanics.md)

@@ -1,5 +1,6 @@
 # Interstate '82 — Level Mechanics, Engine Hacks & Advanced Patterns (Part 2)
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope:** Archive-verified technical analysis of **Interstate '82 (`Mods/interstate/`, v1.8)** community levels (`117` unique maps scanned across `Mods/interstate/Archives/bf1942/levels/`, with `27` technically standout levels deep-dived). Documents how map authors pushed **Refractor 1** far beyond stock Battlefield 1942 using level-embedded objects, state-machine PCOs, negative `SupplyDepot` math, in-place template hijacking, mechanical lighting rigs, and extreme physics/world configurations.
 >
 > **Companion files:**

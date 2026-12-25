@@ -213,6 +213,7 @@ class TestProvenanceAudit(unittest.TestCase):
             "MaterialManager.createEffect",
             "MaterialManager.setSoundTemplate",
             "setBeforeSpawnCameraRotation",
+            "customGameFlushArchives",
         ]
         for src_path in (VFS_JS_PATH, BF42_TOOL_PATH, SNIPPETS_PATH, SCAFFOLD_PATH):
             text = src_path.read_text(encoding="utf-8")
@@ -230,6 +231,24 @@ class TestProvenanceAudit(unittest.TestCase):
         sc_txt = SCAFFOLD_PATH.read_text(encoding="utf-8")
         m = RE_BF2_POISON.search(sc_txt)
         self.assertIsNone(m, f"BF2 construct '{m.group(0) if m else ''}' found in {SCAFFOLD_PATH.name}")
+
+    def test_all_knowledge_docs_have_provenance_header(self) -> None:
+        knowledge_root = REPO_ROOT / "docs" / "knowledge"
+        md_files = sorted(knowledge_root.rglob("*.md"))
+        self.assertGreaterEqual(len(md_files), 40, "Expected >= 40 markdown files under docs/knowledge/")
+        re_badge = re.compile(r"\[(?:EXE|DBG|RFA|MDT|INVALID)\]")
+        missing_header: List[str] = []
+        missing_badge: List[str] = []
+        for p in md_files:
+            rel = p.relative_to(knowledge_root).as_posix()
+            head_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()[:22]
+            prov_lines = [ln for ln in head_lines if "**Provenance:**" in ln]
+            if not prov_lines:
+                missing_header.append(rel)
+            elif not any(re_badge.search(ln) for ln in prov_lines):
+                missing_badge.append(rel)
+        self.assertEqual(missing_header, [], "Knowledge docs missing `> **Provenance:**` header:\n" + "\n".join(missing_header))
+        self.assertEqual(missing_badge, [], "Knowledge docs missing provenance badge ([EXE]/[DBG]/[RFA]/[MDT]/[INVALID]):\n" + "\n".join(missing_badge))
 
 
 if __name__ == "__main__":

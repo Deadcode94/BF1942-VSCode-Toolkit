@@ -1,5 +1,6 @@
 # Ohanami — Bullet-Played Vocaloid Synthesizer, `.bik` Facial Animation & Concert Stage Mechanics
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope:** Archive-verified technical reference for **`Mods/ohanami/`** (*Okazaki Park Cherry-Blossom Festival* mod, version `niku`, `okazakikouen_mmxii.rfa`). Documents five standout Refractor 1 techniques never seen in earlier mods: a **bullet-played multi-voice Vocaloid piano synthesizer** built via `MaterialManager` impact effects (`mat 16`–`28`), **live `.bik` Bink video eye-blinking & lip-syncing** on 3D characters, **shoot-to-peel layered concert backdrops** (`stage_bg_1..7`), **dance-emote `HandFireArms`**, an **inverted-hull backface-culled cartoon black outline** (`ginbaniku_on_bisyamon`), and custom `.tm` cherry-blossom `TreeMesh` assets.
 >
 > **Companion files:**

@@ -1,5 +1,6 @@
 # SOCCER MOD 2026 (`Mods/soccer`) — Declarative Computing, Board Games & Appliances
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope & Provenance:** Archive-verified technical analysis of the declarative computing systems inside **SOCCER MOD 2026** (`Mods/soccer/`), covering its HP-register / `SupplyDepot`-bus architecture, Suika Game (watermelon physics merge), Othello cellular automaton, Shogi / Chess / Go / Mahjong / Cardgames, `11,425`-line digital stopwatch & scoreboards, live `.bik` video player PC, and coin-op vending machine.
 >
 > **Companion document:** [SOCCER MOD 2026 Sports Physics, 3D Drawing & High School Sandbox](./02-sports-physics-drawing-and-sandbox.md) · **Related references:** [Vanilla Objects & Archetypes](../../vanilla-bf1942/02-objects-and-archetypes.md) · [Vanilla Materials & Damage](../../vanilla-bf1942/03-materials-and-damage.md) · [Ohanami Vocaloid Piano & `.bik` Shaders](../ohanami/01-ohanami-architecture-and-mechanics.md) · [GRIT State Machines](../GRIT/01-grit-architecture-and-mechanics.md) · [DEV_GHIBLIMOD `SupplyDepot` Triggers](../DEV_GHIBLIMOD/01-ghiblimod-architecture-and-mechanics.md)

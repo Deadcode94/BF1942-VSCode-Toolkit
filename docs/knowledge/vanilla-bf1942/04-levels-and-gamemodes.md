@@ -1,5 +1,6 @@
 # Vanilla Battlefield 1942 — Official Levels & Game Modes
 
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Audited across all 21 official vanilla level `.rfa` archives (`Mods/bf1942/Archives/bf1942/levels/`) and retail `BF1942.exe` gamemode commands.
 > **Scope:** Complete, verified analysis of all **21 official DICE vanilla maps** in `Mods/bf1942/Archives/bf1942/levels/` (v1.61 patched state, resolving `base` → `_000` → `_003` archive layers). Community/custom maps sitting in the same folder are excluded.
 >
 > **Companion files:**

@@ -1,7 +1,7 @@
 # Blueprint 04 — Static Props, Effects, Sound & Shaders
 
 > **Covers:** Items **`#14`–`#17`** of [FOUNDATION_BLUEPRINTS_TODO.md](../../FOUNDATION_BLUEPRINTS_TODO.md)
-> **Provenance:** Extracted directly from vanilla `Mods/bf1942/` (`Objects.rfa`, `standardMesh.rfa`, `El_Alamein.rfa`) and cross-checked against `BF1942_r.exe` matrices via [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) and [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Extracted directly from vanilla `Mods/bf1942/` (`Objects.rfa`, `standardMesh.rfa`, `El_Alamein.rfa`) and cross-checked against `BF1942_r.exe` matrices via [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) and [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
 > **Companion References:** [01-mod-setup-overrides-and-debug-loop.md](./01-mod-setup-overrides-and-debug-loop.md) · [07-sound-and-music.md](../vanilla-bf1942/07-sound-and-music.md) · [08-shaders-and-materials.md](../vanilla-bf1942/08-shaders-and-materials.md) · [12-binary-formats-and-asset-pipeline.md](../vanilla-bf1942/12-binary-formats-and-asset-pipeline.md) · [13-effects-and-particles.md](../vanilla-bf1942/13-effects-and-particles.md)
 
 ---

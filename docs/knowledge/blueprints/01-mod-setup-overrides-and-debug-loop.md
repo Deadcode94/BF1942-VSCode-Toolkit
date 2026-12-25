@@ -1,7 +1,7 @@
 # Blueprint 01 — Mod Setup, Clean Overrides, Localization/HUD & `BF1942_r.exe` Debug Loop
 
 > **Covers:** Items **`#01`–`#04`** of [FOUNDATION_BLUEPRINTS_TODO.md](../../FOUNDATION_BLUEPRINTS_TODO.md)
-> **Provenance:** Extracted directly from vanilla `Mods/bf1942/` (v1.61), `Mods/XPack1/`, clean cascade mods (`Throw`, `rcc`, `interstateEpic`, `Empires`), and DICE's official MDT *HUD Tutorial*, then verified against [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) (`BF1942_r.exe` matrices) and [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
+> **Provenance:** **`[RFA]`** + **`[EXE]`** + **`[MDT]`** — Extracted directly from vanilla `Mods/bf1942/` (v1.61), `Mods/XPack1/`, clean cascade mods (`Throw`, `rcc`, `interstateEpic`, `Empires`), and DICE's official MDT *HUD Tutorial*, then verified against [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) (`BF1942_r.exe` matrices) and [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
 > **Companion References:** [01-architecture-and-archives.md](../vanilla-bf1942/01-architecture-and-archives.md) · [09-ui-fonts-and-localization.md](../vanilla-bf1942/09-ui-fonts-and-localization.md) · [11-engine-limits-and-debugging.md](../vanilla-bf1942/11-engine-limits-and-debugging.md) · [12-binary-formats-and-asset-pipeline.md](../vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
 
 ---
@@ -62,10 +62,9 @@ This verified minimal template inherits all vanilla `bf1942` archives, maps, mes
 
 ```con
 rem *** Minimal Standalone Delta Mod (cascades over vanilla bf1942) ***
-game.setCustomGameName MyMod
+game.CustomGameName MyMod
 game.addModPath Mods/MyMod/
 game.addModPath Mods/bf1942/
-game.customGameFlushArchives 0
 
 game.setCustomGameVersion 0.1
 game.setCustomGameUrl "http://example.invalid"
@@ -74,11 +73,10 @@ game.setCustomGameInfo "Minimal BF1942 delta mod"
 
 **Optional 3-tier cascade (sub-mod on top of another mod, as used by `interstateEpic`):**
 ```con
-game.setCustomGameName MySubMod
+game.CustomGameName MySubMod
 game.addModPath Mods/MySubMod/
 game.addModPath Mods/ParentMod/
 game.addModPath Mods/bf1942/
-game.customGameFlushArchives 0
 ```
 
 **Optional music overrides (loose `.bik` paths relative to `Mods/<Mod>/` cascade):**
@@ -92,7 +90,7 @@ Game.setDebriefingMusicFilename "music/briefing.bik"
 ```
 
 ### 1.3 Key `Init.con` Invariants
-- **`game.customGameFlushArchives 0`**: Keeps base `bf1942` archives mounted when activating the mod (verified in `Throw`, `Empires`, `Pirates`, `soccer`). Without it (`1`, default), switching mods flushes loaded archives and expects a full standalone archive set or full re-mount.
+- **`[INVALID]` Pitfall — Do NOT use `game.customGameFlushArchives 0`:** Although several older community mods (`Throw`, `Empires`, `Pirates`, `soccer`) copied this line into their `Init.con`, binary inspection of retail `BF1942.exe` and `BF1942_r.exe` v1.61 confirms the command does not exist — `BF1942_r.exe` logs `Warning: Io: Error Mods/<Mod>/init.con: Unknown object or method!` on boot. Official `XPack1`/`XPack2` omit it and cascade cleanly via `game.addModPath`.
 - **Path order matters**: The first `game.addModPath` has highest priority. Put `Mods/MyMod/` first and `Mods/bf1942/` last.
 - **Lowercase `Mods/bf1942/`**: On Windows casing is ignored, but Linux dedicated servers (`bf1942_lnxded`) match exact folder casing (`Mods/bf1942/`, not `Mods/BF1942/`).
 - **`game.setCustomGameName` vs. `game.CustomGameName`**: Both forms are parsed at mod boot (`bf1942` / `XPack1` / `rcc` use `game.CustomGameName`; `Throw` / `interstateEpic` / `Empires` use `game.setCustomGameName`).

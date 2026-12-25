@@ -1,7 +1,7 @@
 # Blueprint 06 — Bot AI & Multiplayer Safety Checklist
 
 > **Covers:** Items **`#23`–`#24`** of [FOUNDATION_BLUEPRINTS_TODO.md](../../FOUNDATION_BLUEPRINTS_TODO.md)
-> **Provenance:** Extracted directly from vanilla `El_Alamein.rfa` (`Coop.con`, `AI.con`, `AI/StrategicAreas.con`, `AIPathFinding.con`), `Objects.rfa` (`Willy/AI/Objects.con`, `Thompson/AI/Weapons.con`), and cross-mod MP audits (`Empires`, `PoE`, `BFHeroes`, `Throw`), cross-checked via [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) and [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Extracted directly from vanilla `El_Alamein.rfa` (`Coop.con`, `AI.con`, `AI/StrategicAreas.con`, `AIPathFinding.con`), `Objects.rfa` (`Willy/AI/Objects.con`, `Thompson/AI/Weapons.con`), and cross-mod MP audits (`Empires`, `PoE`, `BFHeroes`, `Throw`), cross-checked via [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) and [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
 > **Companion References:** [05-levels-and-gamemodes.md](./05-levels-and-gamemodes.md) · [05-ai-and-pathfinding.md](../vanilla-bf1942/05-ai-and-pathfinding.md) · [10-networking-and-multiplayer.md](../vanilla-bf1942/10-networking-and-multiplayer.md) · [11-engine-limits-and-debugging.md](../vanilla-bf1942/11-engine-limits-and-debugging.md)
 
 ---

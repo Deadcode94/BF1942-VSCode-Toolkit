@@ -1,5 +1,7 @@
 # Vanilla Battlefield 1942 — Architecture, Archives & Boot Sequence
 
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Extracted from stock `Mods/bf1942/` (v1.61) archives and verified against retail `BF1942.exe` VFS load order.
+
 Ground-truth structural reference extracted directly from the stock `Mods/bf1942/` installation (patch `1.61`), keeping official DICE assets distinct from community maps and mods.
 
 ---

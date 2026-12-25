@@ -1,5 +1,7 @@
 # BF1942 (Refractor 1) Scripting & Architecture Basics
 
+> **Provenance:** **`[EXE]`** + **`[RFA]`** + **`[MDT]`** — Grounded in retail `BF1942.exe` command tables (`data/mdt-docs.json`), `reference/constants.txt`, unpacked BF1942/IS82 scripts, and official DICE MDT docs (`MDTDOC/Confiles/`).
+
 Concise ground-truth reference verified against unpacked BF1942/IS82 game scripts, `reference/constants.txt`, and the official DICE MDT documentation (`MDTDOC/Confiles/`).
 
 ---

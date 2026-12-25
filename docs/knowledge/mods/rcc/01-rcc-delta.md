@@ -1,5 +1,6 @@
 # Radio Controlled Cars (`rcc`) — Micro-Scale Physics, Camera Locks & RC Controller Delta
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope:** Archive-verified delta reference for **`Mods/rcc/`** (*"Racing, but small"*, v0.1, by Flamin/fo0k). Documents how Flamin expanded the Interstate `radio_controlled_cars` map into a standalone micro-scale racing mod: handheld RC radio transmitter (`Binoculars` reskin), `17 × 28 cm` micro-suspension tuning (`setStrength 100`), off-screen HUD hiding, seatless direct-entry spawning, GRIT's 30 s countdown `startgate`, shared-terrain level variants, and the `CVM* 0` camera-lock split between `Free_Play` and `Strict`.
 >
 > **Companion files:**

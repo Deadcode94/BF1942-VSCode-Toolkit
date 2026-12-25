@@ -1,5 +1,6 @@
 # Empires V0.2 (Krenzo) — Homing Missiles, Dropship Airlift, Infantry & Engine Lessons
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Source:** `Mods/Empires/Archives/Objects.rfa` (`Imperial/` & `Northern_Faction/`), `EMP_BaenIsland.rfa`, `EMP_DesertValley.rfa`, `EMP_GlycenPipeline.rfa`, and `changelog.txt` (`Empires V0.2`, April 10, 2004).
 > **Companion Doc:** [01-rts-commander-fog-of-war-and-economy.md](./01-rts-commander-fog-of-war-and-economy.md) — RTS Commander Camera, Fog of War, 3D shoot-to-click menus, `0..999` economy, and Tech Tree.
 > **Cross-references:** [Vanilla Archetypes](../../vanilla-bf1942/02-objects-and-archetypes.md) · [Multiplayer & Networking](../../vanilla-bf1942/10-networking-and-multiplayer.md) · [Engine Limits & Debugging](../../vanilla-bf1942/11-engine-limits-and-debugging.md)

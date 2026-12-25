@@ -1,7 +1,7 @@
 # Blueprint 05 — Levels, Terrain, Placement & Game Modes
 
 > **Covers:** Items **`#18`–`#22`** of [FOUNDATION_BLUEPRINTS_TODO.md](../../FOUNDATION_BLUEPRINTS_TODO.md)
-> **Provenance:** Extracted directly from vanilla `El_Alamein.rfa`, `Battle_of_Britain.rfa`, and `Liberation_of_Caen.rfa` (plus `bc42.exe`-verified Battlecraft `.cfg`/`.lst` specs), cross-checked against `BF1942_r.exe` matrices via [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) and [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Extracted directly from vanilla `El_Alamein.rfa`, `Battle_of_Britain.rfa`, and `Liberation_of_Caen.rfa` (plus `bc42.exe`-verified Battlecraft `.cfg`/`.lst` specs), cross-checked against `BF1942_r.exe` matrices via [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) and [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
 > **Companion References:** [01-mod-setup-overrides-and-debug-loop.md](./01-mod-setup-overrides-and-debug-loop.md) · [04-levels-and-gamemodes.md](../vanilla-bf1942/04-levels-and-gamemodes.md) · [06-ai-and-multiplayer-safety.md](./06-ai-and-multiplayer-safety.md) · [12-binary-formats-and-asset-pipeline.md](../vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
 
 ---

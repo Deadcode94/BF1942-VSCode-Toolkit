@@ -1,5 +1,6 @@
 # Vanilla Battlefield 1942 — Networking, Replication & Multiplayer Architecture
 
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Audited across all `66` vanilla `Network.con` files (`214` `NetworkableInfo` records), `reference/constants.txt`, and `data/mdt-docs.json`.
 > **Scope & Provenance:** Archive-verified reference for Refractor 1's ghosting, prediction, and host/client script architecture, audited across all `66` `Network.con` files (`214` `NetworkableInfo` definitions) in vanilla `Mods/bf1942/Archives/Objects.rfa`, `XPack2`, `El_Alamein.rfa`, `reference/constants.txt`, and `data/mdt-docs.json`.
 >
 > **Related references:** [BF1942 Basics](../bf1942-basics.md) · [Objects & Archetypes](./02-objects-and-archetypes.md) · [Levels & Game Modes](./04-levels-and-gamemodes.md) · [Engine Limits & Debugging](./11-engine-limits-and-debugging.md) · [Master Index](../INDEX.md)

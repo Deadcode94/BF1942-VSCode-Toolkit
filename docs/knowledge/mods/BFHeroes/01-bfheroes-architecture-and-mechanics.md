@@ -1,5 +1,6 @@
 # BFHeroes (ApacheThunder) — Architecture & Technical Mechanics
 
+> **Provenance:** **`[RFA]`** *(unpacked dev workspace)* — Empirically extracted from ApacheThunder's unpacked mod dev tree; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Source:** Unpacked `BFHeroes` mod workspace (`ApacheDevDump/BFHeroes`, by ApacheThunder) — a full conversion of **Battlefield Heroes** into **Battlefield 1942 (Refractor 1)** (`2,051` `.con` files, `691` `.rs` files, `26` levels, custom `Font/`, `Lexicon/`, and `LightmapSamples/`).
 > **Cross-references:** [Vanilla Archetypes](../../vanilla-bf1942/02-objects-and-archetypes.md) · [Materials & Damage](../../vanilla-bf1942/03-materials-and-damage.md) · [Engine Limits & Debugging](../../vanilla-bf1942/11-engine-limits-and-debugging.md) · [Binary Formats & Asset Pipeline](../../vanilla-bf1942/12-binary-formats-and-asset-pipeline.md)
 

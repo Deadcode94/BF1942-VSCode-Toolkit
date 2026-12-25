@@ -1,5 +1,6 @@
 # Interstate '82 — Base Mod Architecture, Physics & Core Mechanics (Part 1)
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope:** Archive-verified delta analysis of **`Mods/interstate/`** (*Interstate '82*, v1.8 — `"Shoot or Race"`) covering its archive layout, `game.rfa` MaterialManager driving-physics overhaul, soldier tweaks, all `29` core vehicles + `8` trigger utility templates, breakthrough base-mod engineering (3-stage parallelogram oleopneumatic hydraulics, `setHullHeight 300000` blimp hover, 6-engine helicopter flight model, recoil-spun snowboard, rail-sliding cablecar, `destroy`/`breakfence`/`carammo` trigger primitives), handweapons/kits, animations, sound, and UI.
 >
 > **Companion files:**

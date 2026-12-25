@@ -1,5 +1,6 @@
 # XPack2 — Secret Weapons of WWII: Weapons, Objectives, Levels & Shoreline Audio (Part 2)
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope:** Deep, archive-verified delta analysis of **`Mods/XPack2/`** covering all 8 handweapons and 11 faction kits, exact `ObjectiveArmor` (`76`) / `RaftArmor` (`74`) and new-weapon damage tables (`Game.rfa`), all 9 shared `Objects/Objectives/` templates, all **9 official XPack2 maps** and their `ObjectiveMode` win graphs, `Raid_on_Agheila`'s **`Flettner` helicopter** and mobile-supply vehicles, `Amphibius4` AI pathfinding, `AnimationStatesRocketeering.con` / `addRandomTransition` animation extensions, and **how XPack2's shoreline/coastline water-splashing sound works**.
 >
 > **Companion files:**

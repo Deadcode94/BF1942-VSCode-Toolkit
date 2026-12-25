@@ -1,5 +1,6 @@
 # Refractor 1 (`BF1942`) Engine Internals — Verified Binary Findings
 
+> **Provenance:** **`[EXE]`** + **`[DBG]`** — Disassembled and runtime-verified directly against retail `BF1942.exe` v1.61b and debug `BF1942_r.exe` (highest authority; overrides MDT prose).
 > **Purpose:** Concise, verified low-level reference grounded directly in disassembly and runtime testing of **Battlefield 1942 v1.61b** (`BF1942_r.exe` modding/debug binary and retail `BF1942.exe`).
 > Everything recorded here is used to back deterministic rules in [`Scripts/tools/bf42_tool.py`](../../Scripts/tools/bf42_tool.py), [`Scripts/tools/extract_engine_cmds.py`](../../Scripts/tools/extract_engine_cmds.py), [`data/mdt-docs.json`](../../data/mdt-docs.json), and the VS Code extension (`src/extension.js`, `src/vfs_integration.js`).
 > For high-level `.con` scripting and modding fundamentals, see [`bf1942-basics.md`](bf1942-basics.md).

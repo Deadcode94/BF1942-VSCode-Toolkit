@@ -1,5 +1,6 @@
 # Vanilla Battlefield 1942 — Sound System, `.ssc` Scripts & Bink Music
 
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Audited across all `981` vanilla `.ssc` scripts and `sound.rfa`, cross-checked against retail `BF1942.exe` `SoundScript` and Bink behavior.
 > **Scope:** Deep, archive-verified reference of Battlefield 1942's audio architecture in vanilla `Mods/bf1942/` (v1.61): `sound.rfa` + `sound_001.rfa` sample-rate tiers and WAV RIFF format specs, `@Language` faction voice folders, complete `.ssc` SoundScript grammar & positional `newPatch` slot tables, `Ramp`/`Linear` envelope math, `#beginMap` external engine variables, `AreaObject` river sound polylines, `Settings/Default/Sound*.con` presets, and loose Bink `.bik` music.
 >
 > **Companion files:**

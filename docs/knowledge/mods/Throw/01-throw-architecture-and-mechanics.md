@@ -1,5 +1,6 @@
 # Throw — Vehicle-Throwing Arsenal, Recoil Super-Jumps & Air-Control `ActiveKitPart`
 
+> **Provenance:** **`[RFA]`** — Empirically extracted directly from this mod's shipped `.rfa` archives; verify any individual `.con` command against retail `BF1942.exe` (`[EXE]`) via `bf42_doc.py` before reusing.
 > **Scope:** Archive-verified technical reference for **`Mods/Throw/`** (v0.7, Japanese community mod from `tori29.s60.xrea.com`). Documents its `game.customGameFlushArchives 0` cascade, the **`HandFireArms` → `Projectile` → `ObjectSpawner` (`holdObject 1`)** vehicle-throwing architecture across 48 handweapons, `Kubelwagen2..b` disguised physics props, `fireingForce 7200` recoil super-jump pistols, **`ActiveKitPart Chutedisabler`** (`OverrideAirMovementInhibitations 1` without thrust), zero-damage `ForceOnExplosion 10000` Ki shockwaves, custom `MaterialManager` IDs `456`/`676`–`679`, and the 1/35-scale bedroom map `Plastic_Models.rfa`.
 >
 > **Companion files:**

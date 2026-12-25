@@ -1,5 +1,6 @@
 # Vanilla Battlefield 1942 — Animations & Skeletal Rigging
 
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Extracted from stock `animations.rfa` and `Objects.rfa` animation state machines, cross-checked against `data/mdt-docs.json`.
 > **Scope:** Deep, archive-verified reference of `Mods/bf1942/Archives/animations.rfa` and all animation/skeleton bindings in `Objects.rfa` (v1.61): `.baf` clips, 3ds Max `Bip01` `.ske` rigs, `AnimationStateMachine` split-body graphs, `c_Sst*` animation-driven sound triggers, canned explosion/hit/death states, camera shakes, hand signals, vehicle steering IK (`addSkeletonIK`), weapon bone attachment (`bindToSkeletonPart`), weapon cloning `.inc` hooks, and 1P/3P speed tweaking.
 >
 > **Companion files:**

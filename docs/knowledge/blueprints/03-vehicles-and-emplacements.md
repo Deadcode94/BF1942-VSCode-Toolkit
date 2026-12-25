@@ -1,7 +1,7 @@
 # Blueprint 03 — Vehicles & Emplacements
 
 > **Covers:** Items **`#09`–`#13`** of [FOUNDATION_BLUEPRINTS_TODO.md](../../FOUNDATION_BLUEPRINTS_TODO.md)
-> **Provenance:** Extracted directly from vanilla `Mods/bf1942/Archives/Objects.rfa` (`Willy`, `Sherman`, `Mustang`, `B17`, `LCVP`, `Fletcher`, `Flak_38`, `Coaxial_Browning`), cross-checked against `BF1942_r.exe` type matrices via [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) and validated with [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Extracted directly from vanilla `Mods/bf1942/Archives/Objects.rfa` (`Willy`, `Sherman`, `Mustang`, `B17`, `LCVP`, `Fletcher`, `Flak_38`, `Coaxial_Browning`), cross-checked against `BF1942_r.exe` type matrices via [bf42_doc.py](../../../Scripts/tools/bf42_doc.py) and validated with [bf42_tool.py](../../../Scripts/tools/bf42_tool.py).
 > **Companion References:** [01-mod-setup-overrides-and-debug-loop.md](./01-mod-setup-overrides-and-debug-loop.md) · [02-objects-and-archetypes.md](../vanilla-bf1942/02-objects-and-archetypes.md) · [10-networking-and-multiplayer.md](../vanilla-bf1942/10-networking-and-multiplayer.md) · [11-engine-limits-and-debugging.md](../vanilla-bf1942/11-engine-limits-and-debugging.md)
 
 ---

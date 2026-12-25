@@ -1,5 +1,6 @@
 # Vanilla Battlefield 1942 — Menu Meme UI, HUD Bindings, Fonts, Localization & Settings
 
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Extracted from vanilla `menu.rfa`, `Font.rfa`, byte-verified `lexiconAll.dat`, and `Mods/bf1942/Settings/`.
 > **Scope:** Deep, archive-verified reference of Battlefield 1942's UI, HUD, font, localization, and configuration systems in vanilla `Mods/bf1942/` (v1.61): compiled `menu.rfa` screens and non-mipmapped UI `.dds` specs, complete `Objects.rfa` → HUD enum bindings (`GUIIndex`, `CrossHairType`, `AmmoBar`, `VehicleType`, `ToolTipType`, `MinimapIcon`), `Font.rfa` `.dif`/`.font` descriptors, the exact binary UTF-16LE `lexiconAll.dat` format, and `Mods/bf1942/Settings/` (`ControlMap`, `ServerSettings.con`, `AliasedCommands.con`, `SinglePlayerSettings.con`).
 >
 > **Companion files:**

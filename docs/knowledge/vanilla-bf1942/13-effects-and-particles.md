@@ -1,5 +1,6 @@
 # Vanilla Battlefield 1942 — Effects, Emitters & Particle Systems
 
+> **Provenance:** **`[RFA]`** + **`[EXE]`** — Full-corpus census of all `228` `.con` files in vanilla `Objects/Effects/`, cross-checked against retail `BF1942.exe` (`data/mdt-docs.json`).
 > **Scope & Provenance:** Full-corpus census across all `228` `.con` files in vanilla `Mods/bf1942/Archives/Objects.rfa/Objects/Effects/` (`215` `EffectBundle`, `366` `Emitter`, `244` `SpriteParticle`, `80` `Particle` templates — covering 100% of every property used on all four classes), cross-checked against `data/mdt-docs.json`.
 >
 > **Related references:** [BF1942 Basics](../bf1942-basics.md) · [Materials & Damage](./03-materials-and-damage.md) · [Sound & Music](./07-sound-and-music.md) · [Shaders & Blend Modes](./08-shaders-and-materials.md) · [Master Index](../INDEX.md)
