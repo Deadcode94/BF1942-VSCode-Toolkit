@@ -48,6 +48,16 @@ function prepareAuditViewData(report) {
     });
 
     const depGraph = Array.isArray(report && report.dependency_graph) ? report.dependency_graph : [];
+    const rawScope = report && report.scope && typeof report.scope === "object" ? report.scope : null;
+    const scope = rawScope && rawScope.label
+        ? {
+            kind: String(rawScope.kind || "scope"),
+            label: String(rawScope.label || ""),
+            detail: String(rawScope.detail || ""),
+            fullTotalErrors: Number(rawScope.fullTotalErrors) || 0,
+            fullTotalWarnings: Number(rawScope.fullTotalWarnings) || 0
+        }
+        : null;
     return {
         auditKind,
         mod: String((report && report.mod) || "bf1942"),
@@ -61,6 +71,7 @@ function prepareAuditViewData(report) {
         levelsWithCrossDeps: Number(report && report.levels_with_cross_deps) || 0,
         totalErrors: Number(report && report.total_errors) || 0,
         totalWarnings: Number(report && report.total_warnings) || 0,
+        scope,
         depGraph,
         levels
     };
@@ -98,6 +109,21 @@ function buildAuditReportHtml(report) {
         <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
         <div class="stat-card"><div class="stat-label">Cross-Level Deps</div><div class="stat-val">${viewData.levelsWithCrossDeps}</div></div>`);
     const viewGroupLabel = isModOnly ? "By Category" : (isFullMod ? "By Area / Level" : "By Level");
+    const scopeKindLabel = viewData.scope
+        ? (viewData.scope.kind === "file" ? "File"
+            : (viewData.scope.kind === "folder" ? "Folder / Archive"
+                : (viewData.scope.kind === "level" ? "Level" : "Target")))
+        : "";
+    const scopeBannerHtml = viewData.scope
+        ? `<div class="scope-banner" id="scope-banner">
+            <div class="scope-banner-text">
+                <span class="scope-pill">Scoped to ${escapeHtml(scopeKindLabel)}</span>
+                <code class="scope-target">${escapeHtml(viewData.scope.label)}</code>
+                ${viewData.scope.detail ? `<span class="scope-detail">${escapeHtml(viewData.scope.detail)}</span>` : ""}
+            </div>
+            <button id="btn-clear-scope" class="btn-scope-reset" title="Zoom back out to the full mod audit report (0ms)">Show Full Mod</button>
+        </div>`
+        : "";
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -183,6 +209,92 @@ function buildAuditReportHtml(report) {
     .stat-val { font-size: 18px; font-weight: 600; margin-top: 2px; }
     .stat-err { color: var(--vscode-errorForeground, #f14c4c); }
     .stat-warn { color: var(--vscode-editorWarning-foreground, #cca700); }
+    .scope-banner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 12px;
+        margin-bottom: 14px;
+        border-radius: 4px;
+        background: rgba(55, 148, 255, 0.12);
+        border: 1px solid var(--vscode-focusBorder, #007fd4);
+    }
+    .scope-banner-text {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+    }
+    .scope-pill {
+        display: inline-block;
+        padding: 2px 7px;
+        border-radius: 10px;
+        font-size: 11px;
+        font-weight: 600;
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+    }
+    .scope-target {
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 12px;
+        font-weight: 600;
+    }
+    .scope-detail {
+        color: var(--vscode-descriptionForeground);
+        font-size: 11px;
+    }
+    .btn-scope-reset {
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+        border-color: var(--vscode-button-background);
+        font-weight: 600;
+    }
+    .btn-scope-reset:hover {
+        background: var(--vscode-button-hoverBackground, var(--vscode-button-background));
+    }
+    .ext-filter-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 12px;
+    }
+    .ext-filter-label {
+        font-size: 11px;
+        color: var(--vscode-descriptionForeground);
+        margin-right: 2px;
+        text-transform: uppercase;
+        letter-spacing: 0.3px;
+    }
+    .ext-chip {
+        padding: 3px 9px;
+        border-radius: 11px;
+        font-size: 11px;
+        font-family: var(--vscode-editor-font-family, monospace);
+        border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.35));
+        background: transparent;
+        color: var(--vscode-descriptionForeground);
+        cursor: pointer;
+    }
+    .ext-chip:hover {
+        color: var(--vscode-foreground);
+        background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.14));
+    }
+    .ext-chip.active {
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+        border-color: var(--vscode-button-background);
+        font-weight: 600;
+    }
+    .ext-chip-cnt {
+        font-family: var(--vscode-font-family, system-ui, sans-serif);
+        font-size: 10px;
+        opacity: 0.85;
+        margin-left: 3px;
+    }
     .toolbar {
         display: flex;
         flex-wrap: wrap;
@@ -543,6 +655,8 @@ function buildAuditReportHtml(report) {
         </div>
     </div>
 
+    ${scopeBannerHtml}
+
     <div class="summary-bar">
         ${statCardsHtml}
     </div>
@@ -560,6 +674,8 @@ function buildAuditReportHtml(report) {
             <button class="view-btn" id="view-code" data-view="code" title="Group findings across the whole report by diagnostic issue type">By Issue Type</button>
         </div>
     </div>
+
+    <div id="ext-filter-row"></div>
 
     <div id="code-filter-section"></div>
 
@@ -592,6 +708,25 @@ function buildAuditReportHtml(report) {
     const defaultShowInfo = (totalCounts.ERROR === 0 && totalCounts.WARN === 0 && totalCounts.INFO > 0);
     let enabledSevs = { ERROR: true, WARN: true, INFO: defaultShowInfo };
     let selectedCodes = new Set();
+    let selectedExt = "";
+
+    function fileExtOf(d) {
+        const sf = String((d && d.shortFile) || "");
+        const slash = Math.max(sf.lastIndexOf("/"), sf.lastIndexOf("\\\\"));
+        const base = slash >= 0 ? sf.slice(slash + 1) : sf;
+        const dot = base.lastIndexOf(".");
+        if (dot > 0 && dot < base.length - 1) {
+            return base.slice(dot).toLowerCase();
+        }
+        return "(other)";
+    }
+
+    const allExtsSet = new Set();
+    for (const lvl of DATA.levels || []) {
+        for (const d of lvl.diagnostics || []) {
+            allExtsSet.add(fileExtOf(d));
+        }
+    }
 
     function saveUiState() {
         try {
@@ -602,7 +737,8 @@ function buildAuditReportHtml(report) {
                 codeBarOpen: codeBarOpenState,
                 viewMode: viewMode,
                 enabledSevs: enabledSevs,
-                selectedCodes: Array.from(selectedCodes)
+                selectedCodes: Array.from(selectedCodes),
+                selectedExt: selectedExt
             }));
         } catch (_e) {}
     }
@@ -643,6 +779,9 @@ function buildAuditReportHtml(report) {
             }
             if (Array.isArray(prev.selectedCodes)) {
                 selectedCodes = new Set(prev.selectedCodes.map((c) => String(c || "")).filter(Boolean));
+            }
+            if (typeof prev.selectedExt === "string" && allExtsSet.has(prev.selectedExt)) {
+                selectedExt = prev.selectedExt;
             }
         }
     } catch (_e) {}
@@ -696,7 +835,8 @@ function buildAuditReportHtml(report) {
                     codeBarOpen: codeBarOpenState,
                     viewMode: viewMode,
                     enabledSevs: enabledSevs,
-                    selectedCodes: Array.from(selectedCodes)
+                    selectedCodes: Array.from(selectedCodes),
+                    selectedExt: selectedExt
                 }));
             } catch (_e) {}
         } else if (m.type === "panelHidden") {
@@ -753,17 +893,59 @@ function buildAuditReportHtml(report) {
             .replace(/"/g, "&quot;");
     }
 
+    function renderExtFilterBar() {
+        const host = document.getElementById("ext-filter-row");
+        if (!host) return;
+        if (allExtsSet.size <= 1) {
+            host.innerHTML = "";
+            host.className = "";
+            return;
+        }
+        const counts = new Map();
+        for (const ext of allExtsSet) counts.set(ext, 0);
+        let total = 0;
+        for (const lvl of DATA.levels || []) {
+            for (const d of lvl.diagnostics || []) {
+                const sk = sevKeyOf(d);
+                if (!enabledSevs[sk]) continue;
+                const ext = fileExtOf(d);
+                counts.set(ext, (counts.get(ext) || 0) + 1);
+                total++;
+            }
+        }
+        const sorted = Array.from(counts.entries()).sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]));
+        let html = '<span class="ext-filter-label">File Type:</span>';
+        html += '<button class="ext-chip' + (!selectedExt ? ' active' : '') + '" data-ext="">All<span class="ext-chip-cnt">(' + total + ')</span></button>';
+        for (const [ext, cnt] of sorted) {
+            const active = selectedExt === ext;
+            html += '<button class="ext-chip' + (active ? ' active' : '') + '" data-ext="' + esc(ext) + '">' + esc(ext) + '<span class="ext-chip-cnt">(' + cnt + ')</span></button>';
+        }
+        host.className = "ext-filter-row";
+        host.innerHTML = html;
+        for (const btn of host.querySelectorAll(".ext-chip[data-ext]")) {
+            btn.addEventListener("click", () => {
+                const next = btn.getAttribute("data-ext") || "";
+                selectedExt = (selectedExt === next) ? "" : next;
+                saveUiState();
+                renderExtFilterBar();
+                renderCodeFilterBar();
+                renderResults();
+            });
+        }
+    }
+
     function renderCodeFilterBar() {
         const host = document.getElementById("code-filter-section");
         if (!host) return;
 
-        // Gather issue codes present under the currently active severity toggles
+        // Gather issue codes present under the currently active severity & file-type toggles
         const byCode = new Map();
         let totalVisible = 0;
         for (const lvl of DATA.levels || []) {
             for (const d of lvl.diagnostics || []) {
                 const sk = sevKeyOf(d);
                 if (!enabledSevs[sk]) continue;
+                if (selectedExt && fileExtOf(d) !== selectedExt) continue;
                 totalVisible++;
                 let rec = byCode.get(d.code);
                 if (!rec) {
@@ -920,6 +1102,7 @@ function buildAuditReportHtml(report) {
     function matchesFilter(lvl, d) {
         const sevKey = sevKeyOf(d);
         if (!enabledSevs[sevKey]) return false;
+        if (selectedExt && fileExtOf(d) !== selectedExt) return false;
         if (selectedCodes.size > 0 && !selectedCodes.has(d.code)) return false;
         if (!searchTerm) return true;
         const hay = (lvl.level + " " + d.code + " " + d.shortFile + " " + d.message).toLowerCase();
@@ -932,10 +1115,12 @@ function buildAuditReportHtml(report) {
         let html = "";
         for (const item of visible) {
             const d = item.d;
-            const locText = (showLevelPrefix ? ("[" + esc(item.levelName) + "] ") : "") + esc(d.shortFile) + ":" + esc(d.line);
+            const isMesh = fileExtOf(d) === ".sm";
+            const locText = (showLevelPrefix ? ("[" + esc(item.levelName) + "] ") : "") + esc(d.shortFile) + (isMesh ? "" : (":" + esc(d.line)));
             const canOpen = Boolean((d.rfaPath && d.rfaMember) || d.absPath);
+            const openTip = isMesh ? "Open .sm mesh in 3D Studio" : ("Open at line " + esc(d.line) + " with squigglies");
             const locHtml = canOpen
-                ? '<a class="loc-link" href="#" data-li="' + item.li + '" data-di="' + item.di + '" title="Open at line ' + esc(d.line) + ' with squigglies">' + locText + '</a>'
+                ? '<a class="loc-link" href="#" data-li="' + item.li + '" data-di="' + item.di + '" title="' + openTip + '">' + locText + '</a>'
                 : '<span class="loc-plain">' + locText + '</span>';
             const sevShort = d.severity === "ERROR" ? "ERR" : (d.severity === "WARN" ? "WARN" : "INFO");
             const pillHtml = showSevPill
@@ -1056,9 +1241,12 @@ function buildAuditReportHtml(report) {
 
         if (matchedLevels === 0) {
             const noneSelected = !enabledSevs.ERROR && !enabledSevs.WARN && !enabledSevs.INFO;
-            root.innerHTML = '<div class="empty-state">' + (noneSelected
-                ? 'No severities selected &mdash; toggle Errors, Warnings, or Info above.'
-                : 'No findings match the current filter.') + '</div>';
+            const zeroInScope = DATA.scope && (DATA.totalErrors + DATA.totalWarnings === 0) && (!DATA.levels || DATA.levels.length === 0);
+            root.innerHTML = '<div class="empty-state">' + (zeroInScope
+                ? ('No findings in <code>' + esc(DATA.scope.label) + '</code> &mdash; this target passed validation cleanly!')
+                : (noneSelected
+                    ? 'No severities selected &mdash; toggle Errors, Warnings, or Info above.'
+                    : 'No findings match the current filter.')) + '</div>';
         } else {
             root.innerHTML = blocks.join("");
         }
@@ -1099,9 +1287,12 @@ function buildAuditReportHtml(report) {
 
         if (byCode.size === 0) {
             const noneSelected = !enabledSevs.ERROR && !enabledSevs.WARN && !enabledSevs.INFO;
-            root.innerHTML = '<div class="empty-state">' + (noneSelected
-                ? 'No severities selected &mdash; toggle Errors, Warnings, or Info above.'
-                : 'No findings match the current filter.') + '</div>';
+            const zeroInScope = DATA.scope && (DATA.totalErrors + DATA.totalWarnings === 0) && (!DATA.levels || DATA.levels.length === 0);
+            root.innerHTML = '<div class="empty-state">' + (zeroInScope
+                ? ('No findings in <code>' + esc(DATA.scope.label) + '</code> &mdash; this target passed validation cleanly!')
+                : (noneSelected
+                    ? 'No severities selected &mdash; toggle Errors, Warnings, or Info above.'
+                    : 'No findings match the current filter.')) + '</div>';
             return;
         }
 
@@ -1251,6 +1442,7 @@ function buildAuditReportHtml(report) {
             enabledSevs[sev] = !enabledSevs[sev];
             syncFilterChips();
             saveUiState();
+            renderExtFilterBar();
             renderCodeFilterBar();
             renderResults();
         });
@@ -1265,8 +1457,15 @@ function buildAuditReportHtml(report) {
             }
             syncFilterChips();
             saveUiState();
+            renderExtFilterBar();
             renderCodeFilterBar();
             renderResults();
+        });
+    }
+    const clearScopeBtn = document.getElementById("btn-clear-scope");
+    if (clearScopeBtn) {
+        clearScopeBtn.addEventListener("click", () => {
+            vscode.postMessage({ type: "clearAuditScope" });
         });
     }
     for (const vb of document.querySelectorAll(".view-btn[data-view]")) {
@@ -1305,6 +1504,7 @@ function buildAuditReportHtml(report) {
 
     syncFilterChips();
     renderDeps();
+    renderExtFilterBar();
     renderCodeFilterBar();
     renderResults();
     restoreScroll();
@@ -1320,14 +1520,23 @@ function buildAuditReportHtml(report) {
 function attachAuditReportPanel(vscode, panel, report, callbacks) {
     const modName = (report && report.mod) || "bf1942";
     const kind = report && report.audit_kind;
-    const panelTitle = kind === "full-mod"
-        ? `BF1942 Full Mod Audit: ${modName}`
-        : (kind === "mod" ? `BF1942 Mod Audit: ${modName}` : `BF1942 Level Audit: ${modName}`);
+    const scopeLabel = report && report.scope && report.scope.label ? String(report.scope.label) : "";
+    const panelTitle = scopeLabel
+        ? `BF1942 Audit: ${scopeLabel} (${modName})`
+        : (kind === "full-mod"
+            ? `BF1942 Full Mod Audit: ${modName}`
+            : (kind === "mod" ? `BF1942 Mod Audit: ${modName}` : `BF1942 Level Audit: ${modName}`));
     panel.title = panelTitle;
     panel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-audit.svg"));
     panel.webview.options = { enableScripts: true };
+    if (panel._bf42MsgDisp && typeof panel._bf42MsgDisp.dispose === "function") {
+        panel._bf42MsgDisp.dispose();
+    }
+    if (panel._bf42ViewDisp && typeof panel._bf42ViewDisp.dispose === "function") {
+        panel._bf42ViewDisp.dispose();
+    }
     panel.webview.html = buildAuditReportHtml(report);
-    panel.webview.onDidReceiveMessage(async (msg) => {
+    panel._bf42MsgDisp = panel.webview.onDidReceiveMessage(async (msg) => {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "ready") {
             panel.webview.postMessage({ type: "persistState", state: { report } });
@@ -1339,11 +1548,13 @@ function attachAuditReportPanel(vscode, panel, report, callbacks) {
             await callbacks.sendToProblems(msg.diagnostics || []);
         } else if (msg.type === "clearAuditProblems" && callbacks && typeof callbacks.clearAuditProblems === "function") {
             await callbacks.clearAuditProblems();
+        } else if (msg.type === "clearAuditScope" && callbacks && typeof callbacks.clearAuditScope === "function") {
+            await callbacks.clearAuditScope();
         } else if (msg.type === "exportMarkdown" && callbacks && typeof callbacks.exportMarkdown === "function") {
             await callbacks.exportMarkdown();
         }
     });
-    panel.onDidChangeViewState((e) => {
+    panel._bf42ViewDisp = panel.onDidChangeViewState((e) => {
         if (!e.webviewPanel.visible) {
             panel.webview.postMessage({ type: "panelHidden" });
         } else {

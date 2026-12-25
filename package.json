@@ -2,7 +2,7 @@
     "name": "bf1942-toolkit",
     "displayName": "Battlefield 1942 Toolkit",
     "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts, sound scripts, and shaders.",
-    "version": "0.10.5",
+    "version": "0.10.6",
     "publisher": "local-dev",
     "license": "MIT",
     "engines": {
@@ -115,6 +115,30 @@
                 "title": "Filter Problems to Active File",
                 "category": "BF1942",
                 "icon": "$(filter)"
+            },
+            {
+                "command": "bf1942.openAuditReport",
+                "title": "Open Mod Audit Report (Cached)",
+                "category": "BF1942",
+                "icon": "$(checklist)"
+            },
+            {
+                "command": "bf1942.openAuditForActiveFile",
+                "title": "Open Active File Findings in Audit Report",
+                "category": "BF1942",
+                "icon": "$(checklist)"
+            },
+            {
+                "command": "bf1942.explorerOpenAuditForTarget",
+                "title": "Open Findings in Audit Report",
+                "category": "BF1942",
+                "icon": "$(checklist)"
+            },
+            {
+                "command": "bf1942.activeLevelOpenAudit",
+                "title": "Open Current Target in Audit Report",
+                "category": "BF1942",
+                "icon": "$(checklist)"
             },
             {
                 "command": "bf1942.clearProblemsScope",
@@ -369,6 +393,11 @@
                     "when": "false"
                 },
                 {
+                    "command": "bf1942.activeLevelOpenAudit",
+                    "when": "view == bf1942.activeLevel && bf1942.hasAuditProblems",
+                    "group": "1_inspect@0"
+                },
+                {
                     "command": "bf1942.activeLevelOpenVfs",
                     "when": "false"
                 },
@@ -453,6 +482,11 @@
                     "group": "4_debug@3"
                 },
                 {
+                    "command": "bf1942.openAuditReport",
+                    "when": "view == bf1942.modExplorer && bf1942.hasAuditProblems",
+                    "group": "5_settings@0"
+                },
+                {
                     "command": "bf1942.filterProblemsByLevel",
                     "when": "view == bf1942.modExplorer",
                     "group": "5_settings@1"
@@ -491,6 +525,11 @@
                     "command": "bf1942.selectLevel",
                     "when": "view == bf1942.activeLevel",
                     "group": "navigation@3"
+                },
+                {
+                    "command": "bf1942.activeLevelOpenAudit",
+                    "when": "view == bf1942.activeLevel && bf1942.hasAuditProblems",
+                    "group": "1_inspect@0"
                 },
                 {
                     "command": "bf1942.activeLevelOpenVfs",
@@ -550,6 +589,11 @@
                     "group": "1_actions@1c"
                 },
                 {
+                    "command": "bf1942.explorerOpenAuditForTarget",
+                    "when": "view == bf1942.modExplorer && bf1942.hasAuditProblems && (viewItem == packedLevel || viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == packedArchive || viewItem == packedArchiveStack || viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "1_actions@1d"
+                },
+                {
                     "command": "bf1942.explorerRevealFolder",
                     "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile || viewItem == packedArchive || viewItem == packedArchiveStack || viewItem == packedLevel)",
                     "group": "1_actions@2"
@@ -565,6 +609,11 @@
                     "group": "1_actions@0"
                 },
                 {
+                    "command": "bf1942.explorerOpenAuditForTarget",
+                    "when": "view == bf1942.activeLevel && bf1942.hasAuditProblems && (viewItem == diskFolder || viewItem == diskFile || viewItem == rfaFolder || viewItem == rfaFile)",
+                    "group": "1_actions@0b"
+                },
+                {
                     "command": "bf1942.explorerRevealFolder",
                     "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile || viewItem == rfaFile)",
                     "group": "1_actions@1"
@@ -575,6 +624,11 @@
                     "command": "bf1942.filterProblemsToFile",
                     "when": "bf1942.hasAuditProblems && (editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs)",
                     "group": "1_modification@9"
+                },
+                {
+                    "command": "bf1942.openAuditForActiveFile",
+                    "when": "bf1942.hasAuditProblems && (editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs)",
+                    "group": "1_modification@9b"
                 },
                 {
                     "command": "bf1942.inspectEntity",

@@ -374,3 +374,66 @@ describe("material_matrix.js — VFS Parsing & Webview Runtime Execution", () =>
         assert.ok(ids["main-pane"].children.length >= 2);
     });
 });
+
+describe("audit_report webview HTML & scope/file-type filters", () => {
+    const { prepareAuditViewData, buildAuditReportHtml } = require("../../src/audit_report");
+
+    it("renders scoped banner, file-type filter bar, and syntactically valid inline JS", () => {
+        const sampleReport = {
+            audit_kind: "full-mod",
+            mod: "GCMod",
+            source: "C:/mods/GCMod",
+            mode: "all",
+            scripts_scanned: 42,
+            total_levels: 2,
+            levels_with_issues: 1,
+            total_errors: 1,
+            total_warnings: 1,
+            scope: {
+                kind: "folder",
+                label: "standardmesh",
+                detail: "2 finding(s) in scope · Full mod has 10 error(s), 20 warning(s)"
+            },
+            results: [
+                {
+                    level: "StandardMesh",
+                    archives: [],
+                    errors: 1,
+                    warnings: 1,
+                    diagnostics: [
+                        {
+                            code: "UNDEFINED_COL_MATERIAL",
+                            severity: "ERROR",
+                            file: "StandardMesh/landspeeder_m1.sm",
+                            line: 1,
+                            message: "COL0 uses undefined material #802",
+                            abs_path: "C:/mods/GCMod/StandardMesh/landspeeder_m1.sm"
+                        },
+                        {
+                            code: "MISSING_TEMPLATE",
+                            severity: "WARN",
+                            file: "Objects/Vehicles/landspeeder/Objects.con",
+                            line: 14,
+                            message: "Template 'FooBar' not found",
+                            abs_path: "C:/mods/GCMod/Objects/Vehicles/landspeeder/Objects.con"
+                        }
+                    ]
+                }
+            ]
+        };
+
+        const viewData = prepareAuditViewData(sampleReport);
+        assert.equal(viewData.scope.kind, "folder");
+        assert.equal(viewData.scope.label, "standardmesh");
+
+        const html = buildAuditReportHtml(sampleReport);
+        assert.match(html, /Scoped to Folder \/ Archive/);
+        assert.match(html, /id="btn-clear-scope"/);
+        assert.match(html, /id="ext-filter-row"/);
+        assert.match(html, /Open \.sm mesh in 3D Studio/);
+
+        const scriptMatch = html.match(/<script nonce="[a-f0-9]+">([\s\S]*?)<\/script>/);
+        assert.ok(scriptMatch, "expected inline audit report <script>");
+        assert.doesNotThrow(() => new Function(scriptMatch[1]));
+    });
+});

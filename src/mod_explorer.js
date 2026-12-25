@@ -1877,16 +1877,33 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
     });
     const subExplorerFilterTarget = vscode.commands.registerCommand("bf1942.explorerFilterTargetProblems", async (node) => {
         if (!node || typeof vfsCtrl.filterProblemsToTarget !== "function") return;
+        const scope = resolveExplorerNodeScope(node);
+        if (scope) {
+            await vfsCtrl.filterProblemsToTarget(scope);
+        }
+    });
+    function resolveExplorerNodeScope(node) {
+        if (!node) return null;
+        if (node.kind === "unpackedLevel") {
+            return { kind: "level", label: node.levelName || node.label, levelName: node.levelName, levelDir: node.fsPath, modName: node.modName };
+        }
+        if (node.kind === "packedLevel") {
+            return { kind: "level", label: node.levelName || node.label, levelName: node.levelName, levelRfa: node.topRfaPath, modName: node.modName };
+        }
         if (node.kind === "diskFile" && node.fsPath) {
-            await vfsCtrl.filterProblemsToTarget({ kind: "file", label: node.label || path.basename(node.fsPath), absPath: node.fsPath });
-        } else if (node.kind === "rfaFile" && node.rfaPath && node.rawPath) {
-            await vfsCtrl.filterProblemsToTarget({ kind: "file", label: node.label || path.posix.basename(node.rawPath), rfaPath: node.rfaPath, rfaMember: node.rawPath });
-        } else if ((node.kind === "diskFolder" || node.kind === "unpackedModFolder") && node.fsPath) {
-            await vfsCtrl.filterProblemsToTarget({ kind: "folder", label: node.label || path.basename(node.fsPath), absPath: node.fsPath });
-        } else if (node.kind === "packedArchive" && (node.rfaPaths || node.rfaPath)) {
+            return { kind: "file", label: node.label || path.basename(node.fsPath), absPath: node.fsPath };
+        }
+        if (node.kind === "rfaFile" && node.rfaPath && node.rawPath) {
+            return { kind: "file", label: node.label || path.posix.basename(node.rawPath), rfaPath: node.rfaPath, rfaMember: node.rawPath };
+        }
+        if ((node.kind === "diskFolder" || node.kind === "unpackedModFolder") && node.fsPath) {
+            return { kind: "folder", label: node.label || path.basename(node.fsPath), absPath: node.fsPath };
+        }
+        if (node.kind === "packedArchive" && (node.rfaPaths || node.rfaPath)) {
             const paths = Array.isArray(node.rfaPaths) && node.rfaPaths.length > 0 ? node.rfaPaths : [node.rfaPath];
-            await vfsCtrl.filterProblemsToTarget({ kind: "folder", label: node.label || path.basename(paths[0]), rfaPaths: paths, rfaPrefix: "" });
-        } else if (node.kind === "rfaFolder" && node.vNode && node.meta) {
+            return { kind: "folder", label: node.label || path.basename(paths[0]), rfaPaths: paths, rfaPrefix: "" };
+        }
+        if (node.kind === "rfaFolder" && node.vNode && node.meta) {
             const rfaPaths = Array.isArray(node.meta.rfaPaths) && node.meta.rfaPaths.length > 0
                 ? node.meta.rfaPaths
                 : (node.meta.defaultRfaPath ? [node.meta.defaultRfaPath] : []);
@@ -1894,8 +1911,47 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 ? `bf1942/levels/${node.meta.levelName}/${node.vNode.fullPath || ""}`
                 : (node.vNode.fullPath || "");
             if (rfaPaths.length > 0) {
-                await vfsCtrl.filterProblemsToTarget({ kind: "folder", label: node.label || node.vNode.fullPath, rfaPaths, rfaPrefix: rawPrefix });
+                return { kind: "folder", label: node.label || node.vNode.fullPath, rfaPaths, rfaPrefix: rawPrefix };
             }
+        }
+        return null;
+    }
+    const subExplorerOpenAudit = vscode.commands.registerCommand("bf1942.explorerOpenAuditForTarget", async (node) => {
+        if (typeof vfsCtrl.openAuditForTarget !== "function") return;
+        const scope = resolveExplorerNodeScope(node);
+        await vfsCtrl.openAuditForTarget(scope || null);
+    });
+    const subActiveLevelOpenAudit = vscode.commands.registerCommand("bf1942.activeLevelOpenAudit", async () => {
+        if (typeof vfsCtrl.openAuditForTarget !== "function") return;
+        const target = getEffectiveTarget();
+        if (!target) {
+            await vfsCtrl.openAuditForTarget(null);
+            return;
+        }
+        if (target.kind === "level" && target.levelName) {
+            await vfsCtrl.openAuditForTarget({
+                kind: "level",
+                label: target.levelName,
+                levelName: target.levelName,
+                levelDir: target.levelDir || null,
+                levelRfa: target.levelRfa || null,
+                modName: target.modName
+            });
+        } else if (target.kind === "folder" && target.fsPath) {
+            await vfsCtrl.openAuditForTarget({
+                kind: "folder",
+                label: target.name || path.basename(target.fsPath),
+                absPath: target.fsPath
+            });
+        } else if (target.kind === "archive") {
+            const paths = Array.isArray(target.rfaPaths) && target.rfaPaths.length > 0
+                ? target.rfaPaths
+                : (target.rfaPath ? [target.rfaPath] : []);
+            await vfsCtrl.openAuditForTarget(paths.length > 0
+                ? { kind: "folder", label: target.name || path.basename(paths[0]), rfaPaths: paths, rfaPrefix: "" }
+                : null);
+        } else {
+            await vfsCtrl.openAuditForTarget(null);
         }
     });
     const subOpenNodeVfs = vscode.commands.registerCommand("bf1942.explorerOpenVfs", async (node) => {
@@ -2041,8 +2097,8 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         modChangeEmitter, activeLevelEmitter, outlineEmitter, diagDecoEmitter,
         subExplorerDiagDeco, subDiagWatcher, subCtx, subActiveEd, subTextEdit,
         subSelectTarget, subSelectLevel, subRefresh, subReveal, subJumpOutline,
-        subActiveLevelCheck, subActiveLevelFilter, subActiveLevelOpenVfs, subActiveLevelRevealFolder,
-        subExplorerFilterLevel, subExplorerFilterTarget, subOpenNodeVfs, subInspectArchiveLayer, subCheckNode, subRevealFolder
+        subActiveLevelCheck, subActiveLevelFilter, subActiveLevelOpenVfs, subActiveLevelRevealFolder, subActiveLevelOpenAudit,
+        subExplorerFilterLevel, subExplorerFilterTarget, subExplorerOpenAudit, subOpenNodeVfs, subInspectArchiveLayer, subCheckNode, subRevealFolder
     );
 
     return { refresh, revealActiveFile: revealActiveFileCommand };

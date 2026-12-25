@@ -2265,6 +2265,8 @@ function createVfsController(vscode, context) {
         lastSummary: null,
         hasAuditProblems: false,
         allModDiagnostics: null,
+        lastModAuditPayload: null,
+        activeAuditPanel: null,
         problemsScope: null, // null = all mod problems | { levelName, levelDir, modName }
         modValidationStale: false,
         isBusy: false,
@@ -2883,6 +2885,7 @@ function createVfsController(vscode, context) {
     function clearAuditProblemsCommand() {
         auditDiagnosticCollection.clear();
         state.allModDiagnostics = null;
+        state.lastModAuditPayload = null;
         state.problemsScope = null;
         state.hasAuditProblems = false;
         state.modValidationStale = false;
@@ -2957,6 +2960,162 @@ function createVfsController(vscode, context) {
         vscode.window.showInformationMessage(
             `BF1942 Problems: Filtered to '${resolved.label}' (${res.diagCount} finding(s) in ${res.fileCount} file(s)). Use 'Clear Problems Filter' to show all.`
         );
+    }
+
+    function buildFallbackAuditPayloadFromState() {
+        if (!Array.isArray(state.allModDiagnostics) || state.allModDiagnostics.length === 0) {
+            return null;
+        }
+        let errs = 0;
+        let warns = 0;
+        for (const d of state.allModDiagnostics) {
+            const sev = String((d && d.severity) || "WARN").toUpperCase();
+            if (sev === "ERROR") errs++;
+            else if (sev === "WARN") warns++;
+        }
+        return {
+            ok: true,
+            audit_kind: "full-mod",
+            mod: state.activeMod || "bf1942",
+            source: state.currentModRoot || state.currentLevelDir || "",
+            mode: "all",
+            scripts_scanned: 0,
+            overrides_count: 0,
+            total_levels: 0,
+            levels_with_issues: 1,
+            levels_with_cross_deps: 0,
+            total_errors: errs,
+            total_warnings: warns,
+            dependency_graph: [],
+            results: [
+                {
+                    level: state.activeMod || "bf1942",
+                    archives: [],
+                    errors: errs,
+                    warnings: warns,
+                    diagnostics: state.allModDiagnostics.slice()
+                }
+            ]
+        };
+    }
+
+    function buildScopedAuditPayload(basePayload, targetScope) {
+        if (!basePayload || !targetScope) return basePayload;
+        const rawResults = Array.isArray(basePayload.results) ? basePayload.results : [];
+        const scopedResults = [];
+        let totalErr = 0;
+        let totalWarn = 0;
+        for (const r of rawResults) {
+            const diags = Array.isArray(r.diagnostics) ? r.diagnostics : [];
+            const matched = diags.filter((d) => diagnosticMatchesLevelScope(d, targetScope));
+            if (matched.length === 0) continue;
+            let rErr = 0;
+            let rWarn = 0;
+            for (const d of matched) {
+                const sev = String((d && d.severity) || "WARN").toUpperCase();
+                if (sev === "ERROR") rErr++;
+                else if (sev === "WARN") rWarn++;
+            }
+            totalErr += rErr;
+            totalWarn += rWarn;
+            scopedResults.push(Object.assign({}, r, {
+                errors: rErr,
+                warnings: rWarn,
+                diagnostics: matched
+            }));
+        }
+        const rawDeps = Array.isArray(basePayload.dependency_graph) ? basePayload.dependency_graph : [];
+        const scopedDeps = (targetScope.kind === "level" && targetScope.levelName)
+            ? rawDeps.filter((g) => String((g && g.level) || "").toLowerCase() === String(targetScope.levelName).toLowerCase())
+            : [];
+        const fullErr = Number(basePayload.total_errors) || 0;
+        const fullWarn = Number(basePayload.total_warnings) || 0;
+        const totalMatched = totalErr + totalWarn;
+        const detail = `${totalMatched} finding(s) in scope · Full mod has ${fullErr} error(s), ${fullWarn} warning(s)`;
+        return Object.assign({}, basePayload, {
+            results: scopedResults,
+            dependency_graph: scopedDeps,
+            levels_with_issues: scopedResults.length,
+            total_errors: totalErr,
+            total_warnings: totalWarn,
+            scope: {
+                kind: targetScope.kind || "level",
+                label: targetScope.label || targetScope.levelName || "Target",
+                detail,
+                fullTotalErrors: fullErr,
+                fullTotalWarnings: fullWarn
+            }
+        });
+    }
+
+    function presentAuditReport(payload, explicitPanel = null) {
+        const targetPanel = explicitPanel || state.activeAuditPanel;
+        if (targetPanel) {
+            try {
+                attachAuditReportPanel(vscode, targetPanel, payload, makeAuditReportCallbacks(payload, targetPanel));
+                targetPanel.reveal(vscode.ViewColumn.Active);
+                return targetPanel;
+            } catch (_e) {
+                if (state.activeAuditPanel === targetPanel) {
+                    state.activeAuditPanel = null;
+                }
+            }
+        }
+        const panel = showAuditReportPanel(vscode, payload, makeAuditReportCallbacks(payload, null));
+        // Re-bind callbacks with the created panel reference so "Show Full Mod" updates it in-place
+        attachAuditReportPanel(vscode, panel, payload, makeAuditReportCallbacks(payload, panel));
+        state.activeAuditPanel = panel;
+        panel.onDidDispose(() => {
+            if (state.activeAuditPanel === panel) {
+                state.activeAuditPanel = null;
+            }
+        });
+        return panel;
+    }
+
+    async function openAuditReportForTargetCommand(target = null) {
+        let resolved = target;
+        if (resolved === "activeFile") {
+            const activeDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
+            if (!activeDoc) {
+                vscode.window.showInformationMessage("BF1942: Open a file first to view its Audit Report findings.");
+                return;
+            }
+            if (activeDoc.uri.scheme === "file") {
+                resolved = { kind: "file", label: path.basename(activeDoc.uri.fsPath), absPath: activeDoc.uri.fsPath };
+            } else if (activeDoc.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(activeDoc.uri.query);
+                if (parsed && parsed.rfaPath && parsed.rfaMember) {
+                    resolved = {
+                        kind: "file",
+                        label: path.posix.basename(String(parsed.rfaMember).replace(/\\/g, "/")),
+                        rfaPath: parsed.rfaPath,
+                        rfaMember: parsed.rfaMember
+                    };
+                }
+            }
+            if (!resolved || resolved === "activeFile") {
+                vscode.window.showInformationMessage("BF1942: Active editor is not a local or .rfa BF1942 file.");
+                return;
+            }
+        }
+
+        const basePayload = state.lastModAuditPayload || buildFallbackAuditPayloadFromState();
+        if (!basePayload) {
+            const pick = await vscode.window.showInformationMessage(
+                "BF1942: No cached mod validation report yet. Run 'Validate Entire Mod' to inspect findings in the Audit Report?",
+                "Validate Entire Mod"
+            );
+            if (pick === "Validate Entire Mod") {
+                await validateModCommand();
+            }
+            return;
+        }
+
+        const reportToShow = resolved && typeof resolved === "object"
+            ? buildScopedAuditPayload(basePayload, resolved)
+            : basePayload;
+        presentAuditReport(reportToShow);
     }
 
     async function filterProblemsToLevelCommand(explicitScope = null) {
@@ -3483,6 +3642,11 @@ function createVfsController(vscode, context) {
         }
         if (state.hasAuditProblems) {
             items.push({
+                label: "$(checklist) Open Mod Audit Report",
+                description: "Inspect cached mod findings with file-type & issue filters (0ms)",
+                action: "quick-open-audit"
+            });
+            items.push({
                 label: "$(clear-all) Clear Audit Problems",
                 description: "Dismiss pinned audit findings from Problems panel",
                 action: "quick-clear-audit"
@@ -3558,6 +3722,10 @@ function createVfsController(vscode, context) {
         }
         if (chosen.action === "quick-diff-level") {
             await vscode.commands.executeCommand("bf1942.diffLevel");
+            return;
+        }
+        if (chosen.action === "quick-open-audit") {
+            await openAuditReportForTargetCommand(null);
             return;
         }
         if (chosen.action === "quick-clear-audit") {
@@ -5800,7 +5968,10 @@ function createVfsController(vscode, context) {
         );
 
         if (auditPayload) {
-            showAuditReportPanel(vscode, auditPayload, makeAuditReportCallbacks(auditPayload));
+            if (auditPayload.audit_kind === "full-mod" || !state.lastModAuditPayload) {
+                state.lastModAuditPayload = auditPayload;
+            }
+            presentAuditReport(auditPayload);
         }
     }
 
@@ -5932,27 +6103,46 @@ function createVfsController(vscode, context) {
                     }
                 }
                 const fileCount = applyAuditDiagnosticList(allDiags);
+                state.lastModAuditPayload = payload;
                 const errCount = Number(payload.total_errors) || 0;
                 const warnCount = Number(payload.total_warnings) || 0;
+                const scriptsScanned = Number(payload.scripts_scanned) || 0;
+                const totalLevels = Number(payload.total_levels) || 0;
+
+                const byCode = new Map();
+                for (const d of allDiags) {
+                    const code = String((d && d.code) || "BF42");
+                    byCode.set(code, (byCode.get(code) || 0) + 1);
+                }
+                const topCodes = Array.from(byCode.entries())
+                    .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+                    .slice(0, 3)
+                    .map(([code, cnt]) => `${cnt} ${code}`);
 
                 outputChannel.appendLine(
                     `[BF1942] Validated mod '${chosenMod}' -> ${errCount} error(s), ${warnCount} warning(s) across ${fileCount} file(s)`
                 );
-                completed = { payload, fileCount, errCount, warnCount };
+                completed = { payload, fileCount, errCount, warnCount, scriptsScanned, totalLevels, topCodes };
             }
         );
 
         if (completed) {
-            const { payload, fileCount, errCount, warnCount } = completed;
-            const buttons = fileCount > 0 ? ["Open Audit Report", "Clear Problems"] : ["Open Audit Report"];
-            const pick = await vscode.window.showInformationMessage(
-                `BF1942 (${chosenMod}): Validated mod — ${errCount} error(s), ${warnCount} warning(s) across ${fileCount} file(s).`,
-                ...buttons
-            );
+            const { fileCount, errCount, warnCount, scriptsScanned, totalLevels, topCodes } = completed;
+            const hasFindings = (errCount + warnCount) > 0 || fileCount > 0;
+            const topSuffix = topCodes.length > 0 ? ` — Top: ${topCodes.join(", ")}` : "";
+            const msg = hasFindings
+                ? `BF1942 (${chosenMod}): ${errCount} error(s), ${warnCount} warning(s) across ${fileCount} file(s) (${scriptsScanned} scripts, ${totalLevels} level(s))${topSuffix}.`
+                : `BF1942 (${chosenMod}): Clean! 0 errors, 0 warnings across ${scriptsScanned} scripts and ${totalLevels} level(s).`;
+            const buttons = hasFindings
+                ? ["Open Audit Report", "Filter by Level", "Open Problems"]
+                : ["Open Audit Report"];
+            const pick = await vscode.window.showInformationMessage(msg, ...buttons);
             if (pick === "Open Audit Report") {
-                showAuditReportPanel(vscode, payload, makeAuditReportCallbacks(payload));
-            } else if (pick === "Clear Problems") {
-                clearAuditProblemsCommand();
+                await openAuditReportForTargetCommand(null);
+            } else if (pick === "Filter by Level") {
+                await filterProblemsToLevelCommand(null);
+            } else if (pick === "Open Problems") {
+                await vscode.commands.executeCommand("workbench.actions.view.problems");
             }
         }
     }
@@ -6122,7 +6312,7 @@ function createVfsController(vscode, context) {
         }
     }
 
-    function makeAuditReportCallbacks(payload) {
+    function makeAuditReportCallbacks(payload, panel = null) {
         return {
             openLocation: async (loc) => {
                 if (Array.isArray(loc.levelDiagnostics) && loc.levelDiagnostics.length > 0) {
@@ -6216,13 +6406,39 @@ function createVfsController(vscode, context) {
                 vscode.window.showInformationMessage(`BF1942: Could not locate a folder or archive to open for '${rawName}'.`);
             },
             sendToProblems: async (diags) => {
-                const fileCount = applyAuditDiagnosticList(diags);
+                const list = Array.isArray(diags) ? diags : [];
+                let fileCount = 0;
+                if (Array.isArray(state.allModDiagnostics) && state.allModDiagnostics.length > 0) {
+                    // Preserve full cached mod findings so "Clear Problems Filter" can restore them
+                    const byUri = buildDiagnosticsByUri(list, "BF1942 Audit");
+                    diagnosticCollection.clear();
+                    auditDiagnosticCollection.clear();
+                    for (const { uri, list: uriList } of byUri.values()) {
+                        auditDiagnosticCollection.set(uri, uriList);
+                    }
+                    state.problemsScope = {
+                        kind: "custom",
+                        label: (payload && payload.scope && payload.scope.label) || "Audit Report filter"
+                    };
+                    state.hasAuditProblems = true;
+                    syncAuditProblemsContext();
+                    updateStatusBar();
+                    fileCount = byUri.size;
+                } else {
+                    fileCount = applyAuditDiagnosticList(list);
+                }
                 vscode.window.showInformationMessage(
-                    `BF1942: Pinned ${Array.isArray(diags) ? diags.length : 0} Audit finding(s) across ${fileCount} file(s) to the Problems panel. They will stay while you click through files and update live as you save.`
+                    `BF1942: Pinned ${list.length} Audit finding(s) across ${fileCount} file(s) to the Problems panel. Use 'Clear Problems Filter' to restore full mod problems.`
                 );
             },
             clearAuditProblems: async () => {
                 clearAuditProblemsCommand();
+            },
+            clearAuditScope: async () => {
+                const full = state.lastModAuditPayload || buildFallbackAuditPayloadFromState();
+                if (full) {
+                    presentAuditReport(full, panel);
+                }
             },
             exportMarkdown: async () => {
                 const md = formatAuditMarkdownReport(payload);
@@ -6357,6 +6573,13 @@ function createVfsController(vscode, context) {
         if (!loc || typeof loc !== "object") return;
         const targetPathCheck = String(loc.rfaMember || loc.absPath || "").toLowerCase();
         if (targetPathCheck.endsWith(".sm")) {
+            if (loc.absPath && !loc.rfaPath && fs.existsSync(loc.absPath)) {
+                await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(loc.absPath), {
+                    viewColumn: vscode.ViewColumn.Active,
+                    preview: false
+                });
+                return;
+            }
             await mediaPreview.openPreview({
                 kind: "mesh",
                 absPath: loc.absPath || "",
@@ -6757,6 +6980,8 @@ function createVfsController(vscode, context) {
     const subCmdValidateMod = vscode.commands.registerCommand("bf1942.validateMod", validateModCommand);
     const subCmdFilterProblems = vscode.commands.registerCommand("bf1942.filterProblemsByLevel", (arg) => filterProblemsToLevelCommand(arg || null));
     const subCmdFilterProblemsFile = vscode.commands.registerCommand("bf1942.filterProblemsToFile", (t) => filterProblemsToTargetCommand(t));
+    const subCmdOpenAuditReport = vscode.commands.registerCommand("bf1942.openAuditReport", () => openAuditReportForTargetCommand(null));
+    const subCmdOpenAuditActiveFile = vscode.commands.registerCommand("bf1942.openAuditForActiveFile", () => openAuditReportForTargetCommand("activeFile"));
     const subCmdClearProblemsScope = vscode.commands.registerCommand("bf1942.clearProblemsScope", clearProblemsScopeCommand);
     const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
@@ -7689,7 +7914,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
@@ -7786,6 +8011,7 @@ function createVfsController(vscode, context) {
         getAllModDiagnostics: () => state.allModDiagnostics,
         filterProblemsToLevel: filterProblemsToLevelCommand,
         filterProblemsToTarget: filterProblemsToTargetCommand,
+        openAuditForTarget: openAuditReportForTargetCommand,
         clearProblemsScope: clearProblemsScopeCommand,
         getSymbols: () => state.symbols,
         async ensureSymbolsForDocument(document, token) {
