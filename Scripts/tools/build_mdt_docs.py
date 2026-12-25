@@ -14,7 +14,7 @@ import html
 import json
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 from urllib.parse import unquote
 
 
@@ -706,6 +706,147 @@ def merge_extracted_binary_commands(
     return added
 
 
+RE_MDT_BFV = re.compile(r"exclusively in \*?Battlefield Vietnam\*?|\*\[Vietnam\]\*", re.IGNORECASE)
+RE_MDT_OBS = re.compile(r"^\s*\*\*(?:OBSOLETE|DEPRECATED)!\*\*", re.IGNORECASE)
+
+# Sub-parser / dynamically-registered retail classes whose methods live outside the CRT MethodDescriptor table
+DYNAMIC_RETAIL_CLASSES: Set[str] = {"soldiersound", "ai", "shadow"}
+
+
+def _load_retail_cstrings(game_dir: Optional[Path]) -> Set[str]:
+    if not game_dir:
+        return set()
+    retail_exe = game_dir / "BF1942.exe"
+    if not retail_exe.is_file():
+        return set()
+    raw = retail_exe.read_bytes()
+    return {m.group().decode("ascii").lower() for m in re.finditer(rb"[\x21-\x7e]{3,80}", raw)}
+
+
+def annotate_provenance(
+    properties: Dict[str, Dict[str, object]],
+    types: Dict[str, Dict[str, object]],
+    engine_data: Dict[str, object],
+    cmd_dir: Path,
+) -> Dict[str, int]:
+    """Stamp strict binary-grounded status (`retail_exe`, `debug_exe_only`, `unsupported`) on all entries."""
+    cfg: Dict[str, str] = {}
+    if LOCAL_PATHS_FILE.is_file():
+        try:
+            cfg = json.loads(LOCAL_PATHS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+    game_dir = Path(cfg["BF1942-Game-Install"]) if cfg.get("BF1942-Game-Install") else None
+
+    extracted_path = cmd_dir / "bf1942_r_extracted.json"
+    retail_ctor: Set[str] = set()
+    debug_ctor: Set[str] = set()
+    if extracted_path.is_file():
+        raw_ext = json.loads(extracted_path.read_text(encoding="utf-8")).get("commands", {})
+        for k, v in raw_ext.items():
+            if isinstance(v, dict):
+                if v.get("inRetail"):
+                    retail_ctor.add(k.lower())
+                else:
+                    debug_ctor.add(k.lower())
+
+    retail_cstrs = _load_retail_cstrings(game_dir)
+
+    # Known engine keys from both binary extraction and BF1942_r.exe command dumps
+    all_engine_keys: Set[str] = set(retail_ctor)
+    for k, pdoc in properties.items():
+        if pdoc.get("engine") is True:
+            all_engine_keys.add(k.lower())
+
+    def has_retail_str(kl: str) -> bool:
+        if not retail_cstrs:
+            return True  # Without local retail binary, trust engine=True entries from dumps
+        meth = kl.split(".")[-1]
+        if meth in retail_cstrs:
+            return True
+        if meth.startswith("set") and meth[3:] in retail_cstrs:
+            return True
+        if meth.startswith("get") and meth[3:] in retail_cstrs:
+            return True
+        return False
+
+    def is_set_get_alias_of_retail(kl: str) -> bool:
+        cls_p, _, meth = kl.partition(".")
+        if meth.startswith("set") and len(meth) > 3:
+            bare = f"{cls_p}.{meth[3:]}"
+            return bare in retail_ctor or (bare in all_engine_keys and has_retail_str(bare))
+        if meth.startswith("get") and len(meth) > 3:
+            bare = f"{cls_p}.{meth[3:]}"
+            return bare in retail_ctor or (bare in all_engine_keys and has_retail_str(bare))
+        return False
+
+    counts: Dict[str, int] = {
+        "retail_exe": 0,
+        "debug_exe_only": 0,
+        "unsupported": 0,
+    }
+
+    for key, pdoc in properties.items():
+        kl = key.lower()
+        cls_p, _, meth = kl.partition(".")
+        desc = str(pdoc.get("description") or "")
+        is_bfv = bool(RE_MDT_BFV.search(desc)) or cls_p == "musicmanager"
+        is_obs = bool(RE_MDT_OBS.search(desc))
+        pdoc.pop("vanillaSample", None)
+        pdoc.pop("unsupportedReason", None)
+
+        if kl in retail_ctor or is_set_get_alias_of_retail(kl):
+            prov = "retail_exe"
+            pdoc["engine"] = True
+            pdoc.pop("debugOnly", None)
+        elif pdoc.get("engine") is True or kl in debug_ctor:
+            pdoc["engine"] = True
+            if has_retail_str(kl):
+                prov = "retail_exe"
+                pdoc.pop("debugOnly", None)
+            else:
+                prov = "debug_exe_only"
+                pdoc["debugOnly"] = True
+        elif cls_p in DYNAMIC_RETAIL_CLASSES and not is_bfv and not is_obs and retail_cstrs and (
+            meth in retail_cstrs or (meth.startswith("set") and meth[3:] in retail_cstrs)
+        ):
+            prov = "retail_exe"
+            pdoc["engine"] = True
+            pdoc.pop("debugOnly", None)
+        else:
+            prov = "unsupported"
+            if is_bfv:
+                pdoc["unsupportedReason"] = "bfv"
+            elif is_obs:
+                pdoc["unsupportedReason"] = "obsolete"
+            else:
+                pdoc["unsupportedReason"] = "not_in_exe"
+
+        pdoc["provenance"] = prov
+        counts[prov] = counts.get(prov, 0) + 1
+
+    obj_types = set((engine_data.get("objectTypes") or {}).keys())  # type: ignore[union-attr]
+    geom_types = set((engine_data.get("geometryTypes") or {}).keys())  # type: ignore[union-attr]
+    for tkey, tdoc in types.items():
+        desc = str(tdoc.get("description") or "")
+        is_bfv = bool(RE_MDT_BFV.search(desc))
+        is_obs = bool(RE_MDT_OBS.search(desc))
+        tdoc.pop("vanillaSample", None)
+        tdoc.pop("unsupportedReason", None)
+        if tkey in obj_types or tkey in geom_types:
+            tdoc["provenance"] = "retail_exe"
+        elif is_bfv or is_obs:
+            tdoc["provenance"] = "unsupported"
+            tdoc["unsupportedReason"] = "bfv" if is_bfv else "obsolete"
+        elif retail_cstrs and tkey in retail_cstrs:
+            tdoc["provenance"] = "retail_exe"
+        else:
+            tdoc["provenance"] = "unsupported"
+            tdoc["unsupportedReason"] = "not_in_exe"
+
+    return counts
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build data/mdt-docs.json from BF1942 MDT HTML backup + engine dumps.")
     parser.add_argument("--mdt-dir", help="Path to MDTDOC/Confiles directory")
@@ -805,13 +946,15 @@ def main() -> None:
             properties[k]["description"] = desc
 
     binary_added = merge_extracted_binary_commands(properties, Path(args.cmd_list_dir))
+    prov_counts = annotate_provenance(properties, types, engine_data, Path(args.cmd_list_dir))
 
     payload = {
         "meta": {
-            "source": "BF1942 MDT Documentation + BF1942_r.exe Command Matrix + reference/constants.txt",
+            "source": "BF1942 MDT Documentation + BF1942.exe/BF1942_r.exe Binary Dumps + reference/constants.txt",
             "propertyCount": len(properties),
-            "engineCommandCount": len(engine_data["commands"]) + binary_added,  # type: ignore[arg-type]
+            "engineCommandCount": sum(1 for p in properties.values() if p.get("engine") is True),
             "binaryExtractedAddedCount": binary_added,
+            "provenanceCounts": prov_counts,
             "typeCount": len(types),
             "objectTypeMatrixCount": len(engine_data["objectTypes"]),  # type: ignore[arg-type]
             "geometryTypeMatrixCount": len(engine_data["geometryTypes"]),  # type: ignore[arg-type]

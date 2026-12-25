@@ -286,15 +286,53 @@ const DEV_DEBUG_COMMANDS = new Set([
  * can style them distinctly without blocking users who need them.
  */
 function isBfvOnlyDoc(doc) {
-    if (!doc || typeof doc !== "object" || doc.engine === true) return false;
+    if (!doc || typeof doc !== "object") return false;
+    if (doc.provenance === "retail_exe" || doc.provenance === "debug_exe_only" || doc.engine === true) return false;
+    if (doc.unsupportedReason === "bfv") return true;
     const desc = String(doc.description || "");
-    return /exclusively in \*?Battlefield Vietnam\*?|\*\[Vietnam\]\*/i.test(desc);
+    return /exclusively in \*?Battlefield Vietnam\*?|\*\[Vietnam\]\*/i.test(desc) ||
+        String(doc.class || "").toLowerCase() === "musicmanager";
 }
 
 function isObsoleteDoc(doc) {
-    if (!doc || typeof doc !== "object" || doc.engine === true) return false;
+    if (!doc || typeof doc !== "object") return false;
+    if (doc.provenance === "retail_exe" || doc.provenance === "debug_exe_only" || doc.engine === true) return false;
+    if (doc.provenance === "unsupported" && !isBfvOnlyDoc(doc)) return true;
     const desc = String(doc.description || "");
     return /^\s*\*\*(?:OBSOLETE|DEPRECATED)!\*\*/i.test(desc);
+}
+
+function formatProvenanceNotice(doc) {
+    if (!doc || typeof doc !== "object") return { banner: "", footer: "" };
+    const prov = doc.provenance;
+    if (prov === "debug_exe_only") {
+        return {
+            banner: "> **Debug-Only (`BF1942_r.exe`):** Registered only in the debug executable — not available in retail `BF1942.exe`.",
+            footer: ""
+        };
+    }
+    if (prov === "retail_exe") {
+        return { banner: "", footer: "*Verified in retail `BF1942.exe`*" };
+    }
+    if (prov === "unsupported") {
+        if (doc.unsupportedReason === "bfv") {
+            return {
+                banner: "> **Warning (Battlefield Vietnam only):** This command is not supported in BF1942 (Refractor 1).",
+                footer: ""
+            };
+        }
+        if (doc.unsupportedReason === "obsolete") {
+            return {
+                banner: "> **Warning (Obsolete/Deprecated):** This legacy command is not supported in retail `BF1942.exe`.",
+                footer: ""
+            };
+        }
+        return {
+            banner: "> **Warning (Unsupported in `BF1942.exe`):** Not registered in retail `BF1942.exe` (removed pre-release command or typo — ignored by the engine).",
+            footer: ""
+        };
+    }
+    return { banner: "", footer: "" };
 }
 
 function isDevDebugCommand(clsName, propName) {
@@ -330,7 +368,10 @@ function resolveConHover(docs, lineText, charIndex, activeTemplateCtx) {
                     : `\`${propDoc.usage}\``;
                 const parts = [header];
 
-                if (isBfvOnlyDoc(propDoc)) {
+                const provInfo = formatProvenanceNotice(propDoc);
+                if (provInfo.banner) {
+                    parts.push(provInfo.banner);
+                } else if (isBfvOnlyDoc(propDoc)) {
                     parts.push("> **Warning (Battlefield Vietnam only):** This command is not supported in BF1942 (Refractor 1).");
                 } else if (isObsoleteDoc(propDoc)) {
                     parts.push("> **Warning (Obsolete/Deprecated):** This legacy command has no effect in retail BF1942.exe.");
@@ -371,6 +412,9 @@ function resolveConHover(docs, lineText, charIndex, activeTemplateCtx) {
                 } else if (propDoc.types) {
                     parts.push(`**Used in:** ${propDoc.types}`);
                 }
+                if (provInfo.footer) {
+                    parts.push(provInfo.footer);
+                }
                 return { markdown: parts.join("\n\n"), start: cmdStart, end: cmdEnd };
             }
         }
@@ -384,10 +428,12 @@ function resolveConHover(docs, lineText, charIndex, activeTemplateCtx) {
         if (charIndex >= typeStart && charIndex <= typeEnd) {
             const typeDoc = docs.types && docs.types[createMatch[2].toLowerCase()];
             if (typeDoc) {
-                const warn = isBfvOnlyDoc(typeDoc)
-                    ? "\n\n> **Warning (Battlefield Vietnam only):** This type is not supported in BF1942 (Refractor 1)."
+                const provInfo = formatProvenanceNotice(typeDoc);
+                const warn = provInfo.banner
+                    ? `\n\n${provInfo.banner.replace("This command", "This type")}`
                     : "";
-                const md = `**${typeDoc.class} Type: \`${typeDoc.name}\`**${warn}\n\n${typeDoc.description}`;
+                const foot = provInfo.footer ? `\n\n${provInfo.footer}` : "";
+                const md = `**${typeDoc.class} Type: \`${typeDoc.name}\`**${warn}\n\n${typeDoc.description}${foot}`;
                 return { markdown: md, start: typeStart, end: typeEnd };
             }
         }
@@ -792,7 +838,7 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx, conSnippets)
         const clsLower = createMatch[1].toLowerCase();
         const items = [];
         for (const tdoc of Object.values(docs.types || {})) {
-            if (!tdoc || isBfvOnlyDoc(tdoc) || tdoc.class.toLowerCase() !== clsLower) {
+            if (!tdoc || isBfvOnlyDoc(tdoc) || isObsoleteDoc(tdoc) || tdoc.class.toLowerCase() !== clsLower) {
                 continue;
             }
             items.push({

@@ -48,10 +48,18 @@ def _format_prop_entry(key: str, entry: Dict[str, Any]) -> str:
     full = _canonical_prop_name(key, entry)
     sig = entry.get("sig")
     engine = entry.get("engine")
+    prov = entry.get("provenance")
     header = full
     if sig:
         header += f"  {sig}"
-    if engine is True:
+    if prov == "retail_exe":
+        header += "  [retail_exe]"
+    elif prov == "debug_exe_only":
+        header += "  [debug_exe_only]"
+    elif prov == "unsupported":
+        reason = entry.get("unsupportedReason") or "not_in_exe"
+        header += f"  [UNSUPPORTED: {reason}]"
+    elif engine is True:
         header += "  [BF1942_r.exe verified]"
     lines.append(header)
 

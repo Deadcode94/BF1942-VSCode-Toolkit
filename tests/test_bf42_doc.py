@@ -56,7 +56,7 @@ class TestBf42DocUnit(unittest.TestCase):
         code_eff, out_eff = run_cli("doc", "colorRGBAOverTime")
         self.assertEqual(code_eff, 0)
         self.assertIn("SpriteParticle", out_eff)
-        self.assertIn("BF1942_r.exe verified", out_eff)
+        self.assertIn("[retail_exe]", out_eff)
 
         code_miss, _ = run_cli("doc", "definitely_not_a_real_bf42_prop_xyz")
         self.assertEqual(code_miss, 1)
