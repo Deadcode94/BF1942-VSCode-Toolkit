@@ -54,20 +54,20 @@ BF1942 splits core game data into **14 root archives** under `Mods/bf1942/Archiv
 
 ## 3. Boot Sequence & Global Game Rules (`bf1942/Game.rfa`)
 
-Key scripts inside `Mods/bf1942/Archives/bf1942/Game.rfa`:
+Retail `BF1942.exe` (`[EXE]`) directly loads **14 hardcoded root entry files** under `Bf1942/Game/` — everything else in `Game.rfa` is reached via `run`/`include` chains from these masters:
 
-- **`Startup.con`:** Plays intro Bink movies (`ea.bik`, `Dice.bik`, `Intro.bik`, `legal.bik`).
-- **`Init.con`:** Sets `Console.setAccess c_fullAccess`, runs `Init/Menu` (HUD crosshair size, sonar speed, chat/radio RGB colors, player hit flash) and `GlobalSpawnGroups`, and defines victory thresholds (`game.setMinorVictory 0.40`, `game.setMajorVictory 0.80`).
+- **`Startup.con`** *(and **`StartupFrench.con`**)*: Plays intro Bink movies (`ea.bik`, `Dice.bik`, `Intro.bik`, `legal.bik`).
+- **`Init.con`:** Sets `Console.setAccess c_fullAccess`, `run`s `Init/Menu` (HUD crosshair size, sonar speed, chat/radio RGB colors, player hit flash) and `GlobalSpawnGroups`, and defines victory thresholds (`game.setMinorVictory 0.40`, `game.setMajorVictory 0.80`).
 - **`GlobalSpawnGroups.con`:** Reserves global spawn group IDs **`64`–`83`** for mobile vehicle/ship spawn points (`Yamato`, `PrinceOW`, `Fletcher`, `Hatsuzuki`, `Enterprise`, `Shokaku`, `Sub7C`, `Gato` — including `spawnPointManager.onlyForHuman 1` on carrier driver slots) so they never collide with per-map control point spawn groups (`1`–`63`).
-- **`ScoreManagerSettings*.con`:** Scoring weights per mode:
+- **`ScoreManagerSettings.con` / `ScoreManagerSettingsCTF.con` / `ScoreManagerSettingsTDM.con`:** Scoring weights per mode:
   - Conquest (`ScoreManagerSettings.con`): `kill 1`, `capture 10`, `attack 2`, `defence 5`, `TK -2`
   - CTF (`ScoreManagerSettingsCTF.con`): `kill 1`, `capture 10`, `defence 3`, `TK -2`
   - TDM (`ScoreManagerSettingsTDM.con`): `kill 1`, `TK -2`
-- **`materialManagerdefine.con` + `materialManagerSettings.con` (4,574 lines):** Core material definitions and base `(attGroup, defGroup)` interactions, plus:
+- **`MaterialManagerSettings.con` (4,574 lines):** Master entry point for the material/damage system; `run`s `materialManagerdefine.con` plus:
   - `damage_system/*.con` (39 files) — per-weapon damage multipliers (`damageMod`) and impact effects (`setEffectTemplate`) against every target armor group.
   - `collision_Armor/*.con` (7 files: `HeavyArmor`, `LightArmor`, `NoArmor`, `ObjectiveArmor`, `PlaneArmor`, `PTRaftArmor`, `RaftArmor`) — vehicle/object impact damage rules.
 - **`CampaignMapList.con`:** Defines the 16-map singleplayer campaign sequence.
-- **`AI/` & `common/*Names.con`:** Default strategic AI (`Strategies.con`, `conditions.con`, `prerequisites.con`, `radio.con`, `AIbehaviours.con`, `AIdefault.con`) and 5 faction bot-name rosters (`American`, `British`, `German`, `Japanese`, `Russian`).
+- **`AIBehaviours.con` & `AIDefault.con`:** Engine AI entry scripts (`AIDefault.con` `run`s `AI/Conditions.con`, `AI/Prerequisites.con`, `AI/Strategies.con`, `ai/radio.con`); `common/*Names.con` holds the 5 faction bot-name rosters (`American`, `British`, `German`, `Japanese`, `Russian`).
 - **Global gameplay audio:** `CTF.ssc`, `GamePlay.ssc`, `Heartbeats.ssc`.
 
 ---
