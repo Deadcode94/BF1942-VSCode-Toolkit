@@ -1,96 +1,155 @@
 # Battlefield 1942 VS Code Toolkit
 
-A clean-room, MIT-licensed VS Code extension and deterministic modding toolkit for **Battlefield 1942 (Refractor 1)**.
+Clean-room, MIT-licensed VS Code extension and deterministic modding toolkit for **Battlefield 1942 (Refractor 1)**.
 
-Works out of the box with **zero dependencies** (Tier 1), and optionally layers full **`.rfa` Virtual File System (VFS) browsing, inline texture/audio previews, LZO `.rfa` packing & delta patching, live diagnostics, and mod-wide auditing** on top (Tier 2/3).
+- **Tier 1 (Zero Dependencies):** Works immediately with no Python or external tools — syntax highlighting, offline retail-verified docs, strict per-type autocomplete, `Ctrl+.` quick fixes, color pickers, scaffolding wizards, and loose media/3D previews.
+- **Tier 2/3 (Optional `.rfa` VFS & Tooling):** Adds layered `.rfa` + `_00x.rfa` VFS browsing, Mod Browser sidebar, full 3D Vehicle/Entity Assembly Studio, Material & Damage Matrix, LZO packing & SHA-256 delta patching, `BF1942_r.exe` debug runner, and mod/level auditing.
 
-## Supported Formats
+---
 
-| Format | Extensions | Highlights |
+## Supported File Formats
+
+| Format | Extensions | Support |
 | --- | --- | --- |
-| Console / Object Scripts | `.con`, `.inc` | 70 official Refractor 1 engine classes, `ObjectTemplate.create` type/name styling, `CRD_*` tuples, `\|` keyframe curves, vectors, `c_*` & engine enums |
-| Sound Scripts | `.ssc` | `newPatch`, `beginEffect`/`endEffect`, `#include`, `#templateLevel`, `@ROOT`/`@RTD`/`@Language`, `load` `.wav` playback & links |
-| Material / Shaders | `.rs` | `subshader`/`shader`/`technique`/`pass`/`stage` — safely auto-detects BF1942 shaders without hijacking Rust `.rs` files; `texture "..."` hover thumbnails & `.bik` video textures |
-| CubeMaps | `.rcm` | Same-level and cross-level cubemap face hover thumbnails, full preview, and VFS validation |
-| Textures & Audio (Preview) | `.dds`, `.tga`, `.bmp`, `.wav`, `.bik` | Pure-JS `.dds` (`DXT1`/`DXT3`/`DXT5`/uncompressed), `.tga`, `.bmp` hover thumbnails & full viewer; native `.wav` waveform player; loose `.bik` music/movie/video-texture resolution |
+| Scripts | `.con`, `.inc` | Highlighting, outline, folding, retail-verified hover/completions, signature help, color picker, live VFS validation |
+| Sound Scripts | `.ssc` | Highlighting, outline, folding, `#include` / `@ROOT` / `@RTD` / `@Language` links, multi-sound audio preview, full syntax/trigger validation |
+| Shaders | `.rs` | Safe BF1942 auto-detection (never hijacks Rust `.rs`), outline, color picker, live material editing, texture thumbnails, full shader validation |
+| 3D Meshes | `.sm` | Pure-JS binary parser, WebGL 3D Studio (LODs, COL0/1/2, textures, `.rs` & COL face editing with BSP write-back) |
+| CubeMaps & Media | `.rcm`, `.dds`, `.tga`, `.bmp`, `.wav`, `.bik` | Pure-JS `.dds` (`DXT1`/`DXT3`/`DXT5`/uncompressed), `.tga`, `.bmp` hover thumbnails & viewer; `.wav` player; loose `.bik` resolution |
 
-## Tier 1 — Zero-Dependency Editor Features
+---
 
-Everything below works immediately with no Python or external tools required:
+## Core Features
 
-- **Offline Engine & MDT Documentation**: Hover tooltips for **2,436 commands across 74 classes** (constructor-verified against both retail `BF1942.exe` and `BF1942_r.exe` with typed signatures, return types, and one-way `set`/`get`-prefix rules), 81 template types, 254 constants/enums with acronym expansions, inline type-mismatch warnings, dev/debug command callouts, and `.ssc`/`.rs` keywords.
-- **Fresh-Line Class & Strict Per-Type Autocomplete + Signature Help**: Pressing `Ctrl+Space` on an empty line suggests canonical BF1942 base classes (auto-chaining `<Class>.` suggestions on accept, hiding dead internal-editor classes, and styling live dev/debug classes with an `Event` ⚡ icon and `dev/debug` badge) alongside `bf-*` snippets. Inside `ObjectTemplate.` and `GeometryTemplate.`, suggestions strictly filter to properties legal for the active `create <Type>` (or `active <Name>`), auto-chain value snippets (`CRD` tuples, vectors, enums, booleans), and show typed parameter hints (`Ctrl+Shift+Space`).
-- **Scaffolding Wizard (`BF1942: New...`)**: Multi-step Command Palette wizard (with Back/Forward navigation and file preview) for Vehicles, Static Objects, HandWeapons, Effects, and 3-tier `.ssc` Sound Sets — auto-detecting Level vs Mod context and dynamic `Init.con` hub wiring.
-- **Navigation & Structure**: Outline (`Ctrl+Shift+O`) for `.con`/`.ssc`/`.rs`, block folding for `.con` and `.ssc`, same-file Go-to-Definition (`F12` / `Ctrl+Click`), and clickable local file links (`run`, `include`, `loadSoundScript`, `#include`).
-- **Inline Color Picker**: Live swatches and editing for both `0–255` (`colorRGBAOverTime`, `setCoronaColor`, `setFlareColor`, `Terrain.shadowAmbient`) and `0.0–1.0` float RGB commands (`.con` & `.rs`).
-- **26 Verified Snippets**: New-line-only `.con` blueprints (`bf-veh-*`, `bf-obj-*`, `bf-map-*`, `bf-fx-*`, `bf-wpn-*`, `bf-flow-*`), plus `.ssc` patches/effects and `.rs` subshaders.
+### Editor Intelligence (Tier 1 — Zero Dependencies)
+- **Retail-Verified Offline Docs:** Hover & signature help for **2,436 commands across 74 classes** (verified against retail `BF1942.exe` + `BF1942_r.exe` with provenance badges, one-way `set`/`get` rules, and type matrices), 81 template types, 254 constants/enums, and `.ssc`/`.rs` keywords.
+- **Strict Per-Type Autocomplete:** Fresh-line class completion + `bf-*` snippets; `ObjectTemplate.` / `GeometryTemplate.` strictly filter to properties valid for the active `create <Type>` or `active <Name>` (unsupported/BFV-only commands hidden).
+- **Deterministic `Ctrl+.` Quick Fixes:** Safe one-click fixes for syntax, `.ssc`, `.rs`, BF2 contamination, typo corrections (retail-only candidates), Vec3 shorthand, and path prefixes.
+- **Scaffolding Wizards:** `BF1942: New...` (Vehicles, Static Objects, HandWeapons, Effects, 3-tier `.ssc` Sound Sets) and `BF1942: New Mod Skeleton...`.
+- **Navigation, Snippets & Colors:** Outline (`Ctrl+Shift+O`), folding, `F12`/`Ctrl+Click` links, inline RGB/RGBA color pickers (`.con` & `.rs`), and 26 verified snippets.
 
-## Tier 2/3 — Optional `.rfa` VFS, Media Preview, Packing & Auditing
+### Modding Studio & VFS Tooling (Tier 2/3)
+- **Mod Browser Activity Bar:** 3-pane sidebar (**Mod Browser**, **Files**, **File Outline**) with merged `_00x.rfa` VFS stacks, unpacked `bf1942/game` + levels, rolled-up error/warning badges, and active mod/level switching.
+- **Unified 3D Studio (`.sm` & Full Entity Assembly):**
+  - Inspect standalone `.sm` meshes or assemble complete `PlayerControlObject` hierarchies (with `↑ Assemble <PCO>` jump from any `.sm`).
+  - Unified collapsible hierarchy tree with subtree Dim/Solo, clickable 3D parts & helpers, directional gizmos (EntryPoint spheres, Camera frustums, Seat/Weapon/Engine arrows), and **double-click Camera POV**.
+  - Live drag-scrubbers for Position/Rotation/EntryRadius (`.con` write-back), live `.rs` material editing with Reset, and **COL opaque/transparent/wireframe** modes with **face select/deselect, paint, bulk remap, and `.sm` + BSP write-back**.
+- **Material & Damage Matrix (`Game.rfa`):** 2-view **Material Explorer** + **Matchup Matrix** (`Damage Dealt (HP)` / `Damage Multiplier (×)`), collapsible Used By (`.con` templates, `.sm` COL meshes, `EffectBundle` impact FX/sounds), and `SoldierSound` footsteps.
+- **Symbols Browser, Template Tracer & Bundle Exporter:** Hierarchical mod/level symbol browser, Entity Inspector, `Trace Template Tree`, and `Export Resolved Template Bundle (.con)`.
+- **RFA Inspector, Diff & LZO Packing:** Browse/diff `.rfa` + `_00x.rfa` stacks, open packed files read-only (`bf1942-rfa://`), inspect unpacked-vs-RFA diffs, pack levels/mods (including XML compilation), and build minimal SHA-256 `_00x.rfa` delta patches with two-tier backups.
+- **`BF1942_r.exe` Debug Runner:** One-click client/dedicated launch on the active mod/level with live structured engine log capture.
+- **Mod & Level Auditor:** Full-mod and multi-level interactive audit reports with `Error`/`Warn`/`Info` filters, cross-level dependency matrix, and clickable `file:///` + `bf1942-rfa://` links.
 
-When pointed at your BF1942 install folder and an external copy of `BF1942-Extraction-Readout-Scripts`, the extension unlocks full layered VFS tooling:
+---
 
-- **Organized Command Palette, Editor Toolbar & Quick Actions**: Commands are grouped cleanly under `BF1942: Explore:`, `BF1942: Pack:`, and `BF1942: Settings:`, paired with a one-click `$(check)` Check Level/Script button in the top-right editor toolbar and Quick Actions directly in the BF1942 Status Bar menu.
-- **Configuration & Storage Dashboard**: Single-page webview (`BF1942: Settings: Configure Paths & RFA Engine...`, also in the Status Bar menu) with live status indicators, top-of-page **Test RFA Engine**, and Git-aware backup/log storage settings.
-- **Active Mod & Dev Environment Switcher**: Lists installed mods from `Mods/*/Init.con` (respecting `game.addModPath` cascades), supports pinning unpacked mod or level dev folders, remembers mod selection per level in VS Code `globalState`, and displays live error/warning counts in the Status Bar.
-- **RFA Inspector & Merged Level VFS Inspector**: Click any `.rfa` in Explorer (or open a level's full merged base + `_00x.rfa` patch stack) to search/filter entries, diff patched overrides side-by-side, open scripts read-only (`bf1942-rfa://`), or preview textures/audio. Open `.rfa` tabs, webview panels, filter state, and scroll positions survive tab switches and `Reload Window`.
-- **Inline Hover Thumbnails & Media Preview Panel**: Zero-dependency pure-JS `.dds`/`.tga`/`.bmp` decoder and `.wav` waveform parser (with lazy `mtime` + file-size cache validation). Hovering a texture shows an inline thumbnail + dimensions/format; `Ctrl+Click` (or clicking a row in RFA Inspector) opens a side-by-side **BF1942 Media Preview** with zoom, background (`Checker`/`Dark`/`Light`), channel (`RGBA`/`RGB`/`Alpha`) toggles, and instant `.wav` playback with loop & seek.
-- **Consistent `Ctrl+Click` Across `.con`, `.ssc`, `.rs`, and `.rcm`**:
-  - Opens text scripts directly in editor tabs (including companion `.rs` shaders on `GeometryTemplate.file` with both `.sm` + `.rs` shown on hover).
-  - Previews `.dds`/`.tga`/`.bmp` textures (`.tga` ↔ `.dds` equivalence included) and plays `.wav` audio (`@ROOT`/`@RTD`/`@LANG`).
-  - Jumps into pre-filtered VFS folders (`textureManager.alternativePath`, `texBaseName`, `billboardPath`, `addModPath`, `sound.addRuntimeDirectory`, `fileManager.*`).
-  - Resolves loose `.bik` music, intro movies, and `TextureHandlerBink` video textures (with `music/` path-guard warnings).
-- **LZO `.rfa` Packing, Level Diff & SHA-256 Delta Patching**: Inspect diffs between an unpacked level and its installed `.rfa` stack (`BF1942: Check Level Diff vs Installed .rfa`), pack full levels or mods (including `LexiconAll.xml` / Menu XML compilation), or generate minimal `_00x.rfa` delta patches with optional backups and operation logs.
-- **Engine-Grounded Live Diagnostics & Mod/Level Auditor**: Auto-validates on save or on demand against full merged base + `_00x.rfa` patch stacks with 3 clear severity tiers (`ERROR` / `WARN` / `INFO`). Detects missing templates/geometries/meshes/icons/sounds, one-way `set`-prefix & unknown template properties (`UNKNOWN_ENGINE_PROPERTY`), unknown commands across all non-template classes (`UNKNOWN_CLASS_METHOD`, enabled by default; opt out via `--no-class-method-check`), `PROPERTY_TYPE_MISMATCH`, `UNKNOWN_CONSTANT`, `BF2_CONTAMINATION`, `BFV_ONLY_TYPE`, `CROSS_LEVEL_DEPENDENCY`, `POLLUTING_LEVEL_RFA`, `EMPTY_ALTERNATIVE_PATH`, `BINK_MUSIC_PATH_BLOCKED`, `ORPHAN_FILE`, `VEC3_SCALAR_SHORTHAND`, and `DUPLICATE_TEMPLATE_CREATE`. Run **`BF1942: Audit Mod Levels...`** or full-mod audits for an interactive report panel with `Error`/`Warn`/`Info` filter chips, a collapsible Cross-Level Dependency Matrix, persistent tab scroll positions, and clickable `bf1942-rfa://` / `file:///` links.
+## Diagnostics & Error Detection
 
-## Requirements & Dependencies
+All checks run deterministically via `Scripts/tools/bf42_tool.py` (on save, on demand, or mod-wide audit). Codes marked **⚡** include `Ctrl+.` Quick Fixes.
 
-### Tier 1 — Core Editor (Default)
-- **VS Code `^1.85.0`**
-- **No external dependencies** — syntax highlighting, offline MDT/`BF1942_r.exe` docs, strict per-type autocomplete, snippets, inline color picker, scaffolding wizard, local relative links, and loose `.dds`/`.tga`/`.bmp`/`.wav` previews all work immediately.
+### `.con` Syntax, Engine & Anti-Poisoning
+| Code | Sev | Detects |
+| --- | --- | --- |
+| `BF2_CONTAMINATION` ⚡ | `ERROR` | Battlefield 2 constructs (`activeSafe`, `.tweak`, `ETNewCar2`, `GenericFireArm`, `import bf2`, `host.registerHandler`) |
+| `BFV_ONLY_TYPE` | `ERROR` | Battlefield Vietnam-only `ObjectTemplate.create` types invalid in BF1942 |
+| `SYNTAX_UNCLOSED_IF` ⚡ / `SYNTAX_UNEXPECTED_ELSE` ⚡ / `SYNTAX_UNEXPECTED_ELSEIF` ⚡ / `SYNTAX_UNEXPECTED_ENDIF` ⚡ | `ERROR` | Unbalanced `if` / `elseif` / `else` / `endif` control blocks |
+| `SYNTAX_UNCLOSED_REM` ⚡ / `SYNTAX_UNEXPECTED_ENDREM` ⚡ | `ERROR` | Unclosed or unmatched `beginrem` / `endrem` block comments |
+| `UNRESOLVED_RUN` | `ERROR` | `run` or `include` target missing from the active VFS cascade |
+| `FILE_READ_ERROR` / `UNREADABLE_FILE` | `ERROR` | Corrupted or unreadable `.con`/`.rfa` file |
+| `UNKNOWN_ENGINE_PROPERTY` ⚡ | `WARN`/`INFO` | Unknown template property or invalid one-way `set`-prefix (obsolete flare cmds downgraded to `INFO`) |
+| `UNKNOWN_CLASS_METHOD` ⚡ | `WARN` | Unknown command on any non-template class (opt out via `--no-class-method-check`) |
+| `UNKNOWN_TEMPLATE_TYPE` ⚡ | `WARN` | Unrecognized `ObjectTemplate` / `GeometryTemplate` type |
+| `PROPERTY_TYPE_MISMATCH` | `WARN` | Property legal on another class, but not on the active `create <Type>` |
+| `UNKNOWN_CONSTANT` | `WARN` | Unknown `c_*` engine constant not in `reference/constants.txt` |
+| `DUPLICATE_TEMPLATE_CREATE` ⚡ | `WARN`/`INFO` | Duplicate `create` for the same template name in the same layer |
+| `VEC3_SCALAR_SHORTHAND` ⚡ | `INFO` | Single scalar passed to a Vec3 property (suggests explicit `x/y/z`) |
 
-### Tier 2/3 — Optional `.rfa` VFS, Live Diagnostics, Packing & Auditing
-Only required if you want live Problems validation against game `.rfa` archives, `.rfa` browsing/packing/diffing, read-only `bf1942-rfa://` navigation, or mod auditing:
+### References, Assets, Level & Mod Integrity
+| Code | Sev | Detects |
+| --- | --- | --- |
+| `MISSING_LEVEL_ENTRY` | `ERROR` | Level missing `Init.con` / gamemode entry scripts |
+| `MISSING_PARENT_MOD` | `ERROR` | Parent mod listed in `Init.con` (`game.addModPath`) not installed |
+| `MISSING_TEMPLATE` | `ERROR`/`WARN` | Referenced `ObjectTemplate`, `addTemplate`, `setKit`, `setEffectTemplate`, or AI strategy/plugin not found in VFS |
+| `MISSING_GEOMETRY` / `MISSING_MESH` | `WARN` | Missing `GeometryTemplate` or `.sm`/`.tm` mesh asset |
+| `MISSING_NETWORKABLE` / `MISSING_LOD_SELECTOR` | `WARN` | Missing `NetworkableInfo` or `LodSelectorTemplate` |
+| `MISSING_SOUND_SCRIPT` | `WARN` | Missing `.ssc` referenced by `loadSoundScript` or `EnvironmentSound.load` |
+| `MISSING_MENU_TEXTURE` ⚡ / `BINK_MUSIC_PATH_BLOCKED` | `WARN` | Missing menu/load picture texture, or `.bik` placed under blocked `music/` path |
+| `MISSING_ENVMAP_RCM` / `MISSING_RCM_FACE` / `BAD_ENVMAP_PREFIX` ⚡ / `BAD_RCM_FACE_PREFIX` ⚡ | `WARN` | Missing cubemap `.rcm`, missing face textures, or bad `bf1942/levels/` prefix |
+| `CROSS_LEVEL_DEPENDENCY` | `WARN`/`INFO` | Level referencing another level's `.rfa` assets (`INFO` for vanilla textures, `WARN` for custom) |
+| `POLLUTING_LEVEL_ARCHIVE` | `WARN` | Level `.rfa` containing entries outside `bf1942/levels/<ThisLevel>/` |
+| `UNWIRED_LEVEL_OBJECT` / `ORPHAN_FILE` | `WARN`/`INFO` | Level script never reached by any `run`/`include` from level entry points |
+| `EMPTY_ALTERNATIVE_PATH` | `INFO` | Level-specific `textureManager.alternativePath` folder with 0 textures |
 
-1. **Battlefield 1942 install folder** containing `Mods/bf1942/Archives/*.rfa` (plus any mods under `Mods/<ModName>/`).
-2. **External `BF1942-Extraction-Readout-Scripts` repository** cloned locally:
+### Materials (`Game.rfa`) & `.sm` Collision
+| Code | Sev | Detects |
+| --- | --- | --- |
+| `UNDEFINED_MATERIAL_GROUP` | `WARN` | `MaterialManager.attGroup` / `defGroup` / `setCell` referencing an ID not defined in `Game.rfa` (deals 0 damage / never matches) |
+| `UNDEFINED_COL_MATERIAL` | `WARN`/`INFO` | `.sm` COL triangle using a material ID not defined in `Game.rfa` (solid but takes 0 damage, no FX/sound) |
+
+### `.ssc` Sound Scripts
+| Code | Sev | Detects |
+| --- | --- | --- |
+| `SSC_UNCLOSED_EFFECT` ⚡ / `SSC_UNEXPECTED_END_EFFECT` ⚡ | `ERROR` | Unbalanced `beginEffect` / `endEffect` blocks |
+| `SSC_INVALID_TRIGGER` ⚡ / `SSC_INVALID_EFFECT_DEST` ⚡ / `SSC_INVALID_ENVELOPE` ⚡ | `ERROR` | Invalid trigger name, effect destination, or malformed envelope control point |
+| `SSC_MISSING_INCLUDE` | `ERROR`/`WARN` | Unresolved `#include` in `.ssc` |
+| `SSC_MISSING_WAV` | `WARN` | Missing `.wav` target referenced by `load` |
+| `SSC_INVALID_RANDOM_PITCH` ⚡ | `WARN` | Invalid `randomPitch` range |
+
+### `.rs` Shaders
+| Code | Sev | Detects |
+| --- | --- | --- |
+| `RS_UNBALANCED_BRACES` ⚡ | `ERROR` | Mismatched `{` / `}` braces in shader blocks |
+| `RS_INVALID_BLEND_MODE` ⚡ | `ERROR` | Invalid `blendSrc` / `blendDest` enum value |
+| `RS_TEXTURE_PARENT_TRAVERSAL` ⚡ | `ERROR` | Unsafe `..` traversal in `texture "..."` path |
+| `RS_UNKNOWN_SHADER_CLASS` ⚡ / `RS_UNKNOWN_PROPERTY` | `WARN` | Unknown shader class or property name |
+| `RS_INVALID_BOOL` ⚡ / `RS_INVALID_COLOR` ⚡ / `RS_INVALID_NUMBER` / `RS_ALPHATEST_OUT_OF_RANGE` ⚡ | `WARN` | Malformed boolean, RGB/RGBA color, numeric value, or out-of-range `alphaTestRef` |
+| `RS_WATER_SHADER_ON_MESH` ⚡ / `RS_DUPLICATE_SUBSHADER` / `RS_MISSING_TEXTURE` | `WARN` | Water shader on mesh, duplicate subshader name, or missing texture asset |
+| `RS_LEGACY_SHADER_SYNTAX` | `INFO` | Legacy shader syntax notice |
+
+---
+
+## Requirements & Setup
+
+### Tier 1 (Default)
+- **VS Code `^1.85.0`** — no external dependencies required.
+
+### Tier 2/3 (Optional `.rfa` VFS, Diagnostics, Packing & Auditing)
+1. **Battlefield 1942 install directory** (`Mods/bf1942/Archives/*.rfa`).
+2. **External `BF1942-Extraction-Readout-Scripts`** (kept external so this repo remains clean-room MIT):
    ```powershell
    git clone https://github.com/ahrkylien/BF1942-Extraction-Readout-Scripts
    ```
-   *(Kept strictly external via subprocess so this toolkit remains clean-room MIT while the `.rfa` LZO reader remains separate.)*
-3. **Python 3.10–3.12 with `python-lzo`** *(verified on **Python 3.11** + `python-lzo 1.15`)*:
-   - **Windows (recommended via Miniforge / Conda):** `pip install python-lzo` usually fails on Windows because PyPI does not ship Windows wheels and requires native `liblzo2` C headers (and Python 3.13/3.14 may lack prebuilt `conda-forge` wheels). Create a dedicated Python 3.11 environment instead:
-     ```powershell
-     conda create -n lzo_env python=3.11 -c conda-forge
-     conda activate lzo_env
-     conda install -c conda-forge python-lzo
-     python -c "import lzo; print(lzo.LZO_VERSION_STRING)"
-     ```
-   - **Linux / macOS:** Install the system LZO dev headers (`liblzo2-dev` / `brew install lzo`) and `pip install python-lzo`, or use the same `conda-forge` environment above.
-4. **Configure paths in VS Code:**
-   - Run `Ctrl+Shift+P` → **`BF1942: Configure Paths & RFA Engine...`** (or click the BF1942 Status Bar item) to open the Configuration & Storage dashboard.
-   - Click **Test RFA Engine** at the top of the dashboard to verify `python-lzo`, Readout Scripts, and detected mods.
-   - Per-layer `.rfa` symbol caches are stored automatically in VS Code's persistent `globalStorage` folder (never inside your map folders) and can be reset anytime via **`BF1942: Clear VFS Layer Cache`**.
-
-## Build & Install (Local `.vsix`)
-
-1. Package the extension:
+3. **Python 3.10–3.12 with `python-lzo`** *(verified on Python 3.11 + `python-lzo 1.15`; on Windows use Conda/Miniforge)*:
    ```powershell
-   npm run package
+   conda create -n lzo_env python=3.11 -c conda-forge
+   conda activate lzo_env
+   conda install -c conda-forge python-lzo
    ```
-   *(Or press `Ctrl+Shift+B` inside VS Code.)*
-2. Open the Command Palette (`Ctrl+Shift+P`) → **Extensions: Install from VSIX...** → select the generated `builds/bf1942-toolkit-*.vsix`.
-3. Run **Developer: Reload Window** to activate the updated build.
+4. Run `Ctrl+Shift+P` → **`BF1942: Settings: Configure Paths & RFA Engine...`** and click **Test RFA Engine**.
+
+---
+
+## Development, Testing & Packaging
+
+```powershell
+npm test           # Lint (JS/JSON/Python) + native Node tests + Python unittest suite
+npm run lint       # Fast syntax check across all JS, JSON, and Python files
+npm run test:js    # Fast native Node unit tests only
+npm run package    # Build local builds/bf1942-toolkit-*.vsix
+```
+
+Install the `.vsix` via `Ctrl+Shift+P` → **Extensions: Install from VSIX...**, then run **Developer: Reload Window**.
+
+---
 
 ## Project Layout
 
-- `package.json`, `src/` — Clean-room VS Code extension (`extension.js`, `scaffold.js`, `vfs_integration.js`, `rfa_inspector.js`, `rfa_packer.js`, `media_preview.js`, `asset_decoder.js`, `config_panel.js`, `audit_report.js`, `level_diff_panel.js`, `backup_manager.js`).
-- `syntaxes/`, `language-configs/`, `snippets/` — Clean-room grammars, folding/comment rules, and snippets.
-- `data/mdt-docs.json`, `reference/constants.txt` — Offline MDT + retail `BF1942.exe` / `BF1942_r.exe` command documentation (`2,436` commands), type matrices, and verified engine constants.
-- `Scripts/tools/` — Bundled deterministic Python CLI (`bf42_tool.py`, `rfa_bridge.py`, `bf42_doc.py`), binary command extractor (`extract_engine_cmds.py`), and doc builder (`build_mdt_docs.py`).
-- `tests/` — Automated Python unit & integration tests (`test_bf42_doc.py`, `test_stage_3_5a.py`, `test_stage_3_5b.py`).
-- `docs/` — Architecture roadmap (`docs/PROJECT_CONTEXT.md`), verified scripting fundamentals & class tables (`docs/knowledge/bf1942-basics.md`), binary engine internals (`docs/knowledge/refractor1-engine-internals.md`), and deep vanilla/mod game references (`docs/knowledge/`).
-- `examples/` — Sample `.con`, `.ssc`, and `.rs` files for quick syntax/editor testing.
+- `package.json`, `src/` — VS Code extension (`extension.js`, `vfs_integration.js`, `mod_explorer.js`, `viewer_3d.js`, `mesh_preview.js`, `entity_assembler_preview.js`, `material_matrix.js`, `symbols_browser.js`, `rfa_inspector.js`, `rfa_packer.js`, `media_preview.js`, `asset_decoder.js`, `sm_parser.js`, `scaffold.js`, `quick_fixes.js`, `debug_runner.js`, `config_panel.js`, `audit_report.js`, `level_diff_panel.js`, `backup_manager.js`, `operation_log.js`).
+- `syntaxes/`, `language-configs/`, `snippets/` — Clean-room TextMate grammars, folding/comment configs, and snippets.
+- `data/mdt-docs.json`, `reference/constants.txt` — Offline MDT + retail `BF1942.exe`/`BF1942_r.exe` command docs (`2,436` commands), type matrices, and engine constants.
+- `Scripts/tools/` — Deterministic Python CLI (`bf42_tool.py`, `rfa_bridge.py`, `bf42_doc.py`), binary command extractor, and doc builder.
+- `tests/` — Unified test runner (`tests/run_all.js`), native Node JS suites (`tests/js/`), and Python unit/integration/provenance suites (`tests/test_*.py`).
+- `docs/` — Roadmap (`docs/PROJECT_CONTEXT.md`) and provenance-tagged BF1942 knowledge base (`docs/knowledge/`).
 
 ## License
 
-MIT — see `LICENSE`.
+MIT — see [LICENSE](LICENSE).
