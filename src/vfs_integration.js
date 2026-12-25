@@ -2999,15 +2999,172 @@ function createVfsController(vscode, context) {
         };
     }
 
+    function buildAuditBreadcrumbs(basePayload, targetScope) {
+        const modName = String((basePayload && basePayload.mod) || state.activeMod || "bf1942");
+        const crumbs = [{ label: `${modName} (Full Mod)`, scope: null }];
+        if (!targetScope || typeof targetScope !== "object") return crumbs;
+
+        if (targetScope.kind === "level") {
+            const lvlName = String(targetScope.levelName || targetScope.label || "Level");
+            crumbs.push({ label: `Level: ${lvlName}`, scope: targetScope });
+            return crumbs;
+        }
+        if (targetScope.kind === "group") {
+            crumbs.push({ label: String(targetScope.label || targetScope.groupName || "Area"), scope: targetScope });
+            return crumbs;
+        }
+
+        if (targetScope.absPath) {
+            const absResolved = path.resolve(targetScope.absPath);
+            const absLow = absResolved.toLowerCase();
+            let modRoot = null;
+            for (const cand of [basePayload && basePayload.source, state.currentModRoot]) {
+                if (!cand || !fs.existsSync(cand)) continue;
+                const rootRes = path.resolve(cand);
+                const rootLow = rootRes.toLowerCase();
+                if (absLow === rootLow || absLow.startsWith(rootLow + path.sep)) {
+                    modRoot = rootRes;
+                    break;
+                }
+            }
+
+            if (modRoot) {
+                const rel = path.relative(modRoot, absResolved).replace(/\\/g, "/");
+                const segs = rel ? rel.split("/").filter(Boolean) : [];
+                let startIdx = 0;
+                let curPath = modRoot;
+
+                if (segs.length >= 3 && segs[0].toLowerCase() === "bf1942" && segs[1].toLowerCase() === "levels") {
+                    curPath = path.join(modRoot, segs[0], segs[1], segs[2]);
+                    const lvlName = segs[2];
+                    crumbs.push({
+                        label: `Level: ${lvlName}`,
+                        scope: segs.length === 3
+                            ? targetScope
+                            : { kind: "level", label: lvlName, levelName: lvlName, levelDir: curPath, modName }
+                    });
+                    startIdx = 3;
+                } else if (segs.length >= 2 && segs[0].toLowerCase() === "bf1942" && segs[1].toLowerCase() === "game") {
+                    curPath = path.join(modRoot, segs[0], segs[1]);
+                    crumbs.push({
+                        label: "bf1942/game",
+                        scope: segs.length === 2
+                            ? targetScope
+                            : { kind: "folder", label: "bf1942/game", absPath: curPath }
+                    });
+                    startIdx = 2;
+                }
+
+                for (let i = startIdx; i < segs.length; i++) {
+                    curPath = path.join(curPath, segs[i]);
+                    const isLast = i === segs.length - 1;
+                    crumbs.push({
+                        label: segs[i],
+                        scope: isLast ? targetScope : { kind: "folder", label: segs[i], absPath: curPath }
+                    });
+                }
+                return crumbs;
+            }
+
+            const lvlHit = detectLevelRoot(absResolved);
+            if (lvlHit && lvlHit.levelDir) {
+                const lvlRes = path.resolve(lvlHit.levelDir);
+                const rel = path.relative(lvlRes, absResolved).replace(/\\/g, "/");
+                const segs = rel ? rel.split("/").filter(Boolean) : [];
+                crumbs.push({
+                    label: `Level: ${lvlHit.levelName}`,
+                    scope: segs.length === 0
+                        ? targetScope
+                        : { kind: "level", label: lvlHit.levelName, levelName: lvlHit.levelName, levelDir: lvlRes, modName }
+                });
+                let curPath = lvlRes;
+                for (let i = 0; i < segs.length; i++) {
+                    curPath = path.join(curPath, segs[i]);
+                    const isLast = i === segs.length - 1;
+                    crumbs.push({
+                        label: segs[i],
+                        scope: isLast ? targetScope : { kind: "folder", label: segs[i], absPath: curPath }
+                    });
+                }
+                return crumbs;
+            }
+
+            crumbs.push({ label: String(targetScope.label || path.basename(absResolved)), scope: targetScope });
+            return crumbs;
+        }
+
+        const rfaPaths = Array.isArray(targetScope.rfaPaths) && targetScope.rfaPaths.length > 0
+            ? targetScope.rfaPaths
+            : (targetScope.rfaPath ? [targetScope.rfaPath] : []);
+        if (rfaPaths.length > 0) {
+            const primaryRfa = rfaPaths[0];
+            const rfaInfo = detectModFromRfaPath(primaryRfa);
+            const rawMember = String(targetScope.rfaMember || targetScope.rfaPrefix || "")
+                .replace(/\\/g, "/")
+                .replace(/^\/+|\/+$/g, "");
+            let segs = rawMember ? rawMember.split("/").filter(Boolean) : [];
+
+            if (rfaInfo && rfaInfo.isLevelRfa) {
+                const lvlName = stripRfaPatchSuffix(primaryRfa);
+                let basePrefix = "";
+                if (segs.length >= 3 && segs[0].toLowerCase() === "bf1942" && segs[1].toLowerCase() === "levels") {
+                    basePrefix = `${segs[0]}/${segs[1]}/${segs[2]}`;
+                    segs = segs.slice(3);
+                }
+                crumbs.push({
+                    label: `Level: ${lvlName}`,
+                    scope: segs.length === 0
+                        ? targetScope
+                        : { kind: "level", label: lvlName, levelName: lvlName, levelRfa: primaryRfa, modName: rfaInfo.modName || modName }
+                });
+                let pref = basePrefix;
+                for (let i = 0; i < segs.length; i++) {
+                    pref = pref ? `${pref}/${segs[i]}` : segs[i];
+                    const isLast = i === segs.length - 1;
+                    crumbs.push({
+                        label: segs[i],
+                        scope: isLast ? targetScope : { kind: "folder", label: segs[i], rfaPaths, rfaPrefix: pref }
+                    });
+                }
+                return crumbs;
+            }
+
+            const archLabel = path.basename(primaryRfa);
+            crumbs.push({
+                label: archLabel,
+                scope: segs.length === 0
+                    ? targetScope
+                    : { kind: "folder", label: archLabel, rfaPaths, rfaPrefix: "" }
+            });
+            let pref = "";
+            for (let i = 0; i < segs.length; i++) {
+                pref = pref ? `${pref}/${segs[i]}` : segs[i];
+                const isLast = i === segs.length - 1;
+                crumbs.push({
+                    label: segs[i],
+                    scope: isLast ? targetScope : { kind: "folder", label: segs[i], rfaPaths, rfaPrefix: pref }
+                });
+            }
+            return crumbs;
+        }
+
+        crumbs.push({ label: String(targetScope.label || "Target"), scope: targetScope });
+        return crumbs;
+    }
+
     function buildScopedAuditPayload(basePayload, targetScope) {
         if (!basePayload || !targetScope) return basePayload;
         const rawResults = Array.isArray(basePayload.results) ? basePayload.results : [];
         const scopedResults = [];
         let totalErr = 0;
         let totalWarn = 0;
+        const isGroupScope = targetScope.kind === "group" && targetScope.groupName;
+        const wantGroupLow = isGroupScope ? String(targetScope.groupName).toLowerCase() : "";
         for (const r of rawResults) {
             const diags = Array.isArray(r.diagnostics) ? r.diagnostics : [];
-            const matched = diags.filter((d) => diagnosticMatchesLevelScope(d, targetScope));
+            const matched = isGroupScope
+                ? (String(r.level || "").toLowerCase() === wantGroupLow ? diags.slice() : [])
+                : diags.filter((d) => diagnosticMatchesLevelScope(d, targetScope));
             if (matched.length === 0) continue;
             let rErr = 0;
             let rWarn = 0;
@@ -3031,7 +3188,8 @@ function createVfsController(vscode, context) {
         const fullErr = Number(basePayload.total_errors) || 0;
         const fullWarn = Number(basePayload.total_warnings) || 0;
         const totalMatched = totalErr + totalWarn;
-        const detail = `${totalMatched} finding(s) in scope · Full mod has ${fullErr} error(s), ${fullWarn} warning(s)`;
+        const detail = `${totalMatched} finding(s) in scope · Full mod: ${fullErr} err, ${fullWarn} warn`;
+        const breadcrumbs = buildAuditBreadcrumbs(basePayload, targetScope);
         return Object.assign({}, basePayload, {
             results: scopedResults,
             dependency_graph: scopedDeps,
@@ -3043,7 +3201,8 @@ function createVfsController(vscode, context) {
                 label: targetScope.label || targetScope.levelName || "Target",
                 detail,
                 fullTotalErrors: fullErr,
-                fullTotalWarnings: fullWarn
+                fullTotalWarnings: fullWarn,
+                breadcrumbs
             }
         });
     }
@@ -6312,6 +6471,133 @@ function createVfsController(vscode, context) {
         }
     }
 
+    function collectGroupRfaPaths(basePayload, rawName, sampleRfaPath) {
+        const seen = new Map();
+        const addPath = (p) => {
+            if (!p) return;
+            const k = path.resolve(p).toLowerCase();
+            if (!seen.has(k)) seen.set(k, p);
+        };
+        if (sampleRfaPath) addPath(sampleRfaPath);
+        const want = String(rawName || "").toLowerCase();
+        for (const r of (basePayload && Array.isArray(basePayload.results) ? basePayload.results : [])) {
+            if (String(r.level || "").toLowerCase() !== want) continue;
+            for (const d of (Array.isArray(r.diagnostics) ? r.diagnostics : [])) {
+                const rp = String(d.rfa_path || d.rfaPath || "");
+                if (rp) addPath(rp);
+            }
+        }
+        return Array.from(seen.values());
+    }
+
+    function resolveAuditGroupTarget(nav, basePayload) {
+        const rawName = String((nav && nav.level) || "").trim();
+        const modName = String((nav && nav.mod) || state.activeMod || "bf1942").trim();
+        const isLevelCard = Boolean(nav && (nav.auditKind === "levels" || /^Level:\s*/i.test(rawName)));
+        const cleanName = rawName.replace(/^Level:\s*/i, "").trim();
+        const sampleRfaPath = String((nav && nav.sampleRfaPath) || "").trim();
+        const sampleAbsPath = String((nav && nav.sampleAbsPath) || "").trim();
+        const sourcePath = String((nav && nav.source) || (basePayload && basePayload.source) || state.currentModRoot || "").trim();
+        const groupRfaPaths = collectGroupRfaPaths(basePayload, rawName, sampleRfaPath);
+
+        if (isLevelCard) {
+            const hasPackedRfa = (Array.isArray(nav && nav.archives) && nav.archives.some((a) => /\.rfa$/i.test(a))) ||
+                groupRfaPaths.length > 0;
+            let levelDir = null;
+            if (!hasPackedRfa) {
+                if (sampleAbsPath) {
+                    const hit = detectLevelRoot(sampleAbsPath);
+                    if (hit) levelDir = hit.levelDir;
+                }
+                if (!levelDir && sourcePath && fs.existsSync(sourcePath)) {
+                    const cand = path.join(sourcePath, "bf1942", "levels", cleanName);
+                    if (fs.existsSync(cand)) levelDir = cand;
+                }
+            }
+            return {
+                isLevelCard: true,
+                modName,
+                cleanName,
+                rawName,
+                hasPackedRfa,
+                levelDir,
+                rfaPaths: groupRfaPaths,
+                scope: {
+                    kind: "level",
+                    label: cleanName,
+                    levelName: cleanName,
+                    levelDir: levelDir || null,
+                    levelRfa: groupRfaPaths[0] || null,
+                    modName
+                }
+            };
+        }
+
+        if (groupRfaPaths.length > 0) {
+            const prefix = rawName && rawName.toLowerCase() !== "(root)"
+                ? rawName.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "")
+                : "";
+            return {
+                isLevelCard: false,
+                modName,
+                cleanName,
+                rawName,
+                hasPackedRfa: true,
+                dirPath: null,
+                rfaPaths: groupRfaPaths,
+                scope: {
+                    kind: "folder",
+                    label: rawName || path.basename(groupRfaPaths[0]),
+                    rfaPaths: groupRfaPaths,
+                    rfaPrefix: prefix
+                }
+            };
+        }
+
+        let dirPath = null;
+        if (sourcePath && rawName && rawName.toLowerCase() !== "(root)") {
+            const cand = path.join(sourcePath, rawName);
+            try {
+                if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
+                    dirPath = cand;
+                }
+            } catch (_e) { /* ignore */ }
+        }
+        if (!dirPath && sampleAbsPath && fs.existsSync(sampleAbsPath)) {
+            dirPath = path.dirname(sampleAbsPath);
+        }
+        if (dirPath) {
+            return {
+                isLevelCard: false,
+                modName,
+                cleanName,
+                rawName,
+                hasPackedRfa: false,
+                dirPath,
+                rfaPaths: [],
+                scope: {
+                    kind: "folder",
+                    label: rawName || path.basename(dirPath),
+                    absPath: dirPath
+                }
+            };
+        }
+        return {
+            isLevelCard: false,
+            modName,
+            cleanName,
+            rawName,
+            hasPackedRfa: false,
+            dirPath: null,
+            rfaPaths: [],
+            scope: {
+                kind: "group",
+                label: rawName || "Area",
+                groupName: rawName
+            }
+        };
+    }
+
     function makeAuditReportCallbacks(payload, panel = null) {
         return {
             openLocation: async (loc) => {
@@ -6322,88 +6608,75 @@ function createVfsController(vscode, context) {
             },
             openLevelNav: async (nav) => {
                 if (!nav || typeof nav !== "object") return;
-                const rawName = String(nav.level || "").trim();
-                const modName = String(nav.mod || state.activeMod || "bf1942").trim();
-                const isLevelCard = nav.auditKind === "levels" || /^Level:\s*/i.test(rawName);
-                const cleanName = rawName.replace(/^Level:\s*/i, "").trim();
-                const sampleRfaPath = String(nav.sampleRfaPath || "").trim();
-                const sampleAbsPath = String(nav.sampleAbsPath || "").trim();
-                const sourcePath = String(nav.source || "").trim();
+                const full = state.lastModAuditPayload || payload;
+                const target = resolveAuditGroupTarget(nav, full);
 
-                if (isLevelCard) {
-                    const hasPackedRfa = (Array.isArray(nav.archives) && nav.archives.some((a) => /\.rfa$/i.test(a))) ||
-                        Boolean(sampleRfaPath);
-                    if (hasPackedRfa) {
-                        await vscode.commands.executeCommand("bf1942.openVfsFolder", {
-                            rawPath: cleanName,
-                            filterPrefix: "",
-                            isLevelFolder: true,
-                            levelName: cleanName,
-                            modName,
-                            rfaPath: sampleRfaPath,
-                            absDir: ""
+                if (target.isLevelCard) {
+                    if (target.hasPackedRfa) {
+                        await vscode.commands.executeCommand("bf1942.selectTarget", {
+                            kind: "packedLevel",
+                            levelName: target.cleanName,
+                            topRfaPath: target.rfaPaths[0] || "",
+                            modName: target.modName
                         });
                         return;
                     }
-                    // Unpacked level: locate Init.con or level folder
-                    let levelDir = null;
-                    if (sampleAbsPath) {
-                        const hit = detectLevelRoot(sampleAbsPath);
-                        if (hit) levelDir = hit.levelDir;
-                    }
-                    if (!levelDir && sourcePath && fs.existsSync(sourcePath)) {
-                        const cand = path.join(sourcePath, "bf1942", "levels", cleanName);
-                        if (fs.existsSync(cand)) levelDir = cand;
-                    }
-                    if (levelDir) {
-                        const initCon = findEntryCaseInsensitive(levelDir, "Init.con", false);
-                        if (initCon) {
-                            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(initCon));
-                            await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Active, preview: false });
-                            return;
-                        }
-                        await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(levelDir));
+                    if (target.levelDir && fs.existsSync(target.levelDir)) {
+                        await vscode.commands.executeCommand("bf1942.selectTarget", {
+                            kind: "unpackedLevel",
+                            levelName: target.cleanName,
+                            fsPath: target.levelDir,
+                            modName: target.modName
+                        });
                         return;
                     }
-                    // Fallback: try opening installed packed level VFS by name
-                    await vscode.commands.executeCommand("bf1942.openVfsFolder", {
-                        rawPath: cleanName,
-                        filterPrefix: "",
-                        isLevelFolder: true,
-                        levelName: cleanName,
-                        modName,
-                        rfaPath: "",
-                        absDir: ""
+                    await vscode.commands.executeCommand("bf1942.selectTarget", {
+                        kind: "packedLevel",
+                        levelName: target.cleanName,
+                        topRfaPath: "",
+                        modName: target.modName
                     });
                     return;
                 }
 
-                // Mod Audit category (e.g. Objects/Effects, Menu, etc.)
-                if (sampleRfaPath && fs.existsSync(sampleRfaPath)) {
-                    const filterPrefix = rawName && rawName.toLowerCase() !== "(root)" ? `${rawName.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase()}/` : "";
-                    await vscode.commands.executeCommand("bf1942.openVfsFolder", {
-                        rawPath: rawName,
-                        filterPrefix,
-                        isLevelFolder: false,
-                        levelName: "",
-                        modName,
-                        rfaPath: sampleRfaPath,
-                        absDir: ""
+                if (target.hasPackedRfa && target.rfaPaths.length > 0) {
+                    await vscode.commands.executeCommand("bf1942.selectTarget", {
+                        kind: "packedArchive",
+                        label: path.basename(target.rfaPaths[0]),
+                        rfaPath: target.rfaPaths[0],
+                        rfaPaths: target.rfaPaths,
+                        modName: target.modName
                     });
                     return;
                 }
-                if (sampleAbsPath && fs.existsSync(sampleAbsPath)) {
-                    await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(path.dirname(sampleAbsPath)));
+                if (target.dirPath && fs.existsSync(target.dirPath)) {
+                    await vscode.commands.executeCommand("bf1942.selectTarget", {
+                        kind: "unpackedModFolder",
+                        label: target.rawName || path.basename(target.dirPath),
+                        fsPath: target.dirPath,
+                        modName: target.modName
+                    });
                     return;
                 }
-                if (sourcePath && rawName) {
-                    const candDir = path.join(sourcePath, rawName);
-                    if (fs.existsSync(candDir)) {
-                        await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(candDir));
-                        return;
-                    }
+                vscode.window.showInformationMessage(`BF1942: Could not locate a folder or archive in the Files sidebar for '${target.rawName}'.`);
+            },
+            scopeToGroup: async (nav) => {
+                if (!nav || typeof nav !== "object") return;
+                const full = state.lastModAuditPayload || payload || buildFallbackAuditPayloadFromState();
+                if (!full) return;
+                const target = resolveAuditGroupTarget(nav, full);
+                if (!target || !target.scope) return;
+                const scoped = buildScopedAuditPayload(full, target.scope);
+                presentAuditReport(scoped, panel);
+            },
+            applyAuditScope: async (scopeObj) => {
+                const full = state.lastModAuditPayload || buildFallbackAuditPayloadFromState();
+                if (!full) return;
+                if (!scopeObj) {
+                    presentAuditReport(full, panel);
+                } else {
+                    presentAuditReport(buildScopedAuditPayload(full, scopeObj), panel);
                 }
-                vscode.window.showInformationMessage(`BF1942: Could not locate a folder or archive to open for '${rawName}'.`);
             },
             sendToProblems: async (diags) => {
                 const list = Array.isArray(diags) ? diags : [];

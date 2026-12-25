@@ -55,7 +55,15 @@ function prepareAuditViewData(report) {
             label: String(rawScope.label || ""),
             detail: String(rawScope.detail || ""),
             fullTotalErrors: Number(rawScope.fullTotalErrors) || 0,
-            fullTotalWarnings: Number(rawScope.fullTotalWarnings) || 0
+            fullTotalWarnings: Number(rawScope.fullTotalWarnings) || 0,
+            breadcrumbs: Array.isArray(rawScope.breadcrumbs)
+                ? rawScope.breadcrumbs
+                    .filter((b) => b && typeof b === "object" && b.label)
+                    .map((b) => ({
+                        label: String(b.label),
+                        scope: b.scope && typeof b.scope === "object" ? b.scope : null
+                    }))
+                : []
         }
         : null;
     return {
@@ -112,18 +120,35 @@ function buildAuditReportHtml(report) {
     const scopeKindLabel = viewData.scope
         ? (viewData.scope.kind === "file" ? "File"
             : (viewData.scope.kind === "folder" ? "Folder / Archive"
-                : (viewData.scope.kind === "level" ? "Level" : "Target")))
+                : (viewData.scope.kind === "level" ? "Level" : "Area")))
         : "";
-    const scopeBannerHtml = viewData.scope
-        ? `<div class="scope-banner" id="scope-banner">
-            <div class="scope-banner-text">
-                <span class="scope-pill">Scoped to ${escapeHtml(scopeKindLabel)}</span>
-                <code class="scope-target">${escapeHtml(viewData.scope.label)}</code>
+    let scopeBannerHtml = "";
+    if (viewData.scope) {
+        const crumbs = Array.isArray(viewData.scope.breadcrumbs) && viewData.scope.breadcrumbs.length > 0
+            ? viewData.scope.breadcrumbs
+            : [
+                { label: `${viewData.mod} (Full Mod)`, scope: null },
+                { label: viewData.scope.label, scope: null }
+            ];
+        const crumbsHtml = crumbs.map((c, idx) => {
+            const isLast = idx === crumbs.length - 1;
+            if (isLast) {
+                return `<span class="crumb-current">${escapeHtml(c.label)}</span>`;
+            }
+            const tip = idx === 0
+                ? "Zoom out to the full mod audit report (0ms)"
+                : `Zoom out to '${c.label}' (0ms)`;
+            return `<button class="crumb-btn" data-ci="${idx}" title="${escapeHtml(tip)}">${escapeHtml(c.label)}</button><span class="crumb-sep" aria-hidden="true">&#8250;</span>`;
+        }).join("");
+        scopeBannerHtml = `<div class="scope-banner" id="scope-banner">
+            <div class="scope-banner-left">
+                <span class="scope-pill">${escapeHtml(scopeKindLabel)}</span>
+                <nav class="scope-breadcrumbs" aria-label="Audit scope hierarchy">${crumbsHtml}</nav>
                 ${viewData.scope.detail ? `<span class="scope-detail">${escapeHtml(viewData.scope.detail)}</span>` : ""}
             </div>
-            <button id="btn-clear-scope" class="btn-scope-reset" title="Zoom back out to the full mod audit report (0ms)">Show Full Mod</button>
-        </div>`
-        : "";
+            <button id="btn-clear-scope" class="btn-scope-reset" title="Zoom all the way out to the full mod audit report (0ms)">Full Mod</button>
+        </div>`;
+    }
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -221,12 +246,13 @@ function buildAuditReportHtml(report) {
         background: rgba(55, 148, 255, 0.12);
         border: 1px solid var(--vscode-focusBorder, #007fd4);
     }
-    .scope-banner-text {
+    .scope-banner-left {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: 8px;
         font-size: 12px;
+        min-width: 0;
     }
     .scope-pill {
         display: inline-block;
@@ -236,11 +262,41 @@ function buildAuditReportHtml(report) {
         font-weight: 600;
         background: var(--vscode-button-background);
         color: var(--vscode-button-foreground);
+        flex: 0 0 auto;
     }
-    .scope-target {
+    .scope-breadcrumbs {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 3px;
         font-family: var(--vscode-editor-font-family, monospace);
         font-size: 12px;
-        font-weight: 600;
+    }
+    .crumb-btn {
+        background: transparent;
+        border: 1px solid transparent;
+        color: var(--vscode-textLink-foreground, #3794ff);
+        padding: 1px 5px;
+        border-radius: 3px;
+        font-family: inherit;
+        font-size: 12px;
+        cursor: pointer;
+    }
+    .crumb-btn:hover {
+        background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.2));
+        border-color: var(--vscode-panel-border, rgba(128,128,128,0.35));
+        text-decoration: underline;
+    }
+    .crumb-sep {
+        color: var(--vscode-descriptionForeground);
+        opacity: 0.7;
+        user-select: none;
+        padding: 0 1px;
+    }
+    .crumb-current {
+        font-weight: 700;
+        color: var(--vscode-foreground);
+        padding: 1px 4px;
     }
     .scope-detail {
         color: var(--vscode-descriptionForeground);
@@ -251,6 +307,7 @@ function buildAuditReportHtml(report) {
         color: var(--vscode-button-foreground);
         border-color: var(--vscode-button-background);
         font-weight: 600;
+        flex: 0 0 auto;
     }
     .btn-scope-reset:hover {
         background: var(--vscode-button-hoverBackground, var(--vscode-button-background));
@@ -507,6 +564,7 @@ function buildAuditReportHtml(report) {
     .lvl-name { font-weight: 600; font-family: var(--vscode-editor-font-family, monospace); font-size: 13px; }
     .lvl-arch { font-size: 11px; color: var(--vscode-descriptionForeground); }
     .lvl-counts { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    .btn-scope-target,
     .btn-open-target {
         padding: 2px 8px;
         font-size: 11px;
@@ -518,6 +576,10 @@ function buildAuditReportHtml(report) {
         font-weight: 500;
         flex: 0 0 auto;
     }
+    .btn-scope-target {
+        color: var(--vscode-foreground);
+    }
+    .btn-scope-target:hover,
     .btn-open-target:hover {
         background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.25));
         border-color: var(--vscode-focusBorder, #007fd4);
@@ -728,10 +790,15 @@ function buildAuditReportHtml(report) {
         }
     }
 
+    const currentScopeKey = DATA.scope
+        ? (DATA.scope.kind + ":" + DATA.scope.label)
+        : ("FULL:" + DATA.mod);
+
     function saveUiState() {
         try {
             const prev = vscode.getState() || {};
             vscode.setState(Object.assign({}, prev, {
+                scopeKey: currentScopeKey,
                 scrollY: savedScrollY,
                 depsOpen: depsOpenState,
                 codeBarOpen: codeBarOpenState,
@@ -758,7 +825,8 @@ function buildAuditReportHtml(report) {
     try {
         const prev = vscode.getState();
         if (prev) {
-            if (typeof prev.scrollY === "number" && prev.scrollY > 0) {
+            const sameScope = !prev.scopeKey || prev.scopeKey === currentScopeKey;
+            if (sameScope && typeof prev.scrollY === "number" && prev.scrollY > 0) {
                 savedScrollY = prev.scrollY;
             }
             if (typeof prev.depsOpen === "boolean") {
@@ -777,10 +845,10 @@ function buildAuditReportHtml(report) {
                     INFO: Boolean(prev.enabledSevs.INFO)
                 };
             }
-            if (Array.isArray(prev.selectedCodes)) {
+            if (sameScope && Array.isArray(prev.selectedCodes)) {
                 selectedCodes = new Set(prev.selectedCodes.map((c) => String(c || "")).filter(Boolean));
             }
-            if (typeof prev.selectedExt === "string" && allExtsSet.has(prev.selectedExt)) {
+            if (sameScope && typeof prev.selectedExt === "string" && allExtsSet.has(prev.selectedExt)) {
                 selectedExt = prev.selectedExt;
             }
         }
@@ -830,6 +898,7 @@ function buildAuditReportHtml(report) {
             try {
                 const prev = vscode.getState() || {};
                 vscode.setState(Object.assign({}, prev, m.state, {
+                    scopeKey: currentScopeKey,
                     scrollY: savedScrollY,
                     depsOpen: depsOpenState,
                     codeBarOpen: codeBarOpenState,
@@ -1213,15 +1282,11 @@ function buildAuditReportHtml(report) {
             const typeSummary = codeGroups.length + (codeGroups.length === 1 ? " type" : " types");
             const archText = (lvl.archives || []).join(", ");
             const metaInfo = archText ? (archText + " · " + typeSummary) : typeSummary;
-            const isLevelCard = DATA.auditKind === "levels" || /^Level:\s*/i.test(lvl.level);
-            const hasPackedRfa = (lvl.archives || []).some((a) => /\.rfa$/i.test(a)) ||
-                lvl.diagnostics.some((d) => Boolean(d.rfaPath));
-            const navBtnLabel = isLevelCard
-                ? (hasPackedRfa ? "Open VFS &#8599;" : "Open Level &#8599;")
-                : (hasPackedRfa ? "Open RFA &#8599;" : "Reveal Folder &#8599;");
-            const navBtnTitle = isLevelCard
-                ? (hasPackedRfa ? "Open Merged Level VFS tree for this level" : "Open Init.con / reveal unpacked level folder")
-                : (hasPackedRfa ? "Open enclosing .rfa archive filtered to this category" : "Reveal unpacked category folder");
+            const showFilterBtn = !DATA.scope || DATA.levels.length > 1;
+            const filterBtnHtml = showFilterBtn
+                ? '<button class="btn-scope-target" data-li="' + li + '" title="Filter Audit Report to only this area (0ms)">Filter</button>'
+                : '';
+            const filesBtnHtml = '<button class="btn-open-target" data-li="' + li + '" title="Open this level / folder / archive in the BF1942 Files sidebar">Files &#8599;</button>';
 
             blocks.push(
                 '<details class="level-card"' + openAttr + '>' +
@@ -1231,7 +1296,8 @@ function buildAuditReportHtml(report) {
                         '<span class="lvl-arch">' + esc(metaInfo) + '</span>' +
                         '<span class="lvl-counts">' +
                             renderCountsBadges(errCount, warnCount, infoCount) +
-                            '<button class="btn-open-target" data-li="' + li + '" title="' + esc(navBtnTitle) + '">' + navBtnLabel + '</button>' +
+                            filterBtnHtml +
+                            filesBtnHtml +
                         '</span>' +
                     '</summary>' +
                     '<div class="diag-list">' + subHtml + '</div>' +
@@ -1320,11 +1386,10 @@ function buildAuditReportHtml(report) {
                 for (const lRec of levelGroups) {
                     const gk = "code:" + grp.code + ":" + lRec.li;
                     const subOpenAttr = autoOpenSub ? " open" : "";
-                    const srcLvl = DATA.levels[lRec.li];
-                    const isLvlSub = DATA.auditKind === "levels" || /^Level:\s*/i.test(lRec.levelName);
-                    const hasSubRfa = srcLvl && ((srcLvl.archives || []).some((a) => /\.rfa$/i.test(a)) ||
-                        srcLvl.diagnostics.some((d) => Boolean(d.rfaPath)));
-                    const subBtnLabel = isLvlSub ? (hasSubRfa ? "Open VFS &#8599;" : "Open Level &#8599;") : (hasSubRfa ? "Open RFA &#8599;" : "Reveal &#8599;");
+                    const showSubFilter = !DATA.scope || DATA.levels.length > 1;
+                    const subFilterBtn = showSubFilter
+                        ? '<button class="btn-scope-target" data-li="' + lRec.li + '" title="Filter Audit Report to only this area (0ms)">Filter</button>'
+                        : '';
                     bodyHtml +=
                         '<details class="code-subgroup"' + subOpenAttr + '>' +
                             '<summary>' +
@@ -1333,7 +1398,8 @@ function buildAuditReportHtml(report) {
                                 '<span class="sub-cnt">(' + lRec.items.length + ')</span>' +
                                 '<span class="lvl-counts">' +
                                     renderCountsBadges(lRec.errors, lRec.warnings, lRec.infos) +
-                                    '<button class="btn-open-target" data-li="' + lRec.li + '" title="Navigate to this level / archive">' + subBtnLabel + '</button>' +
+                                    subFilterBtn +
+                                    '<button class="btn-open-target" data-li="' + lRec.li + '" title="Open this level / folder / archive in the BF1942 Files sidebar">Files &#8599;</button>' +
                                 '</span>' +
                             '</summary>' +
                             '<div class="sub-rows">' + renderDiagRowsHtml(lRec.items, gk, mixedSev, false) + '</div>' +
@@ -1371,7 +1437,33 @@ function buildAuditReportHtml(report) {
         }
     }
 
+    function buildGroupNavPayload(li) {
+        const lvl = DATA.levels[li];
+        if (!lvl) return null;
+        const sampleRfaDiag = lvl.diagnostics.find((d) => Boolean(d.rfaPath));
+        const sampleAbsDiag = lvl.diagnostics.find((d) => Boolean(d.absPath));
+        return {
+            level: lvl.level,
+            mod: DATA.mod,
+            source: DATA.source,
+            auditKind: DATA.auditKind,
+            archives: lvl.archives || [],
+            sampleRfaPath: sampleRfaDiag ? sampleRfaDiag.rfaPath : "",
+            sampleAbsPath: sampleAbsDiag ? sampleAbsDiag.absPath : ""
+        };
+    }
+
     document.getElementById("results-root").addEventListener("click", (ev) => {
+        const scopeBtn = ev.target.closest(".btn-scope-target");
+        if (scopeBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const payload = buildGroupNavPayload(Number(scopeBtn.getAttribute("data-li")));
+            if (payload) {
+                vscode.postMessage(Object.assign({ type: "scopeToGroup" }, payload));
+            }
+            return;
+        }
         const openBtn = ev.target.closest(".btn-open-target");
         if (openBtn) {
             ev.preventDefault();
@@ -1381,21 +1473,9 @@ function buildAuditReportHtml(report) {
                 scrollLockUntil = Date.now() + 700;
                 saveUiState();
             }
-            const li = Number(openBtn.getAttribute("data-li"));
-            const lvl = DATA.levels[li];
-            if (lvl) {
-                const sampleRfaDiag = lvl.diagnostics.find((d) => Boolean(d.rfaPath));
-                const sampleAbsDiag = lvl.diagnostics.find((d) => Boolean(d.absPath));
-                vscode.postMessage({
-                    type: "openLevelNav",
-                    level: lvl.level,
-                    mod: DATA.mod,
-                    source: DATA.source,
-                    auditKind: DATA.auditKind,
-                    archives: lvl.archives || [],
-                    sampleRfaPath: sampleRfaDiag ? sampleRfaDiag.rfaPath : "",
-                    sampleAbsPath: sampleAbsDiag ? sampleAbsDiag.absPath : ""
-                });
+            const payload = buildGroupNavPayload(Number(openBtn.getAttribute("data-li")));
+            if (payload) {
+                vscode.postMessage(Object.assign({ type: "openLevelNav" }, payload));
             }
             return;
         }
@@ -1466,6 +1546,21 @@ function buildAuditReportHtml(report) {
     if (clearScopeBtn) {
         clearScopeBtn.addEventListener("click", () => {
             vscode.postMessage({ type: "clearAuditScope" });
+        });
+    }
+    const scopeBanner = document.getElementById("scope-banner");
+    if (scopeBanner && DATA.scope && Array.isArray(DATA.scope.breadcrumbs)) {
+        scopeBanner.addEventListener("click", (ev) => {
+            const crumbBtn = ev.target.closest(".crumb-btn[data-ci]");
+            if (!crumbBtn) return;
+            const ci = Number(crumbBtn.getAttribute("data-ci"));
+            const crumb = DATA.scope.breadcrumbs[ci];
+            if (!crumb) return;
+            if (!crumb.scope) {
+                vscode.postMessage({ type: "clearAuditScope" });
+            } else {
+                vscode.postMessage({ type: "applyAuditScope", scope: crumb.scope });
+            }
         });
     }
     for (const vb of document.querySelectorAll(".view-btn[data-view]")) {
@@ -1550,6 +1645,10 @@ function attachAuditReportPanel(vscode, panel, report, callbacks) {
             await callbacks.clearAuditProblems();
         } else if (msg.type === "clearAuditScope" && callbacks && typeof callbacks.clearAuditScope === "function") {
             await callbacks.clearAuditScope();
+        } else if (msg.type === "applyAuditScope" && callbacks && typeof callbacks.applyAuditScope === "function") {
+            await callbacks.applyAuditScope(msg.scope || null);
+        } else if (msg.type === "scopeToGroup" && callbacks && typeof callbacks.scopeToGroup === "function") {
+            await callbacks.scopeToGroup(msg);
         } else if (msg.type === "exportMarkdown" && callbacks && typeof callbacks.exportMarkdown === "function") {
             await callbacks.exportMarkdown();
         }

@@ -390,9 +390,14 @@ describe("audit_report webview HTML & scope/file-type filters", () => {
             total_errors: 1,
             total_warnings: 1,
             scope: {
-                kind: "folder",
-                label: "standardmesh",
-                detail: "2 finding(s) in scope · Full mod has 10 error(s), 20 warning(s)"
+                kind: "file",
+                label: "landspeeder_m1.sm",
+                detail: "2 finding(s) in scope · Full mod: 10 err, 20 warn",
+                breadcrumbs: [
+                    { label: "GCMod (Full Mod)", scope: null },
+                    { label: "StandardMesh", scope: { kind: "folder", label: "StandardMesh", absPath: "C:/mods/GCMod/StandardMesh" } },
+                    { label: "landspeeder_m1.sm", scope: { kind: "file", label: "landspeeder_m1.sm", absPath: "C:/mods/GCMod/StandardMesh/landspeeder_m1.sm" } }
+                ]
             },
             results: [
                 {
@@ -423,13 +428,19 @@ describe("audit_report webview HTML & scope/file-type filters", () => {
         };
 
         const viewData = prepareAuditViewData(sampleReport);
-        assert.equal(viewData.scope.kind, "folder");
-        assert.equal(viewData.scope.label, "standardmesh");
+        assert.equal(viewData.scope.kind, "file");
+        assert.equal(viewData.scope.label, "landspeeder_m1.sm");
+        assert.equal(viewData.scope.breadcrumbs.length, 3);
 
         const html = buildAuditReportHtml(sampleReport);
-        assert.match(html, /Scoped to Folder \/ Archive/);
+        assert.match(html, /class="scope-breadcrumbs"/);
+        assert.match(html, /data-ci="0"[^>]*>GCMod \(Full Mod\)<\/button>/);
+        assert.match(html, /data-ci="1"[^>]*>StandardMesh<\/button>/);
+        assert.match(html, /class="crumb-current">landspeeder_m1\.sm<\/span>/);
         assert.match(html, /id="btn-clear-scope"/);
         assert.match(html, /id="ext-filter-row"/);
+        assert.match(html, /btn-scope-target/);
+        assert.match(html, /Files &#8599;/);
         assert.match(html, /Open \.sm mesh in 3D Studio/);
 
         const scriptMatch = html.match(/<script nonce="[a-f0-9]+">([\s\S]*?)<\/script>/);
