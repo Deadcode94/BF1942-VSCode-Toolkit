@@ -917,9 +917,20 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         return Number(v.toFixed(2)).toString();
     }
 
+    function formatLayerTag(layer, includeModName) {
+        if (layer === "DISK") {
+            return includeModName ? (DATA.modName + " · Unpacked") : "Unpacked";
+        }
+        if (layer && layer.startsWith("MOD:")) {
+            const mn = layer.slice(4);
+            return includeModName ? (mn + " · Packed") : mn;
+        }
+        return layer || "BF1942";
+    }
+
     function layerTooltip(layer) {
-        if (layer === "DISK") return "Loaded from unpacked local disk files (highest-priority override over .rfa archives)";
-        if (layer && layer !== "BF1942") return "Overridden by active mod archive (" + layer + ")";
+        if (layer === "DISK") return DATA.modName + " — unpacked local files (highest-priority override over .rfa archives)";
+        if (layer && layer !== "BF1942") return "Overridden by packed mod archive (" + layer.replace(/^MOD:/, "") + ")";
         return "Vanilla base BF1942 Game.rfa";
     }
 
@@ -1065,7 +1076,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
 
             if (overrideCount > 0) {
                 const lSel = document.createElement("select");
-                lSel.innerHTML = '<option value="all">All Layers (Vanilla + Mod)</option><option value="overrides">Mod / Disk Overrides Only (' + overrideCount + ')</option>';
+                lSel.innerHTML = '<option value="all">All Layers (Vanilla + Mod)</option><option value="overrides">Mod / Unpacked Overrides Only (' + overrideCount + ')</option>';
                 lSel.value = layerFilter;
                 lSel.addEventListener("change", () => { layerFilter = lSel.value; renderExplorer(); });
                 filterBar.appendChild(lSel);
@@ -1169,7 +1180,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             tdId.className = "mono";
             tdId.style.whiteSpace = "nowrap";
             tdId.innerHTML = '<strong>#' + m.id + '</strong>' +
-                (m._isOverride ? (' <span class="tag tag-mod" title="' + escapeStr(layerTooltip(m.layer)) + '">' + escapeStr(m.layer) + '</span>') : '');
+                (m._isOverride ? (' <span class="tag tag-mod" title="' + escapeStr(layerTooltip(m.layer)) + '">' + escapeStr(formatLayerTag(m.layer, false)) + '</span>') : '');
 
             // Name + role + alias badge (only when attGroup/defGroup differs!)
             const tdName = document.createElement("td");
@@ -1315,7 +1326,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             '<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px;align-items:center">' +
             '<span class="tag ' + rm.cls + '">' + rm.label + '</span>' +
             (m._isOverride
-                ? ('<span class="tag tag-mod" title="' + escapeStr(layerTooltip(m.layer)) + '">' + escapeStr(m.layer) + '</span>')
+                ? ('<span class="tag tag-mod" title="' + escapeStr(layerTooltip(m.layer)) + '">' + escapeStr(formatLayerTag(m.layer, true)) + '</span>')
                 : '<span class="tag tag-role" title="' + escapeStr(layerTooltip("BF1942")) + '">BF1942</span>') +
             (m._sound ? ('<span class="tag tag-sound" title="Soldier footstep sound from Soldiers/Common/Sounds/MaterialToSound.con (walking/running/prone)">Footstep: ' + escapeStr(m._sound) + '</span>') : '') +
             '</div>';
@@ -1438,7 +1449,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
                 for (const s of m._smMeshes.slice(0, 60)) {
                     const chip = document.createElement("span");
                     chip.className = "user-chip sm-chip";
-                    chip.textContent = s.name + " · COL" + s.colIdx + (s.layer && s.layer !== "BF1942" ? (" [" + s.layer + "]") : "");
+                    chip.textContent = s.name + " · COL" + s.colIdx + (s.layer && s.layer !== "BF1942" ? (" [" + formatLayerTag(s.layer, false) + "]") : "");
                     chip.title = "Open 3D .sm Viewer: " + (s.rfaMember || s.absPath || s.name);
                     chip.addEventListener("click", () => openMesh(s));
                     smBox.appendChild(chip);

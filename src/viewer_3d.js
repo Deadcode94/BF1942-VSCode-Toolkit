@@ -2434,7 +2434,7 @@ function buildUnified3dHtml(scene) {
         const srcBadge = targetMeshes.length === 0
             ? "0 COLs"
             : (isSingleSelfMesh
-                ? (m.isUnpackedSm ? "DISK · Editable" : "RFA · Read-only")
+                ? (m.isUnpackedSm ? "Unpacked · Editable" : "RFA · Read-only")
                 : (targetMeshes.length + " .sm mesh" + (targetMeshes.length === 1 ? "" : "es")));
         colCard.innerHTML = '<div class="card-hdr"><span>' + hdrTitle + '</span><span class="part-tag">' + srcBadge + '</span></div>';
 
