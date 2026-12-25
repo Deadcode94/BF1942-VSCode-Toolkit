@@ -152,4 +152,4 @@ Install the `.vsix` via `Ctrl+Shift+P` → **Extensions: Install from VSIX...**,
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see `LICENSE`.
