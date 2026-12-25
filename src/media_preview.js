@@ -993,13 +993,17 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         }
     }
 
-    function ensurePanel(title, iconName = "tab-media.svg") {
+    function ensurePanel(title, iconName = "tab-media.svg", preferActive = false) {
         const iconUri = vscode.Uri.file(path.resolve(__dirname, "..", "icons", iconName));
         if (previewPanel && !panelDisposed) {
             try {
                 previewPanel.title = title;
                 previewPanel.iconPath = iconUri;
-                previewPanel.reveal(vscode.ViewColumn.Beside, true);
+                if (preferActive) {
+                    previewPanel.reveal(previewPanel.viewColumn || vscode.ViewColumn.Active, false);
+                } else {
+                    previewPanel.reveal(previewPanel.viewColumn || vscode.ViewColumn.Beside, true);
+                }
                 return previewPanel;
             } catch (_err) {
                 previewPanel = null;
@@ -1009,7 +1013,9 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         previewPanel = vscode.window.createWebviewPanel(
             "bf1942.mediaPreview",
             title,
-            { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+            preferActive
+                ? { viewColumn: vscode.ViewColumn.Active, preserveFocus: false }
+                : { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
             { enableScripts: true, retainContextWhenHidden: true }
         );
         panelDisposed = false;
@@ -1197,7 +1203,7 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
             : (payload.sscTitle && Array.isArray(payload.playlist) && payload.playlist.length > 1
                 ? `Audio: ${payload.sscTitle} (${fileName})`
                 : `Preview: ${fileName}`);
-        const panel = ensurePanel(tabTitle, isMesh ? "lang-sm.svg" : "tab-media.svg");
+        const panel = ensurePanel(tabTitle, isMesh ? "lang-sm.svg" : "tab-media.svg", isMesh);
         safeSetHtml(panel, mySeq, buildLoadingHtml(fileName, isMesh ? "Parsing 3D mesh & resolving materials..." : "Loading asset..."));
 
         let raw = null;

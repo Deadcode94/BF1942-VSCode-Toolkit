@@ -303,6 +303,8 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
     let rfaLevelDiagStats = new Map();
     let rfaArchDiagStats = new Map();
     let rfaFolderDiagStats = new Map();
+    let diskFileDiags = new Map();
+    let rfaFileDiags = new Map();
     let diagRefreshTimer = null;
     let outlineRefreshTimer = null;
 
@@ -369,6 +371,15 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         const nextLvl = new Map();
         const nextArch = new Map();
         const nextRfaDir = new Map();
+        const nextDiskFiles = new Map();
+        const nextRfaFiles = new Map();
+
+        const pushFileDiag = (map, key, item) => {
+            if (!key) return;
+            let list = map.get(key);
+            if (!list) { list = []; map.set(key, list); }
+            list.push(item);
+        };
 
         // When a full-mod validation / audit is active, roll up from allModDiagnostics so Mod Browser
         // keeps accurate counts for ALL levels even when the bottom Problems panel is filtered to 1 level,
@@ -380,14 +391,26 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 const sev = String(d.severity || "").toUpperCase();
                 const errs = sev === "ERROR" ? 1 : 0;
                 const warns = sev === "WARN" ? 1 : 0;
-                if (errs === 0 && warns === 0) continue;
                 const rfaPath = String(d.rfa_path || d.rfaPath || "");
                 const rfaMember = String(d.rfa_member || d.rfaMember || "");
                 const absPath = String(d.abs_path || d.absPath || "");
+                const rec = {
+                    sev: sev || "WARN",
+                    line: Number(d.line) || 1,
+                    code: String(d.code || "BF42"),
+                    msg: String(d.message || d.code || "BF1942 issue")
+                };
                 if (rfaPath && rfaMember) {
-                    recordRfaPathStat(nextLvl, nextArch, nextRfaDir, rfaPath, rfaMember, errs, warns);
+                    const rfKey = `${path.resolve(rfaPath).toLowerCase()}::${rfaMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`;
+                    pushFileDiag(nextRfaFiles, rfKey, rec);
+                    if (errs > 0 || warns > 0) {
+                        recordRfaPathStat(nextLvl, nextArch, nextRfaDir, rfaPath, rfaMember, errs, warns);
+                    }
                 } else if (absPath) {
-                    recordDiskPathStat(nextDisk, absPath, errs, warns);
+                    pushFileDiag(nextDiskFiles, path.resolve(absPath).toLowerCase(), rec);
+                    if (errs > 0 || warns > 0) {
+                        recordDiskPathStat(nextDisk, absPath, errs, warns);
+                    }
                 }
             }
         } else {
@@ -403,19 +426,29 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                     if (d.severity === vscode.DiagnosticSeverity.Error) errs++;
                     else if (d.severity === vscode.DiagnosticSeverity.Warning) warns++;
                 }
-                if (errs === 0 && warns === 0) continue;
                 const prev = perUri.get(key);
-                if (!prev || (errs + warns) > (prev.errs + prev.warns)) {
-                    perUri.set(key, { uri, errs, warns });
+                if (!prev || list.length > prev.list.length) {
+                    perUri.set(key, { uri, list, errs, warns });
                 }
             }
-            for (const { uri, errs, warns } of perUri.values()) {
+            for (const { uri, list, errs, warns } of perUri.values()) {
+                const mapped = list.map((d) => ({
+                    sev: d.severity === vscode.DiagnosticSeverity.Error ? "ERROR"
+                        : (d.severity === vscode.DiagnosticSeverity.Warning ? "WARN" : "INFO"),
+                    line: (d.range && d.range.start ? d.range.start.line + 1 : 1),
+                    code: typeof d.code === "object" && d.code ? String(d.code.value || "BF42") : String(d.code || "BF42"),
+                    msg: String(d.message || "BF1942 issue")
+                }));
                 if (uri.scheme === "file") {
-                    recordDiskPathStat(nextDisk, uri.fsPath, errs, warns);
+                    const fk = path.resolve(uri.fsPath).toLowerCase();
+                    for (const item of mapped) pushFileDiag(nextDiskFiles, fk, item);
+                    if (errs > 0 || warns > 0) recordDiskPathStat(nextDisk, uri.fsPath, errs, warns);
                 } else if (uri.scheme === RFA_URI_SCHEME) {
                     const parsed = parseRfaUriQuery(uri.query);
                     if (parsed && parsed.rfaPath) {
-                        recordRfaPathStat(nextLvl, nextArch, nextRfaDir, parsed.rfaPath, parsed.rfaMember || "", errs, warns);
+                        const rfKey = `${path.resolve(parsed.rfaPath).toLowerCase()}::${String(parsed.rfaMember || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`;
+                        for (const item of mapped) pushFileDiag(nextRfaFiles, rfKey, item);
+                        if (errs > 0 || warns > 0) recordRfaPathStat(nextLvl, nextArch, nextRfaDir, parsed.rfaPath, parsed.rfaMember || "", errs, warns);
                     }
                 }
             }
@@ -425,6 +458,40 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         rfaLevelDiagStats = nextLvl;
         rfaArchDiagStats = nextArch;
         rfaFolderDiagStats = nextRfaDir;
+        diskFileDiags = nextDiskFiles;
+        rfaFileDiags = nextRfaFiles;
+    }
+
+    function buildFileDiagTooltip(headerLine, diags) {
+        if (!Array.isArray(diags) || diags.length === 0) return headerLine;
+        const md = new vscode.MarkdownString("", true);
+        md.supportThemeIcons = true;
+        md.appendMarkdown(`**${headerLine}**\n\n`);
+        const maxShow = 8;
+        for (const d of diags.slice(0, maxShow)) {
+            const icon = d.sev === "ERROR" ? "$(error)" : (d.sev === "WARN" ? "$(warning)" : "$(info)");
+            const ln = d.line > 1 ? `L${d.line} ` : "";
+            md.appendMarkdown(`${icon} ${ln}\`${d.code}\` — ${d.msg}\n\n`);
+        }
+        if (diags.length > maxShow) {
+            md.appendMarkdown(`*+${diags.length - maxShow} more — right-click → Filter Problems to This File*`);
+        } else {
+            md.appendMarkdown(`*Right-click → Filter Problems to This File to isolate in Problems*`);
+        }
+        return md;
+    }
+
+    function summarizeFileDiags(diags) {
+        if (!Array.isArray(diags) || diags.length === 0) return "";
+        let e = 0, w = 0;
+        for (const d of diags) {
+            if (d.sev === "ERROR") e++;
+            else if (d.sev === "WARN") w++;
+        }
+        const parts = [];
+        if (e > 0) parts.push(`${e} err`);
+        if (w > 0) parts.push(`${w} warn`);
+        return parts.join(", ");
     }
 
     function getRollupLookup(node) {
@@ -857,14 +924,23 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             item.id = node.id;
             item.label = node.label;
             item.contextValue = "diskFile";
+            const fileDiags = diskFileDiags.get(path.resolve(node.fsPath).toLowerCase()) || [];
+            if (fileDiags.length > 0) {
+                item.tooltip = buildFileDiagTooltip(node.label, fileDiags);
+                const sum = summarizeFileDiags(fileDiags);
+                if (sum) item.description = sum;
+            }
             const customIcon = getCustomBfFileIconUri(vscode, node.fsPath);
             if (customIcon) item.iconPath = customIcon;
-            if (isPreviewableMedia(node.fsPath)) {
+            if (isMeshPath(node.fsPath)) {
+                // Open unpacked .sm files via our registered CustomReadonlyEditor directly in the normal central view tab!
+                item.command = { command: "vscode.open", title: "Open 3D Mesh", arguments: [uri] };
+            } else if (isPreviewableMedia(node.fsPath)) {
                 item.command = {
                     command: "bf1942.previewAsset",
-                    title: isMeshPath(node.fsPath) ? "Preview 3D Mesh" : "Preview Media",
+                    title: "Preview Media",
                     arguments: [{
-                        kind: isMeshPath(node.fsPath) ? "mesh" : (isAudioPath(node.fsPath) ? "audio" : "image"),
+                        kind: isAudioPath(node.fsPath) ? "audio" : "image",
                         absPath: node.fsPath,
                         rfaPath: "",
                         rfaMember: "",
@@ -890,8 +966,17 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                 : new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
             item.id = node.id;
             item.label = node.label;
-            item.description = node.description || "";
-            item.tooltip = `${node.rfaName} :: ${node.rawPath}`;
+            const rfKey = (node.rfaPath && node.rawPath)
+                ? `${path.resolve(node.rfaPath).toLowerCase()}::${String(node.rawPath).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`
+                : "";
+            const fileDiags = rfKey ? (rfaFileDiags.get(rfKey) || []) : [];
+            const diagSum = summarizeFileDiags(fileDiags);
+            item.description = diagSum
+                ? (node.description ? `${node.description} · ${diagSum}` : diagSum)
+                : (node.description || "");
+            item.tooltip = fileDiags.length > 0
+                ? buildFileDiagTooltip(`${node.rfaName} :: ${node.rawPath}`, fileDiags)
+                : `${node.rfaName} :: ${node.rawPath}`;
             item.contextValue = "rfaFile";
             const isText = isTextMemberPath(node.rawPath);
             const isMedia = !isText && isPreviewableMedia(node.rawPath);
@@ -1788,6 +1873,24 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             await vfsCtrl.filterProblemsToLevel({ levelName: node.levelName, levelRfa: node.topRfaPath, modName: node.modName });
         }
     });
+    const subExplorerFilterTarget = vscode.commands.registerCommand("bf1942.explorerFilterTargetProblems", async (node) => {
+        if (!node || typeof vfsCtrl.filterProblemsToTarget !== "function") return;
+        if (node.kind === "diskFile" && node.fsPath) {
+            await vfsCtrl.filterProblemsToTarget({ kind: "file", label: node.label || path.basename(node.fsPath), absPath: node.fsPath });
+        } else if (node.kind === "rfaFile" && node.rfaPath && node.rawPath) {
+            await vfsCtrl.filterProblemsToTarget({ kind: "file", label: node.label || path.posix.basename(node.rawPath), rfaPath: node.rfaPath, rfaMember: node.rawPath });
+        } else if ((node.kind === "diskFolder" || node.kind === "unpackedModFolder") && node.fsPath) {
+            await vfsCtrl.filterProblemsToTarget({ kind: "folder", label: node.label || path.basename(node.fsPath), absPath: node.fsPath });
+        } else if (node.kind === "packedArchive" && (node.rfaPaths || node.rfaPath)) {
+            const paths = Array.isArray(node.rfaPaths) && node.rfaPaths.length > 0 ? node.rfaPaths : [node.rfaPath];
+            await vfsCtrl.filterProblemsToTarget({ kind: "folder", label: node.label || path.basename(paths[0]), rfaPaths: paths, rfaPrefix: "" });
+        } else if (node.kind === "rfaFolder" && node.vNode && node.meta) {
+            const rfaPaths = node.meta.defaultRfaPath ? [node.meta.defaultRfaPath] : [];
+            if (rfaPaths.length > 0) {
+                await vfsCtrl.filterProblemsToTarget({ kind: "folder", label: node.label || node.vNode.fullPath, rfaPaths, rfaPrefix: node.vNode.fullPath || "" });
+            }
+        }
+    });
     const subOpenNodeVfs = vscode.commands.registerCommand("bf1942.explorerOpenVfs", async (node) => {
         if (!node) return;
         if (node.kind === "packedLevel") {
@@ -1932,7 +2035,7 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         subExplorerDiagDeco, subDiagWatcher, subCtx, subActiveEd, subTextEdit,
         subSelectTarget, subSelectLevel, subRefresh, subReveal, subJumpOutline,
         subActiveLevelCheck, subActiveLevelFilter, subActiveLevelOpenVfs, subActiveLevelRevealFolder,
-        subExplorerFilterLevel, subOpenNodeVfs, subInspectArchiveLayer, subCheckNode, subRevealFolder
+        subExplorerFilterLevel, subExplorerFilterTarget, subOpenNodeVfs, subInspectArchiveLayer, subCheckNode, subRevealFolder
     );
 
     return { refresh, revealActiveFile: revealActiveFileCommand };

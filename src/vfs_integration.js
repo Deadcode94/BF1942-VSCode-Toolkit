@@ -2488,7 +2488,7 @@ function createVfsController(vscode, context) {
 
     function notifyContextIfChanged() {
         const cfg = getEffectiveConfig();
-        const scopeTag = state.problemsScope ? `${state.problemsScope.levelName || ""}` : "";
+        const scopeTag = state.problemsScope ? `${state.problemsScope.key || state.problemsScope.levelName || ""}` : "";
         const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${state.currentLevelDir || ""}::${state.currentLevelName || ""}::${state.currentLevelRfa || ""}::${cfg.gameInstallPath || ""}::${state.modValidationStale ? "1" : "0"}::${scopeTag}`;
         if (sig !== lastEmittedContextSig) {
             lastEmittedContextSig = sig;
@@ -2538,7 +2538,7 @@ function createVfsController(vscode, context) {
         } else if (state.currentLevelName) {
             envLabel = `${state.activeMod} · ${state.currentLevelName}`;
         }
-        statusBarItem.text = `$(layers) BF1942: ${envLabel}${badge}`;
+        statusBarItem.text = `$(layers) BF1942: ${envLabel}${badge}${state.problemsScope ? ` $(filter)${state.problemsScope.label || state.problemsScope.levelName || ""}` : ""}`;
         const storageSum = packerHooks && typeof packerHooks.getStorageStatusSummary === "function"
             ? packerHooks.getStorageStatusSummary()
             : null;
@@ -2751,11 +2751,43 @@ function createVfsController(vscode, context) {
 
     function diagnosticMatchesLevelScope(d, scope) {
         if (!d || !scope) return true;
-        const lvlLow = String(scope.levelName || "").toLowerCase();
-        const dirNorm = scope.levelDir ? (path.resolve(scope.levelDir).toLowerCase() + path.sep) : "";
         const abs = String(d.abs_path || d.absPath || "");
         const rfa = String(d.rfa_path || d.rfaPath || "");
-        const mem = String(d.rfa_member || d.rfaMember || "").replace(/\\/g, "/").toLowerCase();
+        const mem = String(d.rfa_member || d.rfaMember || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+
+        if (scope.kind === "file") {
+            if (scope.absPath && abs) {
+                return path.resolve(abs).toLowerCase() === path.resolve(scope.absPath).toLowerCase();
+            }
+            if (scope.rfaPath && scope.rfaMember && rfa && mem) {
+                const wantRfa = path.resolve(scope.rfaPath).toLowerCase();
+                const wantMem = String(scope.rfaMember).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+                return path.resolve(rfa).toLowerCase() === wantRfa && mem === wantMem;
+            }
+            return false;
+        }
+
+        if (scope.kind === "folder") {
+            if (scope.absPath && abs) {
+                const dirLow = path.resolve(scope.absPath).toLowerCase();
+                const absLow = path.resolve(abs).toLowerCase();
+                return absLow === dirLow || absLow.startsWith(dirLow + path.sep);
+            }
+            if (Array.isArray(scope.rfaPaths) && scope.rfaPaths.length > 0 && rfa) {
+                const rfaLow = path.resolve(rfa).toLowerCase();
+                const inRfa = scope.rfaPaths.some((p) => path.resolve(p).toLowerCase() === rfaLow);
+                if (!inRfa) return false;
+                if (scope.rfaPrefix) {
+                    const pref = String(scope.rfaPrefix).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase();
+                    if (pref && !(mem === pref || mem.startsWith(pref + "/"))) return false;
+                }
+                return true;
+            }
+            return false;
+        }
+
+        const lvlLow = String(scope.levelName || "").toLowerCase();
+        const dirNorm = scope.levelDir ? (path.resolve(scope.levelDir).toLowerCase() + path.sep) : "";
 
         if (dirNorm && abs) {
             const absLow = path.resolve(abs).toLowerCase();
@@ -2857,6 +2889,74 @@ function createVfsController(vscode, context) {
         syncAuditProblemsContext();
         updateStatusBar();
         vscode.window.showInformationMessage("BF1942: Cleared pinned Audit Problems.");
+    }
+
+    function clearProblemsScopeCommand() {
+        if (!state.problemsScope) return;
+        state.problemsScope = null;
+        const res = renderAuditCollectionFromState();
+        vscode.window.showInformationMessage(`BF1942 Problems: Filter cleared — showing all ${res.diagCount} finding(s) across ${res.fileCount} file(s).`);
+    }
+
+    async function filterProblemsToTargetCommand(target = null) {
+        let resolved = target;
+        if (!resolved || typeof resolved !== "object") {
+            const activeDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
+            if (!activeDoc) {
+                vscode.window.showInformationMessage("BF1942: Open a file or right-click a file/folder in the BF1942 Files view to filter Problems.");
+                return;
+            }
+            if (activeDoc.uri.scheme === "file") {
+                resolved = { kind: "file", label: path.basename(activeDoc.uri.fsPath), absPath: activeDoc.uri.fsPath };
+            } else if (activeDoc.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUriQuery(activeDoc.uri.query);
+                if (parsed && parsed.rfaPath && parsed.rfaMember) {
+                    resolved = {
+                        kind: "file",
+                        label: path.posix.basename(String(parsed.rfaMember).replace(/\\/g, "/")),
+                        rfaPath: parsed.rfaPath,
+                        rfaMember: parsed.rfaMember
+                    };
+                }
+            }
+        }
+        if (!resolved) return;
+
+        const key = resolved.kind === "file"
+            ? (resolved.absPath ? `file::${path.resolve(resolved.absPath).toLowerCase()}` : `rfafile::${path.resolve(resolved.rfaPath || "").toLowerCase()}::${String(resolved.rfaMember || "").toLowerCase()}`)
+            : (resolved.absPath ? `dir::${path.resolve(resolved.absPath).toLowerCase()}` : `rfadir::${(resolved.rfaPaths || []).map((p) => path.resolve(p).toLowerCase()).join("|")}::${String(resolved.rfaPrefix || "").toLowerCase()}`);
+
+        if (!Array.isArray(state.allModDiagnostics) || state.allModDiagnostics.length === 0) {
+            if (resolved.kind === "file" && resolved.absPath && /\.(?:con|inc|ssc|rs)$/i.test(resolved.absPath)) {
+                try {
+                    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(resolved.absPath));
+                    await runCheck(doc, { silent: false });
+                    await vscode.commands.executeCommand("workbench.actions.view.problems");
+                    return;
+                } catch (_e) { /* fall through */ }
+            }
+            const pick = await vscode.window.showInformationMessage(
+                `BF1942: No mod-wide findings are loaded yet to filter for '${resolved.label || "target"}'. Run 'Validate Entire Mod' first?`,
+                "Validate Entire Mod"
+            );
+            if (pick === "Validate Entire Mod") {
+                await validateModCommand();
+            }
+            return;
+        }
+
+        // Toggle off if already filtered to this exact target
+        if (state.problemsScope && state.problemsScope.key === key) {
+            clearProblemsScopeCommand();
+            return;
+        }
+
+        state.problemsScope = Object.assign({}, resolved, { key });
+        const res = renderAuditCollectionFromState();
+        await vscode.commands.executeCommand("workbench.actions.view.problems");
+        vscode.window.showInformationMessage(
+            `BF1942 Problems: Filtered to '${resolved.label}' (${res.diagCount} finding(s) in ${res.fileCount} file(s)). Use 'Clear Problems Filter' to show all.`
+        );
     }
 
     async function filterProblemsToLevelCommand(explicitScope = null) {
@@ -6656,6 +6756,8 @@ function createVfsController(vscode, context) {
     const subCmdAudit = vscode.commands.registerCommand("bf1942.auditModLevels", auditModLevelsCommand);
     const subCmdValidateMod = vscode.commands.registerCommand("bf1942.validateMod", validateModCommand);
     const subCmdFilterProblems = vscode.commands.registerCommand("bf1942.filterProblemsByLevel", (arg) => filterProblemsToLevelCommand(arg || null));
+    const subCmdFilterProblemsFile = vscode.commands.registerCommand("bf1942.filterProblemsToFile", (t) => filterProblemsToTargetCommand(t));
+    const subCmdClearProblemsScope = vscode.commands.registerCommand("bf1942.clearProblemsScope", clearProblemsScopeCommand);
     const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
     const subCmdInspectEntity = vscode.commands.registerCommand("bf1942.inspectEntity", inspectEntityCommand);
@@ -7587,7 +7689,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
@@ -7683,6 +7785,8 @@ function createVfsController(vscode, context) {
         getProblemsScope: () => state.problemsScope,
         getAllModDiagnostics: () => state.allModDiagnostics,
         filterProblemsToLevel: filterProblemsToLevelCommand,
+        filterProblemsToTarget: filterProblemsToTargetCommand,
+        clearProblemsScope: clearProblemsScopeCommand,
         getSymbols: () => state.symbols,
         async ensureSymbolsForDocument(document, token) {
             if (!document) return;
