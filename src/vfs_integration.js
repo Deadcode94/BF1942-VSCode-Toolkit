@@ -7,7 +7,8 @@ const { showAuditReportPanel, attachAuditReportPanel } = require("./audit_report
 const { createConfigPanelController } = require("./config_panel");
 const { createMediaPreviewController } = require("./media_preview");
 const { createSymbolsBrowserController } = require("./symbols_browser");
-const { parseStandardMesh, parseRsMaterials, parseMaterialManagerDefine } = require("./sm_parser");
+const { parseStandardMesh, parseRsMaterials, parseMaterialManagerDefine, patchRsSubshaderText, patchSmCollisionMatIds } = require("./sm_parser");
+const { findParentPcosForAsset } = require("./viewer_3d");
 const { parseMaterialManagerVfs, buildMaterialMatrixHtml } = require("./material_matrix");
 const { decodeImageToPng } = require("./asset_decoder");
 const {
@@ -4147,7 +4148,7 @@ function createVfsController(vscode, context) {
                 "bf1942.entityAssembly",
                 title,
                 { viewColumn: vscode.ViewColumn.Beside, preserveFocus: Boolean(options.preserveFocus) },
-                { enableScripts: true, retainContextWhenHidden: false }
+                { enableScripts: true, retainContextWhenHidden: true }
             );
             assemblyDisposed = false;
             assemblyPanel.iconPath = iconUri;
@@ -4161,8 +4162,62 @@ function createVfsController(vscode, context) {
                 if (!msg || typeof msg !== "object") return;
                 if (msg.type === "openSymbol") {
                     await openAuditLocation(msg, vscode.ViewColumn.Active);
+                } else if (msg.type === "openRs" && msg.rsPayload) {
+                    await openAuditLocation(msg.rsPayload, vscode.ViewColumn.Active);
+                } else if (msg.type === "assembleEntity" && msg.key) {
+                    await openAssembledEntityPreview(msg.key);
                 } else if (msg.type === "openMaterialMatrix") {
                     await openMaterialMatrixCommand({ matId: msg.matId });
+                } else if (msg.type === "saveRsMaterial") {
+                    const postResult = (res) => {
+                        if (assemblyPanel && !assemblyDisposed) assemblyPanel.webview.postMessage(res);
+                    };
+                    const rp = msg.rsPayload;
+                    if (!rp || !rp.absPath || rp.rfaPath) {
+                        postResult({ type: "saveRsResult", ok: false, subshaderName: msg.subshaderName, error: "Companion .rs file is inside a packed .rfa (read-only)." });
+                    } else {
+                        try {
+                            const uri = vscode.Uri.file(rp.absPath);
+                            const doc = await vscode.workspace.openTextDocument(uri);
+                            const r = patchRsSubshaderText(doc.getText(), msg.subshaderName, msg.updates);
+                            if (!r.ok) {
+                                postResult({ type: "saveRsResult", ok: false, subshaderName: msg.subshaderName, error: r.error || "Failed to patch .rs." });
+                            } else {
+                                const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
+                                const edit = new vscode.WorkspaceEdit();
+                                edit.replace(uri, fullRange, r.text);
+                                if (await vscode.workspace.applyEdit(edit)) {
+                                    await doc.save();
+                                    postResult({ type: "saveRsResult", ok: true, subshaderName: msg.subshaderName });
+                                } else {
+                                    postResult({ type: "saveRsResult", ok: false, subshaderName: msg.subshaderName, error: "VS Code rejected workspace edit." });
+                                }
+                            }
+                        } catch (err) {
+                            postResult({ type: "saveRsResult", ok: false, subshaderName: msg.subshaderName, error: err && err.message ? err.message : String(err) });
+                        }
+                    }
+                } else if (msg.type === "saveSmColMatIds") {
+                    const postResult = (res) => {
+                        if (assemblyPanel && !assemblyDisposed) assemblyPanel.webview.postMessage(res);
+                    };
+                    const smPath = msg.smAbsPath || "";
+                    if (!smPath || !fs.existsSync(smPath)) {
+                        postResult({ type: "saveSmResult", ok: false, error: "Only unpacked .sm files on disk can be edited." });
+                    } else {
+                        try {
+                            const raw = await fs.promises.readFile(smPath);
+                            const patched = patchSmCollisionMatIds(raw, msg.edits);
+                            if (!patched.ok) {
+                                postResult({ type: "saveSmResult", ok: false, error: patched.error || "Patch failed." });
+                            } else {
+                                await fs.promises.writeFile(smPath, patched.buffer);
+                                postResult({ type: "saveSmResult", ok: true, patchedFaces: patched.patchedFaces });
+                            }
+                        } catch (err) {
+                            postResult({ type: "saveSmResult", ok: false, error: err && err.message ? err.message : String(err) });
+                        }
+                    }
                 } else if (msg.type === "applyConTransform") {
                     const postResult = (res) => {
                         if (assemblyPanel && !assemblyDisposed) assemblyPanel.webview.postMessage(res);
@@ -4396,12 +4451,19 @@ function createVfsController(vscode, context) {
                         layer: info.hit.layer || ""
                     };
                     let rsText = "";
+                    let rsPayload = null;
                     if (info.hit.companionRs) {
                         const rBuf = await readAssetBinaryBytes(info.hit.companionRs);
-                        if (rBuf && rBuf.length > 0) rsText = rBuf.toString("utf8");
+                        if (rBuf && rBuf.length > 0) {
+                            rsText = rBuf.toString("utf8");
+                            rsPayload = info.hit.companionRs;
+                        }
                     } else {
                         const rsRes = await resolveRsForMesh(meshPayload);
-                        if (rsRes && rsRes.text) rsText = rsRes.text;
+                        if (rsRes && rsRes.text) {
+                            rsText = rsRes.text;
+                            rsPayload = rsRes.rsPayload || null;
+                        }
                     }
                     if (!isAlive()) return;
                     if (rsText) {
@@ -4416,7 +4478,14 @@ function createVfsController(vscode, context) {
                             textureQueue.get(texKey).mats.push(mat);
                         }
                     }
-                    loadedMeshes[meshId] = { name: info.name, meshData: parsed, rsMaterials };
+                    loadedMeshes[meshId] = {
+                        name: info.name,
+                        meshData: parsed,
+                        rsMaterials,
+                        smAbsPath: (info.hit.absPath && !info.hit.rfaPath) ? info.hit.absPath : "",
+                        rsPayload,
+                        smPayload: meshPayload
+                    };
                 } catch (_e) { /* skip unreadable .sm */ }
             }
         });
@@ -4501,6 +4570,7 @@ function createVfsController(vscode, context) {
 
         const collisionMaterials = await resolveCollisionMaterials();
         if (!isAlive()) return;
+        const parentPcos = findParentPcosForAsset(syms, { templateKey: keyLow });
 
         setHtml(buildAssembledEntityHtml({
             rootName: rootRec.n || symKey,
@@ -4512,6 +4582,7 @@ function createVfsController(vscode, context) {
             meshes: loadedMeshes,
             textures: decodedTextures,
             collisionMaterials,
+            parentPcos,
             parts: cleanParts
         }));
     }
@@ -7263,7 +7334,8 @@ function createVfsController(vscode, context) {
     const mediaPreview = createMediaPreviewController(vscode, readAssetBinaryBytes, {
         resolveRsForMesh,
         resolveTextureForRs,
-        resolveCollisionMaterials
+        resolveCollisionMaterials,
+        findParentPcos: (meshName) => findParentPcosForAsset(state.symbols, { meshStem: meshName })
     });
     const subSmCustomEditor = mediaPreview.registerSmCustomEditor();
     async function collectSscPlaylistForDocument(document, clickedHint = null) {

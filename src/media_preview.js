@@ -1010,7 +1010,7 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
             "bf1942.mediaPreview",
             title,
             { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
-            { enableScripts: true, retainContextWhenHidden: false }
+            { enableScripts: true, retainContextWhenHidden: true }
         );
         panelDisposed = false;
         previewPanel.iconPath = iconUri;
@@ -1023,8 +1023,11 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         });
         previewPanel.webview.onDidReceiveMessage(async (msg) => {
             if (!msg || !currentPayload) return;
-            if (msg.type === "openRs" && currentRsPayload) {
-                await vscode.commands.executeCommand("bf1942.openRfaLink", currentRsPayload);
+            if (msg.type === "openRs") {
+                const targetRs = msg.rsPayload || currentRsPayload;
+                if (targetRs) await vscode.commands.executeCommand("bf1942.openRfaLink", targetRs);
+            } else if (msg.type === "assembleEntity" && msg.key) {
+                await vscode.commands.executeCommand("bf1942.assembleEntity3D", msg.key);
             } else if (msg.type === "locate" && currentPayload.rfaPath) {
                 const targetName = path.posix.basename(String(currentPayload.rfaMember || currentPayload.relPath || "").replace(/\\/g, "/")).toLowerCase();
                 await vscode.commands.executeCommand("bf1942.openVfsFolder", {
@@ -1039,11 +1042,11 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
             } else if (msg.type === "openMaterialMatrix") {
                 await vscode.commands.executeCommand("bf1942.openMaterialMatrix", { matId: msg.matId });
             } else if (msg.type === "saveRsMaterial") {
-                await applyRsMaterialSave(currentRsPayload, msg, (p) => {
+                await applyRsMaterialSave(msg.rsPayload || currentRsPayload, msg, (p) => {
                     if (previewPanel && !panelDisposed) previewPanel.webview.postMessage(p);
                 });
             } else if (msg.type === "saveSmColMatIds") {
-                const smPath = (currentPayload && currentPayload.absPath && !currentPayload.rfaPath) ? currentPayload.absPath : "";
+                const smPath = msg.smAbsPath || ((currentPayload && currentPayload.absPath && !currentPayload.rfaPath) ? currentPayload.absPath : "");
                 await applySmColMatSave(smPath, msg.edits, (p) => {
                     if (previewPanel && !panelDisposed) previewPanel.webview.postMessage(p);
                 });
@@ -1167,6 +1170,12 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                 rsInfo.collisionMaterials = await meshCompanionHooks.resolveCollisionMaterials();
             } catch (_e) { /* ignore */ }
         }
+        if (meshCompanionHooks && typeof meshCompanionHooks.findParentPcos === "function") {
+            try {
+                const meshName = path.posix.basename(String(payload.rfaMember || payload.relPath || payload.absPath || "").replace(/\\/g, "/"));
+                rsInfo.parentPcos = meshCompanionHooks.findParentPcos(meshName) || [];
+            } catch (_e) { /* ignore */ }
+        }
         if (!checkAlive()) return null;
         return {
             html: buildMeshPreviewHtml(meshData, rsInfo, payload, raw.length),
@@ -1253,16 +1262,19 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                 webviewPanel.onDidDispose(() => { alive = false; });
                 webviewPanel.webview.onDidReceiveMessage(async (msg) => {
                     if (!msg) return;
-                    if (msg.type === "openRs" && rsPayload) {
-                        await vscode.commands.executeCommand("bf1942.openRfaLink", rsPayload);
+                    if (msg.type === "openRs") {
+                        const targetRs = msg.rsPayload || rsPayload;
+                        if (targetRs) await vscode.commands.executeCommand("bf1942.openRfaLink", targetRs);
+                    } else if (msg.type === "assembleEntity" && msg.key) {
+                        await vscode.commands.executeCommand("bf1942.assembleEntity3D", msg.key);
                     } else if (msg.type === "openMaterialMatrix") {
                         await vscode.commands.executeCommand("bf1942.openMaterialMatrix", { matId: msg.matId });
                     } else if (msg.type === "saveRsMaterial") {
-                        await applyRsMaterialSave(rsPayload, msg, (p) => {
+                        await applyRsMaterialSave(msg.rsPayload || rsPayload, msg, (p) => {
                             if (alive) webviewPanel.webview.postMessage(p);
                         });
                     } else if (msg.type === "saveSmColMatIds") {
-                        await applySmColMatSave(absPath, msg.edits, (p) => {
+                        await applySmColMatSave(msg.smAbsPath || absPath, msg.edits, (p) => {
                             if (alive) webviewPanel.webview.postMessage(p);
                         });
                     } else if (msg.type === "selectTrack") {
@@ -1354,7 +1366,7 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
             }
         };
         return vscode.window.registerCustomEditorProvider("bf1942.smPreview", provider, {
-            webviewOptions: { retainContextWhenHidden: false },
+            webviewOptions: { retainContextWhenHidden: true },
             supportsMultipleEditorsPerDocument: false
         });
     }

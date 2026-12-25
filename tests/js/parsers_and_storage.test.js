@@ -7,6 +7,9 @@ const os = require("os");
 const path = require("path");
 
 const smParser = require("../../src/sm_parser");
+const viewer3d = require("../../src/viewer_3d");
+const meshPreview = require("../../src/mesh_preview");
+const entityAsm = require("../../src/entity_assembler_preview");
 const assetDecoder = require("../../src/asset_decoder");
 const backupMgr = require("../../src/backup_manager");
 const opLog = require("../../src/operation_log");
@@ -155,5 +158,87 @@ describe("backup_manager.js & operation_log.js — Two-Tier Backups and Audit Lo
         } finally {
             fs.rmSync(tmp, { recursive: true, force: true });
         }
+    });
+});
+
+describe("viewer_3d.js — Unified 3D Studio & Parent PCO Discovery", () => {
+    it("discovers owning PlayerControlObjects from both .sm mesh stems and child templates", () => {
+        const fakeSymbols = {
+            geometry_templates: {
+                willy_wheel_m1: { m: ["Willy_Wheel_M1"] }
+            },
+            object_templates: {
+                willy: { n: "Willy", t: "PlayerControlObject", g: [], c: [["WillyBody", "addTemplate"]] },
+                willybody: { n: "WillyBody", t: "Bundle", g: [], c: [["WillyWheel", "addTemplate"]] },
+                willywheel: { n: "WillyWheel", t: "Spring", g: ["Willy_Wheel_M1"], c: [] }
+            }
+        };
+        const fromMesh = viewer3d.findParentPcosForAsset(fakeSymbols, { meshStem: "Willy_Wheel_M1.sm" });
+        assert.equal(fromMesh.length, 1);
+        assert.equal(fromMesh[0].name, "Willy");
+        assert.equal(fromMesh[0].isPco, true);
+
+        const fromChild = viewer3d.findParentPcosForAsset(fakeSymbols, { templateKey: "willywheel" });
+        assert.equal(fromChild.length, 1);
+        assert.equal(fromChild[0].key, "willy");
+    });
+
+    it("renders unified 3D Studio HTML cleanly for both single .sm and full Assembly modes", () => {
+        const tinyMesh = {
+            ok: true,
+            version: 10,
+            boundingBox: [-1, 0, -1, 1, 1, 1],
+            center: [0, 0.5, 0],
+            radius: 1.2,
+            dimensions: [2, 1, 2],
+            lods: [{
+                label: "LOD 0",
+                totalVertices: 3,
+                totalTriangles: 1,
+                materials: [{
+                    name: "Mat0",
+                    numVertices: 3,
+                    numTriangles: 1,
+                    positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+                    normals: [0, 0, 1, 0, 0, 1, 0, 0, 1],
+                    uvs: [0, 0, 1, 0, 0, 1],
+                    indices: [0, 1, 2]
+                }]
+            }],
+            shadowLods: [],
+            collisionMeshes: [{
+                numVertices: 3,
+                numTriangles: 1,
+                positions: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+                indices: [0, 1, 2],
+                matIds: [45]
+            }]
+        };
+
+        const singleHtml = meshPreview.buildMeshPreviewHtml(
+            tinyMesh,
+            { materials: {}, textures: {}, collisionMaterials: { 45: { name: "LightArmor" } }, parentPcos: [{ key: "willy", name: "Willy", type: "PlayerControlObject", isPco: true }] },
+            { absPath: "C:\\Dev\\Willy_Hull_M1.sm", relPath: "Willy_Hull_M1.sm" },
+            512
+        );
+        assert.match(singleHtml, /↑ Assemble Willy/);
+        assert.match(singleHtml, /"mode":"single"/);
+        assert.match(singleHtml, /Paint COL Faces/);
+
+        const asmHtml = entityAsm.buildAssembledEntityHtml({
+            rootName: "Willy",
+            rootType: "PlayerControlObject",
+            modName: "bf1942",
+            boundingBox: [-1, 0, -1, 1, 1, 1],
+            center: [0, 0.5, 0],
+            radius: 1.2,
+            meshes: { m0: { name: "Willy_Hull_M1.sm", meshData: tinyMesh, rsMaterials: {}, smAbsPath: "C:\\Dev\\Willy_Hull_M1.sm" } },
+            textures: {},
+            collisionMaterials: { 45: { name: "LightArmor" } },
+            parts: [{ name: "Willy", key: "willy", type: "PlayerControlObject", depth: 0, pos: [0,0,0], rot: [0,0,0], meshId: "m0", meshName: "Willy_Hull_M1.sm", helperKind: "", entryRadius: 0 }]
+        });
+        assert.match(asmHtml, /"mode":"assembly"/);
+        assert.match(asmHtml, /btn-solo/);
+        assert.match(asmHtml, /scrub-lbl/);
     });
 });
