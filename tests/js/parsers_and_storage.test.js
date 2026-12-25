@@ -376,7 +376,7 @@ describe("material_matrix.js — VFS Parsing & Webview Runtime Execution", () =>
 });
 
 describe("audit_report webview HTML & scope/file-type filters", () => {
-    const { prepareAuditViewData, buildAuditReportHtml } = require("../../src/audit_report");
+    const { prepareAuditViewData, buildAuditReportHtml, attachAuditReportPanel } = require("../../src/audit_report");
 
     it("renders scoped banner, file-type filter bar, and syntactically valid inline JS", () => {
         const sampleReport = {
@@ -439,12 +439,40 @@ describe("audit_report webview HTML & scope/file-type filters", () => {
         assert.match(html, /class="crumb-current">landspeeder_m1\.sm<\/span>/);
         assert.match(html, /id="btn-clear-scope"/);
         assert.match(html, /id="ext-filter-row"/);
-        assert.match(html, /btn-scope-target/);
-        assert.match(html, /Files &#8599;/);
+        assert.match(html, /Filter Problems/);
+        assert.match(html, /&#8598; Show Files/);
         assert.match(html, /Open \.sm mesh in 3D Studio/);
 
         const scriptMatch = html.match(/<script nonce="[a-f0-9]+">([\s\S]*?)<\/script>/);
         assert.ok(scriptMatch, "expected inline audit report <script>");
         assert.doesNotThrow(() => new Function(scriptMatch[1]));
+
+        // Regression test: VS Code freezes WebviewPanel objects; re-attaching in-place must never throw
+        let disposedCount = 0;
+        let _title = "";
+        let _iconPath = null;
+        let _html = "";
+        let _options = null;
+        const fakeWebview = Object.freeze({
+            get html() { return _html; },
+            set html(v) { _html = v; },
+            get options() { return _options; },
+            set options(v) { _options = v; },
+            postMessage() {},
+            onDidReceiveMessage() { return { dispose() { disposedCount++; } }; }
+        });
+        const frozenPanel = Object.freeze({
+            get title() { return _title; },
+            set title(v) { _title = v; },
+            get iconPath() { return _iconPath; },
+            set iconPath(v) { _iconPath = v; },
+            get webview() { return fakeWebview; },
+            onDidChangeViewState() { return { dispose() { disposedCount++; } }; }
+        });
+        const fakeVscode = { Uri: { file: (p) => ({ fsPath: p }) } };
+
+        assert.doesNotThrow(() => attachAuditReportPanel(fakeVscode, frozenPanel, sampleReport, {}));
+        assert.doesNotThrow(() => attachAuditReportPanel(fakeVscode, frozenPanel, sampleReport, {}));
+        assert.equal(disposedCount, 2, "previous message + viewState disposables must be disposed on re-attach");
     });
 });

@@ -3,6 +3,9 @@
 const crypto = require("crypto");
 const path = require("path");
 
+// WeakMap avoids mutating VS Code's frozen WebviewPanel objects when re-attaching HTML/listeners in-place.
+const panelDisposables = new WeakMap();
+
 function escapeHtml(text) {
     return String(text || "")
         .replace(/&/g, "&amp;")
@@ -98,7 +101,6 @@ function buildAuditReportHtml(report) {
         : (isModOnly
             ? "Filter by category (e.g. Objects/Vehicles), file, diagnostic code, or message..."
             : "Filter by level, file, diagnostic code (e.g. MISSING_TEMPLATE, BAD_ENVMAP_PREFIX), or message...");
-    const safeJson = JSON.stringify(viewData).replace(/</g, "\\u003c");
     const statCardsHtml = isFullMod
         ? `<div class="stat-card"><div class="stat-label">Mod Scripts</div><div class="stat-val">${viewData.scriptsScanned}</div></div>
         <div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
@@ -124,12 +126,13 @@ function buildAuditReportHtml(report) {
         : "";
     let scopeBannerHtml = "";
     if (viewData.scope) {
-        const crumbs = Array.isArray(viewData.scope.breadcrumbs) && viewData.scope.breadcrumbs.length > 0
-            ? viewData.scope.breadcrumbs
-            : [
+        if (!Array.isArray(viewData.scope.breadcrumbs) || viewData.scope.breadcrumbs.length === 0) {
+            viewData.scope.breadcrumbs = [
                 { label: `${viewData.mod} (Full Mod)`, scope: null },
                 { label: viewData.scope.label, scope: null }
             ];
+        }
+        const crumbs = viewData.scope.breadcrumbs;
         const crumbsHtml = crumbs.map((c, idx) => {
             const isLast = idx === crumbs.length - 1;
             if (isLast) {
@@ -138,7 +141,7 @@ function buildAuditReportHtml(report) {
             const tip = idx === 0
                 ? "Zoom out to the full mod audit report (0ms)"
                 : `Zoom out to '${c.label}' (0ms)`;
-            return `<button class="crumb-btn" data-ci="${idx}" title="${escapeHtml(tip)}">${escapeHtml(c.label)}</button><span class="crumb-sep" aria-hidden="true">&#8250;</span>`;
+            return `<button type="button" class="crumb-btn" data-ci="${idx}" title="${escapeHtml(tip)}">${escapeHtml(c.label)}</button><span class="crumb-sep" aria-hidden="true">&#8250;</span>`;
         }).join("");
         scopeBannerHtml = `<div class="scope-banner" id="scope-banner">
             <div class="scope-banner-left">
@@ -146,9 +149,10 @@ function buildAuditReportHtml(report) {
                 <nav class="scope-breadcrumbs" aria-label="Audit scope hierarchy">${crumbsHtml}</nav>
                 ${viewData.scope.detail ? `<span class="scope-detail">${escapeHtml(viewData.scope.detail)}</span>` : ""}
             </div>
-            <button id="btn-clear-scope" class="btn-scope-reset" title="Zoom all the way out to the full mod audit report (0ms)">Full Mod</button>
+            <button type="button" id="btn-clear-scope" class="btn-scope-reset" title="Zoom all the way out to the full mod audit report (0ms)">Full Mod</button>
         </div>`;
     }
+    const finalSafeJson = JSON.stringify(viewData).replace(/</g, "\\u003c");
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -566,17 +570,20 @@ function buildAuditReportHtml(report) {
     .lvl-counts { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; }
     .btn-scope-target,
     .btn-open-target {
-        padding: 2px 8px;
+        padding: 2px 7px;
         font-size: 11px;
         border-radius: 3px;
         border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.38));
         background: var(--vscode-editorWidget-background, rgba(128,128,128,0.12));
-        color: var(--vscode-textLink-foreground, #3794ff);
         cursor: pointer;
         font-weight: 500;
         flex: 0 0 auto;
+        white-space: nowrap;
     }
     .btn-scope-target {
+        color: var(--vscode-textLink-foreground, #3794ff);
+    }
+    .btn-open-target {
         color: var(--vscode-foreground);
     }
     .btn-scope-target:hover,
@@ -747,7 +754,7 @@ function buildAuditReportHtml(report) {
 <script nonce="${nonce}">
 (function () {
     const vscode = acquireVsCodeApi();
-    const DATA = ${safeJson};
+    const DATA = ${finalSafeJson};
     const scrollWrap = document.getElementById("report-scroll");
     let savedScrollY = 0;
     let scrollSaveTimer = null;
@@ -1284,9 +1291,9 @@ function buildAuditReportHtml(report) {
             const metaInfo = archText ? (archText + " · " + typeSummary) : typeSummary;
             const showFilterBtn = !DATA.scope || DATA.levels.length > 1;
             const filterBtnHtml = showFilterBtn
-                ? '<button class="btn-scope-target" data-li="' + li + '" title="Filter Audit Report to only this area (0ms)">Filter</button>'
+                ? '<button type="button" class="btn-scope-target" data-li="' + li + '" title="Filter this Audit Report to only this area (0ms)">Filter Problems</button>'
                 : '';
-            const filesBtnHtml = '<button class="btn-open-target" data-li="' + li + '" title="Open this level / folder / archive in the BF1942 Files sidebar">Files &#8599;</button>';
+            const filesBtnHtml = '<button type="button" class="btn-open-target" data-li="' + li + '" title="Show this level / folder / archive in the BF1942 Files sidebar">&#8598; Show Files</button>';
 
             blocks.push(
                 '<details class="level-card"' + openAttr + '>' +
@@ -1388,7 +1395,7 @@ function buildAuditReportHtml(report) {
                     const subOpenAttr = autoOpenSub ? " open" : "";
                     const showSubFilter = !DATA.scope || DATA.levels.length > 1;
                     const subFilterBtn = showSubFilter
-                        ? '<button class="btn-scope-target" data-li="' + lRec.li + '" title="Filter Audit Report to only this area (0ms)">Filter</button>'
+                        ? '<button type="button" class="btn-scope-target" data-li="' + lRec.li + '" title="Filter this Audit Report to only this area (0ms)">Filter Problems</button>'
                         : '';
                     bodyHtml +=
                         '<details class="code-subgroup"' + subOpenAttr + '>' +
@@ -1399,7 +1406,7 @@ function buildAuditReportHtml(report) {
                                 '<span class="lvl-counts">' +
                                     renderCountsBadges(lRec.errors, lRec.warnings, lRec.infos) +
                                     subFilterBtn +
-                                    '<button class="btn-open-target" data-li="' + lRec.li + '" title="Open this level / folder / archive in the BF1942 Files sidebar">Files &#8599;</button>' +
+                                    '<button type="button" class="btn-open-target" data-li="' + lRec.li + '" title="Show this level / folder / archive in the BF1942 Files sidebar">&#8598; Show Files</button>' +
                                 '</span>' +
                             '</summary>' +
                             '<div class="sub-rows">' + renderDiagRowsHtml(lRec.items, gk, mixedSev, false) + '</div>' +
@@ -1624,14 +1631,13 @@ function attachAuditReportPanel(vscode, panel, report, callbacks) {
     panel.title = panelTitle;
     panel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-audit.svg"));
     panel.webview.options = { enableScripts: true };
-    if (panel._bf42MsgDisp && typeof panel._bf42MsgDisp.dispose === "function") {
-        panel._bf42MsgDisp.dispose();
-    }
-    if (panel._bf42ViewDisp && typeof panel._bf42ViewDisp.dispose === "function") {
-        panel._bf42ViewDisp.dispose();
+    const prevDisps = panelDisposables.get(panel);
+    if (prevDisps) {
+        if (prevDisps.msgDisp && typeof prevDisps.msgDisp.dispose === "function") prevDisps.msgDisp.dispose();
+        if (prevDisps.viewDisp && typeof prevDisps.viewDisp.dispose === "function") prevDisps.viewDisp.dispose();
     }
     panel.webview.html = buildAuditReportHtml(report);
-    panel._bf42MsgDisp = panel.webview.onDidReceiveMessage(async (msg) => {
+    const msgDisp = panel.webview.onDidReceiveMessage(async (msg) => {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "ready") {
             panel.webview.postMessage({ type: "persistState", state: { report } });
@@ -1653,25 +1659,29 @@ function attachAuditReportPanel(vscode, panel, report, callbacks) {
             await callbacks.exportMarkdown();
         }
     });
-    panel._bf42ViewDisp = panel.onDidChangeViewState((e) => {
+    const viewDisp = panel.onDidChangeViewState((e) => {
         if (!e.webviewPanel.visible) {
             panel.webview.postMessage({ type: "panelHidden" });
         } else {
             panel.webview.postMessage({ type: "restoreScroll" });
         }
     });
+    panelDisposables.set(panel, { msgDisp, viewDisp });
     return panel;
 }
 
 /**
  * Open an interactive Webview panel for a bf42_tool.py audit-levels report.
  */
-function showAuditReportPanel(vscode, report, callbacks) {
+function showAuditReportPanel(vscode, report, callbacksOrFactory) {
     const modName = (report && report.mod) || "bf1942";
     const kind = report && report.audit_kind;
-    const panelTitle = kind === "full-mod"
-        ? `BF1942 Full Mod Audit: ${modName}`
-        : (kind === "mod" ? `BF1942 Mod Audit: ${modName}` : `BF1942 Level Audit: ${modName}`);
+    const scopeLabel = report && report.scope && report.scope.label ? String(report.scope.label) : "";
+    const panelTitle = scopeLabel
+        ? `BF1942 Audit: ${scopeLabel} (${modName})`
+        : (kind === "full-mod"
+            ? `BF1942 Full Mod Audit: ${modName}`
+            : (kind === "mod" ? `BF1942 Mod Audit: ${modName}` : `BF1942 Level Audit: ${modName}`));
     const panel = vscode.window.createWebviewPanel(
         "bf1942.auditReport",
         panelTitle,
@@ -1681,6 +1691,7 @@ function showAuditReportPanel(vscode, report, callbacks) {
             retainContextWhenHidden: true
         }
     );
+    const callbacks = typeof callbacksOrFactory === "function" ? callbacksOrFactory(panel) : callbacksOrFactory;
     return attachAuditReportPanel(vscode, panel, report, callbacks);
 }
 

@@ -2999,6 +2999,18 @@ function createVfsController(vscode, context) {
         };
     }
 
+    function normalizeAuditSourceDir(rawSource) {
+        const s = String(rawSource || "").trim();
+        if (!s) return "";
+        const cleaned = s.replace(/\s+\((?:Unpacked\s+)?Mod:\s*[^)]+\)\s*$/i, "").trim();
+        if (cleaned && fs.existsSync(cleaned)) {
+            try {
+                if (fs.statSync(cleaned).isDirectory()) return path.resolve(cleaned);
+            } catch (_e) { /* ignore */ }
+        }
+        return "";
+    }
+
     function buildAuditBreadcrumbs(basePayload, targetScope) {
         const modName = String((basePayload && basePayload.mod) || state.activeMod || "bf1942");
         const crumbs = [{ label: `${modName} (Full Mod)`, scope: null }];
@@ -3018,7 +3030,7 @@ function createVfsController(vscode, context) {
             const absResolved = path.resolve(targetScope.absPath);
             const absLow = absResolved.toLowerCase();
             let modRoot = null;
-            for (const cand of [basePayload && basePayload.source, state.currentModRoot]) {
+            for (const cand of [state.currentModRoot, normalizeAuditSourceDir(basePayload && basePayload.source)]) {
                 if (!cand || !fs.existsSync(cand)) continue;
                 const rootRes = path.resolve(cand);
                 const rootLow = rootRes.toLowerCase();
@@ -3214,15 +3226,14 @@ function createVfsController(vscode, context) {
                 attachAuditReportPanel(vscode, targetPanel, payload, makeAuditReportCallbacks(payload, targetPanel));
                 targetPanel.reveal(vscode.ViewColumn.Active);
                 return targetPanel;
-            } catch (_e) {
+            } catch (err) {
+                outputChannel.appendLine(`[BF1942] Failed to reuse Audit Report panel: ${err && err.message ? err.message : String(err)}`);
                 if (state.activeAuditPanel === targetPanel) {
                     state.activeAuditPanel = null;
                 }
             }
         }
-        const panel = showAuditReportPanel(vscode, payload, makeAuditReportCallbacks(payload, null));
-        // Re-bind callbacks with the created panel reference so "Show Full Mod" updates it in-place
-        attachAuditReportPanel(vscode, panel, payload, makeAuditReportCallbacks(payload, panel));
+        const panel = showAuditReportPanel(vscode, payload, (p) => makeAuditReportCallbacks(payload, p));
         state.activeAuditPanel = panel;
         panel.onDidDispose(() => {
             if (state.activeAuditPanel === panel) {
@@ -6497,7 +6508,9 @@ function createVfsController(vscode, context) {
         const cleanName = rawName.replace(/^Level:\s*/i, "").trim();
         const sampleRfaPath = String((nav && nav.sampleRfaPath) || "").trim();
         const sampleAbsPath = String((nav && nav.sampleAbsPath) || "").trim();
-        const sourcePath = String((nav && nav.source) || (basePayload && basePayload.source) || state.currentModRoot || "").trim();
+        const sourcePath = state.currentModRoot && fs.existsSync(state.currentModRoot)
+            ? path.resolve(state.currentModRoot)
+            : (normalizeAuditSourceDir(nav && nav.source) || normalizeAuditSourceDir(basePayload && basePayload.source));
         const groupRfaPaths = collectGroupRfaPaths(basePayload, rawName, sampleRfaPath);
 
         if (isLevelCard) {
@@ -6671,7 +6684,10 @@ function createVfsController(vscode, context) {
             },
             applyAuditScope: async (scopeObj) => {
                 const full = state.lastModAuditPayload || buildFallbackAuditPayloadFromState();
-                if (!full) return;
+                if (!full) {
+                    vscode.window.showInformationMessage("BF1942: Re-run 'Validate Entire Mod' to navigate across the full mod report after a reload.");
+                    return;
+                }
                 if (!scopeObj) {
                     presentAuditReport(full, panel);
                 } else {
@@ -6711,6 +6727,8 @@ function createVfsController(vscode, context) {
                 const full = state.lastModAuditPayload || buildFallbackAuditPayloadFromState();
                 if (full) {
                     presentAuditReport(full, panel);
+                } else {
+                    vscode.window.showInformationMessage("BF1942: Re-run 'Validate Entire Mod' to load the full mod report after a reload.");
                 }
             },
             exportMarkdown: async () => {
@@ -7192,7 +7210,16 @@ function createVfsController(vscode, context) {
     const subAuditSerializer = vscode.window.registerWebviewPanelSerializer("bf1942.auditReport", {
         async deserializeWebviewPanel(webviewPanel, savedState) {
             if (savedState && savedState.report) {
-                attachAuditReportPanel(vscode, webviewPanel, savedState.report, makeAuditReportCallbacks(savedState.report));
+                if (!savedState.report.scope && !state.lastModAuditPayload) {
+                    state.lastModAuditPayload = savedState.report;
+                }
+                state.activeAuditPanel = webviewPanel;
+                webviewPanel.onDidDispose(() => {
+                    if (state.activeAuditPanel === webviewPanel) {
+                        state.activeAuditPanel = null;
+                    }
+                });
+                attachAuditReportPanel(vscode, webviewPanel, savedState.report, makeAuditReportCallbacks(savedState.report, webviewPanel));
             } else {
                 webviewPanel.dispose();
             }
