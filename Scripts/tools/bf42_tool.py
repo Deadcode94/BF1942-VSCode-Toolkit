@@ -1514,6 +1514,12 @@ class BF42Analyzer:
         self._file_caller_seen: Set[Tuple[str, str, int, str]] = set()
         self.checked_standalone_files: List[Path] = []
         self.overrides: Dict[str, List[str]] = defaultdict(list)
+        # Lazy asset indexes for standalone .ssc / .rs validation
+        self._wav_index_built: bool = False
+        self._wav_all_paths: Set[str] = set()
+        self._tex_index_built: bool = False
+        self._tex_all_paths: Set[str] = set()
+        self._tex_theater_alt_paths: Set[str] = set()
 
     def _record_file_caller(
         self,
@@ -1703,21 +1709,29 @@ class BF42Analyzer:
             self.defined_material_ids.add(int(mid))
 
     def load_standalone_files(self, files: List[Path]) -> None:
-        """Parses and validates one or more standalone .con/.inc files."""
+        """Parses and validates one or more standalone .con/.inc/.ssc/.rs files."""
         visited: Set[str] = set()
         for fpath in files:
             resolved = fpath.resolve()
             self.checked_standalone_files.append(resolved)
             rel_path = resolved.name.lower()
-            for bdir in self.vfs.base_dirs:
-                if self.vfs._is_under(resolved, bdir):
-                    rel_path = resolved.relative_to(bdir).as_posix().lower()
-                    break
+            if self.vfs.level_dir and self.vfs._is_under(resolved, self.vfs.level_dir):
+                rel_path = resolved.relative_to(self.vfs.level_dir).as_posix().lower()
+            else:
+                for bdir in self.vfs.base_dirs:
+                    if self.vfs._is_under(resolved, bdir):
+                        rel_path = resolved.relative_to(bdir).as_posix().lower()
+                        break
             entry = VFSEntry(layer="FILE", rel_path=rel_path, source_kind="disk", disk_path=resolved)
-            self._execute_recursive(entry, visited=visited, record_warnings=True)
+            if entry.suffix == ".ssc":
+                self.validate_ssc_entry(entry)
+            elif entry.suffix == ".rs":
+                self.validate_rs_entry(entry)
+            else:
+                self._execute_recursive(entry, visited=visited, record_warnings=True)
 
     def load_rfa_members(self, members: List[Tuple[Path, str]]) -> None:
-        """Parses and validates one or more packed .rfa .con/.inc members under the FILE layer."""
+        """Parses and validates one or more packed .rfa .con/.inc/.ssc/.rs members under the FILE layer."""
         visited: Set[str] = set()
         for rfa_path, raw_member in members:
             resolved_rfa = rfa_path.resolve()
@@ -1729,7 +1743,812 @@ class BF42Analyzer:
                 rfa_path=resolved_rfa,
                 rfa_member=raw_member.replace("\\", "/").lstrip("/"),
             )
-            self._execute_recursive(entry, visited=visited, record_warnings=True)
+            if entry.suffix == ".ssc":
+                self.validate_ssc_entry(entry)
+            elif entry.suffix == ".rs":
+                self.validate_rs_entry(entry)
+            else:
+                self._execute_recursive(entry, visited=visited, record_warnings=True)
+
+    @staticmethod
+    def _strip_c_comments_preserve_lines(text: str) -> str:
+        """Strip /* ... */ and // ... comments outside double-quoted strings while preserving line numbers."""
+        out: List[str] = []
+        i = 0
+        n = len(text)
+        in_str = False
+        while i < n:
+            ch = text[i]
+            if in_str:
+                out.append(ch)
+                if ch == '"' and (i == 0 or text[i - 1] != "\\"):
+                    in_str = False
+                elif ch == "\n":
+                    in_str = False
+                i += 1
+                continue
+            if ch == '"':
+                in_str = True
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "/" and i + 1 < n and text[i + 1] == "*":
+                out.append("  ")
+                i += 2
+                while i < n:
+                    if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                        out.append("  ")
+                        i += 2
+                        break
+                    out.append("\n" if text[i] == "\n" else " ")
+                    i += 1
+                continue
+            if ch == "/" and i + 1 < n and text[i + 1] == "/":
+                while i < n and text[i] != "\n":
+                    out.append(" ")
+                    i += 1
+                continue
+            out.append(ch)
+            i += 1
+        return "".join(out)
+
+    def _ensure_ssc_wav_index(self) -> None:
+        if self._wav_index_built:
+            return
+        self._wav_index_built = True
+        for file_map in (self.vfs.base_files, self.vfs.level_files):
+            for rel in file_map:
+                if rel.endswith(".wav"):
+                    self._wav_all_paths.add(rel)
+
+    def _resolve_ssc_wav(self, entry: VFSEntry, raw_wav: str) -> bool:
+        """Resolve a .ssc `load <wav>` target across @ROOT, @RTD, @Language, relative paths, and VFS."""
+        self._ensure_ssc_wav_index()
+        cleaned = raw_wav.strip().strip('"').strip("'").replace("\\", "/")
+        if not cleaned:
+            return False
+
+        has_rtd = bool(re.search(r"@rtd\b", cleaned, re.IGNORECASE))
+        has_lang = bool(re.search(r"@lang(?:uage)?\b", cleaned, re.IGNORECASE))
+        rtd_rates = ["44khz", "22khz", "11khz", ""] if has_rtd else [""]
+        langs = (
+            ["english", "usenglish", "german", "russian", "japanese", "canadian", "italian", "french", ""]
+            if has_lang
+            else [""]
+        )
+
+        # Dynamically discover custom mod @Language faction folders (e.g. Imperial, Rebel, British)
+        if has_lang:
+            m_tail = re.search(r"@lang(?:uage)?/(.+)$", cleaned, re.IGNORECASE)
+            if m_tail:
+                tail = m_tail.group(1).lstrip("/").lower()
+                if not tail.endswith(".wav"):
+                    tail += ".wav"
+                tail_suffix = "/" + tail
+                known_langs = set(langs)
+                for k in self._wav_all_paths:
+                    if not k.endswith(tail_suffix):
+                        continue
+                    m_dyn = re.match(r"^(?:sound/)?(?:44khz|22khz|11khz)/([^/]+)/", k)
+                    if m_dyn:
+                        folder = m_dyn.group(1).lower()
+                        if folder not in known_langs:
+                            known_langs.add(folder)
+                            langs.insert(len(langs) - 1, folder)
+
+        parent_rel = entry.parent_rel
+        parent_stripped = RE_LEVEL_RFA_PREFIX.sub("", parent_rel).strip("/") if parent_rel else ""
+
+        candidates: List[str] = []
+        seen: Set[str] = set()
+
+        def _push(p: str) -> None:
+            norm = posixpath.normpath(re.sub(r"/+", "/", p)).lstrip("/").lstrip("./").lower()
+            if not norm or norm == ".":
+                return
+            if norm not in seen:
+                seen.add(norm)
+                candidates.append(norm)
+            if not norm.endswith(".wav"):
+                w = f"{norm}.wav"
+                if w not in seen:
+                    seen.add(w)
+                    candidates.append(w)
+
+        for rate in rtd_rates:
+            for lang in langs:
+                expanded = re.sub(r"^@root/?", "", cleaned, flags=re.IGNORECASE)
+                expanded = re.sub(r"@rtd/?", f"{rate}/" if rate else "", expanded, flags=re.IGNORECASE)
+                expanded = re.sub(r"@lang(?:uage)?/?", f"{lang}/" if lang else "", expanded, flags=re.IGNORECASE)
+                low_exp = expanded.lstrip("/").lower()
+                _push(low_exp)
+                stripped_lvl = re.sub(r"^(?:\.\./)*bf1942/levels/[^/]+/", "", low_exp, flags=re.IGNORECASE)
+                if stripped_lvl != low_exp:
+                    _push(stripped_lvl)
+                if not cleaned.startswith("@"):
+                    if parent_rel:
+                        _push(f"{parent_rel}/{low_exp}")
+                    if parent_stripped and parent_stripped != parent_rel:
+                        _push(f"{parent_stripped}/{low_exp}")
+                if not low_exp.startswith("sound/"):
+                    _push(f"sound/{low_exp}")
+                    if not has_rtd:
+                        _push(f"sound/44khz/{low_exp}")
+                        _push(f"sound/22khz/{low_exp}")
+                        _push(f"sound/11khz/{low_exp}")
+
+        for cand in candidates:
+            if cand in self._wav_all_paths:
+                return True
+            if self._resolve_vfs_asset(cand) is not None:
+                return True
+            if entry.source_kind == "disk" and entry.disk_path is not None:
+                try:
+                    if (entry.disk_path.parent / cand).is_file():
+                        return True
+                except OSError:
+                    pass
+
+        return False
+
+    def validate_ssc_entry(self, entry: VFSEntry) -> None:
+        """Deterministically validate a standalone BF1942 SoundScript (.ssc) file."""
+        disp = entry.display_path()
+        abs_str = entry.abs_path_str()
+        rfa_str = entry.rfa_path_str()
+        rfa_mem = entry.rfa_member or ""
+        try:
+            raw_text = self.vfs.read_entry_text(entry)
+        except (OSError, RfaBridgeError) as exc:
+            self.diagnostics.append(
+                Diagnostic("UNREADABLE_FILE", "ERROR", disp, 1, f"Could not read sound script: {exc}", abs_str, rfa_str, rfa_mem)
+            )
+            return
+
+        self._ensure_ssc_wav_index()
+        has_wav_assets = bool(self._wav_all_paths)
+        has_base = bool(self.vfs.base_files or self.vfs.level_files)
+        in_level = bool(self.vfs.level_files) or entry.layer == "LEVEL"
+
+        _SSC_DIRECTIVES = {
+            "#include", "#templatelevel", "#beginmap", "#endmap",
+            "#define", "#ifdef", "#ifndef", "#else", "#endif", "#undef", "#pragma",
+        }
+        _SSC_VALID_DESTS = {"volume", "pitch"}
+        _SSC_VALID_ENVELOPES = {"ramp", "linear"}
+        _SSC_VALID_TRIGGERS = {"volume", "release"}
+
+        stripped = self._strip_c_comments_preserve_lines(raw_text)
+        effect_stack: List[int] = []
+        current_template_level: str = ""
+
+        for line_no, raw_line in enumerate(stripped.splitlines(), 1):
+            # Strip inline *** comments (BF1942 .ssc convention) outside quotes
+            s = raw_line.strip()
+            if not s:
+                continue
+            if "***" in s:
+                # Truncate from first *** outside quotes
+                in_q = False
+                cut = -1
+                for idx in range(len(s)):
+                    if s[idx] == '"':
+                        in_q = not in_q
+                    elif not in_q and s[idx:idx + 3] == "***":
+                        cut = idx
+                        break
+                if cut != -1:
+                    s = s[:cut].strip()
+                    if not s:
+                        continue
+
+            if s.startswith(";"):
+                continue
+            if re.match(r"^rem(?:\s|$)", s, re.IGNORECASE):
+                continue
+
+            parts = s.split()
+            if not parts:
+                continue
+            kw_low = parts[0].lower()
+
+            if kw_low.startswith("#"):
+                if kw_low not in _SSC_DIRECTIVES:
+                    # Standard '#' comment line
+                    continue
+                if kw_low == "#templatelevel":
+                    current_template_level = parts[1].upper() if len(parts) > 1 else ""
+                    continue
+                if kw_low == "#include":
+                    m_inc = re.match(r'^#include\s+("[^"]+"|\S+)', s, re.IGNORECASE)
+                    if not m_inc:
+                        self.diagnostics.append(
+                            Diagnostic("SSC_MISSING_INCLUDE", "ERROR", disp, line_no, "'#include' directive is missing a target path.", abs_str, rfa_str, rfa_mem)
+                        )
+                        continue
+                    raw_inc = m_inc.group(1).strip().strip('"')
+                    resolved = self.vfs.resolve_relative_entry(entry, raw_inc, in_level=in_level, allow_con_suffix=False)
+                    if resolved is None and in_level:
+                        # Retry with stripped level prefix if entry came from packed bf1942/levels/<Map>/...
+                        stripped_rel = RE_LEVEL_RFA_PREFIX.sub("", entry.rel_path)
+                        if stripped_rel != entry.rel_path:
+                            alt_ent = VFSEntry(
+                                layer="LEVEL",
+                                rel_path=stripped_rel,
+                                source_kind=entry.source_kind,
+                                disk_path=entry.disk_path,
+                                rfa_path=entry.rfa_path,
+                                rfa_member=entry.rfa_member,
+                            )
+                            resolved = self.vfs.resolve_relative_entry(alt_ent, raw_inc, in_level=True, allow_con_suffix=False)
+                    if resolved is None:
+                        if has_base or entry.source_kind == "disk":
+                            is_low_tier = current_template_level == "LOW"
+                            sev = "WARN" if (is_low_tier or not has_base) else "ERROR"
+                            low_note = " (under #templateLevel LOW — BF1942 falls back if LOW is absent)" if is_low_tier else ""
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    "SSC_MISSING_INCLUDE",
+                                    sev,
+                                    disp,
+                                    line_no,
+                                    f"Included sound script '{raw_inc}' not found in VFS{low_note}.",
+                                    abs_str,
+                                    rfa_str,
+                                    rfa_mem,
+                                )
+                            )
+                    else:
+                        self._record_file_caller_entry(resolved, entry, line_no, "#include")
+                continue
+
+            if kw_low == "begineffect":
+                effect_stack.append(line_no)
+            elif kw_low == "endeffect":
+                if not effect_stack:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "SSC_UNEXPECTED_END_EFFECT",
+                            "ERROR",
+                            disp,
+                            line_no,
+                            "'endEffect' without a matching 'beginEffect'.",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+                else:
+                    effect_stack.pop()
+            elif kw_low == "controldestination":
+                val = parts[1] if len(parts) > 1 else ""
+                if val.lower() not in _SSC_VALID_DESTS:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "SSC_INVALID_EFFECT_DEST",
+                            "ERROR",
+                            disp,
+                            line_no,
+                            f"Invalid controlDestination '{val}' (expected 'Volume' or 'Pitch').",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+            elif kw_low == "envelope":
+                val = parts[1] if len(parts) > 1 else ""
+                if val.lower() not in _SSC_VALID_ENVELOPES:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "SSC_INVALID_ENVELOPE",
+                            "ERROR",
+                            disp,
+                            line_no,
+                            f"Invalid envelope '{val}' (expected 'Ramp' or 'Linear').",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+            elif kw_low == "trigger":
+                val = parts[1] if len(parts) > 1 else ""
+                if val.lower() not in _SSC_VALID_TRIGGERS:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "SSC_INVALID_TRIGGER",
+                            "ERROR",
+                            disp,
+                            line_no,
+                            f"Invalid trigger '{val}' (expected 'Volume' or 'Release').",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+            elif kw_low == "randomstartpitch":
+                rest = s[len(parts[0]):].strip()
+                m_rp = re.match(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*/\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))$", rest)
+                if not m_rp:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "SSC_INVALID_RANDOM_PITCH",
+                            "WARN",
+                            disp,
+                            line_no,
+                            f"Malformed randomStartPitch '{rest}' (expected '<min> / <max>', e.g. '0.05 / 0.05').",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+            elif kw_low == "load":
+                m_load = re.match(r'^load\s+("[^"]+"|\S+)', s, re.IGNORECASE)
+                if m_load and has_wav_assets:
+                    raw_wav = m_load.group(1).strip().strip('"')
+                    if raw_wav and not self._resolve_ssc_wav(entry, raw_wav):
+                        self.diagnostics.append(
+                            Diagnostic(
+                                "SSC_MISSING_WAV",
+                                "WARN",
+                                disp,
+                                line_no,
+                                f"Sound file '{raw_wav}' not found in VFS (checked @RTD/@Language and relative sound/ paths).",
+                                abs_str,
+                                rfa_str,
+                                rfa_mem,
+                            )
+                        )
+
+        for open_ln in effect_stack:
+            self.diagnostics.append(
+                Diagnostic(
+                    "SSC_UNCLOSED_EFFECT",
+                    "ERROR",
+                    disp,
+                    open_ln,
+                    "'beginEffect' is never closed by a matching 'endEffect'.",
+                    abs_str,
+                    rfa_str,
+                    rfa_mem,
+                )
+            )
+
+    def _ensure_rs_tex_index(self) -> None:
+        if self._tex_index_built:
+            return
+        self._tex_index_built = True
+        _TEX_EXTS = (".dds", ".tga", ".bmp", ".rtx", ".rcm")
+        for file_map in (self.vfs.base_files, self.vfs.level_files):
+            for rel in file_map:
+                if not rel.endswith(_TEX_EXTS):
+                    continue
+                self._tex_all_paths.add(rel)
+                stem = rel.rsplit(".", 1)[0]
+                self._tex_all_paths.add(stem)
+                # Index theater/alternative subfolders: texture/<theater>/<rest> -> texture/<rest>
+                parts = stem.split("/")
+                if len(parts) >= 3 and parts[0] == "texture":
+                    self._tex_theater_alt_paths.add("texture/" + "/".join(parts[2:]))
+
+    def _resolve_rs_texture(self, entry: VFSEntry, raw_tex: str) -> bool:
+        """Resolve a .rs `texture "<path>"` reference across VFS textures, theater folders, and loose .bik."""
+        self._ensure_rs_tex_index()
+        cleaned = raw_tex.strip().replace("\\", "/").lstrip("/")
+        if not cleaned or cleaned.endswith("/"):
+            return False
+
+        low = cleaned.lower()
+        low_stem = re.sub(r"\.(?:dds|tga|bmp|rtx|rcm)$", "", low)
+        stripped_lvl = re.sub(r"^(?:\.\./)*bf1942/levels/[^/]+/", "", low, flags=re.IGNORECASE)
+        stripped_lvl_stem = re.sub(r"\.(?:dds|tga|bmp|rtx|rcm)$", "", stripped_lvl)
+
+        cands = [low, low_stem]
+        if stripped_lvl != low:
+            cands.extend([stripped_lvl, stripped_lvl_stem])
+        if not low_stem.startswith("texture/"):
+            cands.extend([f"texture/{low}", f"texture/{low_stem}"])
+        if not stripped_lvl_stem.startswith("texture/"):
+            cands.extend([f"texture/{stripped_lvl}", f"texture/{stripped_lvl_stem}"])
+
+        for cand in cands:
+            if cand in self._tex_all_paths or cand in self._tex_theater_alt_paths:
+                return True
+
+        # Check foreign level explicit paths (e.g. bf1942/levels/<OtherMap>/textures/...)
+        for ext in ("", ".dds", ".tga", ".bmp"):
+            if self._resolve_vfs_asset(f"{low_stem}{ext}") is not None:
+                return True
+
+        # Check loose Bink (.bik) video textures on disk relative to BF1942 install root
+        if self._resolve_loose_disk_bik(low) is not None:
+            return True
+
+        # Check direct disk sibling for unpacked standalone .rs files
+        if entry.source_kind == "disk" and entry.disk_path is not None:
+            for ext in ("", ".dds", ".tga", ".bmp"):
+                try:
+                    if (entry.disk_path.parent / f"{low_stem}{ext}").is_file():
+                        return True
+                except OSError:
+                    pass
+
+        return False
+
+    def validate_rs_entry(self, entry: VFSEntry) -> None:
+        """Deterministically validate a standalone BF1942 Refractor Shader (.rs) file."""
+        disp = entry.display_path()
+        abs_str = entry.abs_path_str()
+        rfa_str = entry.rfa_path_str()
+        rfa_mem = entry.rfa_member or ""
+        try:
+            raw_text = self.vfs.read_entry_text(entry)
+        except (OSError, RfaBridgeError) as exc:
+            self.diagnostics.append(
+                Diagnostic("UNREADABLE_FILE", "ERROR", disp, 1, f"Could not read shader file: {exc}", abs_str, rfa_str, rfa_mem)
+            )
+            return
+
+        self._ensure_rs_tex_index()
+        has_tex_assets = bool(self._tex_all_paths)
+
+        _RS_VALID_CLASSES = {"standardmesh/default", "patchterrain/water"}
+        _RS_BOOL_PROPS = {
+            "lighting", "lightingspecular", "envmap", "transparent",
+            "depthwrite", "twosided", "texturefade",
+        }
+        _RS_COLOR_PROPS = {"materialdiffuse", "materialambient", "materialspecular"}
+        _RS_FLOAT_PROPS = {"materialspecularpower", "alphatestref"}
+        _RS_BLEND_PROPS = {"blendsrc", "blenddest"}
+        _RS_VALID_BLEND_MODES = {
+            "zero", "one",
+            "sourcecolor", "invsourcecolor",
+            "sourcealpha", "invsourcealpha", "sourcealphasat",
+            "destcolor", "invdestcolor",
+            "destalpha", "invdestalpha",
+        }
+        _RS_KNOWN_STANDARDMESH_PROPS = (
+            _RS_BOOL_PROPS | _RS_COLOR_PROPS | _RS_FLOAT_PROPS | _RS_BLEND_PROPS | {"texture"}
+        )
+
+        stripped = self._strip_c_comments_preserve_lines(raw_text)
+
+        # 1. Brace balance check (outside double-quoted strings)
+        brace_stack: List[int] = []
+        cur_line = 1
+        in_str = False
+        for idx, ch in enumerate(stripped):
+            if ch == "\n":
+                cur_line += 1
+                in_str = False
+                continue
+            if ch == '"' and (idx == 0 or stripped[idx - 1] != "\\"):
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch == "{":
+                brace_stack.append(cur_line)
+            elif ch == "}":
+                if not brace_stack:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "RS_UNBALANCED_BRACES",
+                            "ERROR",
+                            disp,
+                            cur_line,
+                            "Unexpected closing brace '}' with no matching '{'.",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+                else:
+                    brace_stack.pop()
+        for open_ln in brace_stack:
+            self.diagnostics.append(
+                Diagnostic(
+                    "RS_UNBALANCED_BRACES",
+                    "ERROR",
+                    disp,
+                    open_ln,
+                    "Unclosed opening brace '{' — missing matching '}'.",
+                    abs_str,
+                    rfa_str,
+                    rfa_mem,
+                )
+            )
+
+        # 2. Walk lines tracking block depth & current subshader/legacy shader context
+        seen_subshaders: Dict[str, int] = {}
+        depth = 0
+        pending_block: Optional[Tuple[str, str, str, int]] = None  # (kind, name, cls, header_line)
+        active_block: Optional[Tuple[str, str, str, int]] = None   # (kind, name, cls, header_line)
+        active_block_depth = 0
+        legacy_reported = False
+        is_water_file = "water" in entry.rel_path.lower()
+
+        def _split_rs_stmts(text_chunk: str) -> List[str]:
+            stmts: List[str] = []
+            buf: List[str] = []
+            q = False
+            for c in text_chunk:
+                if c == '"':
+                    q = not q
+                    buf.append(c)
+                elif c == ";" and not q:
+                    seg = "".join(buf).strip()
+                    if seg:
+                        stmts.append(seg)
+                    buf = []
+                else:
+                    buf.append(c)
+            tail = "".join(buf).strip()
+            if tail:
+                stmts.append(tail)
+            return stmts
+
+        def _validate_rs_stmt(stmt: str, line_no: int, block_cls_low: str) -> None:
+            m_prop = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\s+(.*))?$", stmt)
+            if not m_prop:
+                return
+            prop_orig = m_prop.group(1)
+            prop_low = prop_orig.lower()
+            val_raw = (m_prop.group(2) or "").strip()
+
+            if prop_low == "texture":
+                m_tex = re.match(r'^"([^"]*)"$', val_raw)
+                tex_val = m_tex.group(1) if m_tex else val_raw.strip('"')
+                tex_norm = tex_val.replace("\\", "/")
+                if re.search(r"(?:^|/)\.\.(?:/|$)", tex_norm):
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "RS_TEXTURE_PARENT_TRAVERSAL",
+                            "ERROR",
+                            disp,
+                            line_no,
+                            f"Texture path '{tex_val}' contains parent traversal ('../'), which causes a crash-to-desktop (CTD) in BF1942.",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+                    return
+                if has_tex_assets and not self._resolve_rs_texture(entry, tex_val):
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "RS_MISSING_TEXTURE",
+                            "WARN",
+                            disp,
+                            line_no,
+                            f"Texture '{tex_val}' not found in VFS (checked .dds/.tga/.bmp, theater texture/ subfolders, and loose .bik).",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+                return
+
+            if prop_low in _RS_BLEND_PROPS:
+                if val_raw.lower() not in _RS_VALID_BLEND_MODES:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "RS_INVALID_BLEND_MODE",
+                            "ERROR",
+                            disp,
+                            line_no,
+                            f"Invalid {prop_orig} mode '{val_raw}' (expected zero, one, sourceAlpha, invSourceAlpha, sourceColor, invSourceColor, destColor, invDestColor, destAlpha, invDestAlpha, or sourceAlphaSat).",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+                return
+
+            if prop_low in _RS_BOOL_PROPS:
+                if val_raw.lower() not in ("true", "false"):
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "RS_INVALID_BOOL",
+                            "WARN",
+                            disp,
+                            line_no,
+                            f"Property '{prop_orig}' expects boolean 'true' or 'false' (got '{val_raw}').",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+                return
+
+            if prop_low in _RS_FLOAT_PROPS:
+                try:
+                    fval = float(val_raw)
+                except ValueError:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "RS_INVALID_NUMBER",
+                            "WARN",
+                            disp,
+                            line_no,
+                            f"Property '{prop_orig}' expects a numeric value (got '{val_raw}').",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+                    return
+                if prop_low == "alphatestref" and (fval < 0.0 or fval > 1.0):
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "RS_ALPHATEST_OUT_OF_RANGE",
+                            "WARN",
+                            disp,
+                            line_no,
+                            f"alphaTestRef value '{val_raw}' is outside the valid [0.0, 1.0] range.",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+                return
+
+            if prop_low in _RS_COLOR_PROPS:
+                nums = val_raw.split()
+                ok_color = len(nums) in (3, 4)
+                if ok_color:
+                    for tok in nums:
+                        try:
+                            float(tok)
+                        except ValueError:
+                            ok_color = False
+                            break
+                if not ok_color:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "RS_INVALID_COLOR",
+                            "WARN",
+                            disp,
+                            line_no,
+                            f"Property '{prop_orig}' expects 3 numeric RGB values (got '{val_raw}').",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+                return
+
+            if block_cls_low == "standardmesh/default" and prop_low not in _RS_KNOWN_STANDARDMESH_PROPS:
+                self.diagnostics.append(
+                    Diagnostic(
+                        "RS_UNKNOWN_PROPERTY",
+                        "WARN",
+                        disp,
+                        line_no,
+                        f"Unknown StandardMesh/Default shader property '{prop_orig}'.",
+                        abs_str,
+                        rfa_str,
+                        rfa_mem,
+                    )
+                )
+
+        for line_no, raw_line in enumerate(stripped.splitlines(), 1):
+            s = raw_line.strip()
+            if not s:
+                continue
+
+            if depth == 0:
+                m_sub = re.match(r'^subshader\s+"([^"]*)"\s+"([^"]*)"\s*(.*)$', s, re.IGNORECASE)
+                if m_sub:
+                    mat_name, cls_name, rest = m_sub.group(1), m_sub.group(2), m_sub.group(3).strip()
+                    mat_key = mat_name.lower()
+                    if mat_key in seen_subshaders:
+                        self.diagnostics.append(
+                            Diagnostic(
+                                "RS_DUPLICATE_SUBSHADER",
+                                "WARN",
+                                disp,
+                                line_no,
+                                f"Duplicate subshader '{mat_name}' (already defined at line {seen_subshaders[mat_key]}).",
+                                abs_str,
+                                rfa_str,
+                                rfa_mem,
+                            )
+                        )
+                    else:
+                        seen_subshaders[mat_key] = line_no
+                    cls_low = cls_name.lower()
+                    if cls_low not in _RS_VALID_CLASSES:
+                        self.diagnostics.append(
+                            Diagnostic(
+                                "RS_UNKNOWN_SHADER_CLASS",
+                                "WARN",
+                                disp,
+                                line_no,
+                                f"Unknown subshader class '{cls_name}' (BF1942 supports 'StandardMesh/Default' and 'PatchTerrain/Water').",
+                                abs_str,
+                                rfa_str,
+                                rfa_mem,
+                            )
+                        )
+                    elif cls_low == "patchterrain/water" and not is_water_file:
+                        self.diagnostics.append(
+                            Diagnostic(
+                                "RS_WATER_SHADER_ON_MESH",
+                                "WARN",
+                                disp,
+                                line_no,
+                                "Subshader class 'PatchTerrain/Water' is only valid for terrain WaterShader.rs; using it on a StandardMesh corrupts rendering.",
+                                abs_str,
+                                rfa_str,
+                                rfa_mem,
+                            )
+                        )
+                    pending_block = ("subshader", mat_name, cls_low, line_no)
+                    s = rest
+                    if not s:
+                        continue
+                else:
+                    m_leg = re.match(r'^shader\s+"([^"]*)"\s*(.*)$', s, re.IGNORECASE)
+                    if m_leg:
+                        if not legacy_reported:
+                            legacy_reported = True
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    "RS_LEGACY_SHADER_SYNTAX",
+                                    "INFO",
+                                    disp,
+                                    line_no,
+                                    "Legacy pre-release 'shader { technique { pass { ... } } }' syntax — unsupported by active StandardMesh rendering; use 'subshader \"<MatName>\" \"StandardMesh/Default\" { ... }'.",
+                                    abs_str,
+                                    rfa_str,
+                                    rfa_mem,
+                                )
+                            )
+                        pending_block = ("legacy", m_leg.group(1), "", line_no)
+                        s = m_leg.group(2).strip()
+                        if not s:
+                            continue
+
+            # Process braces and body text on this line
+            seg_buf: List[str] = []
+            q = False
+            for ci, ch in enumerate(s):
+                if ch == '"' and (ci == 0 or s[ci - 1] != "\\"):
+                    q = not q
+                    seg_buf.append(ch)
+                    continue
+                if q:
+                    seg_buf.append(ch)
+                    continue
+                if ch == "{":
+                    if active_block is not None and active_block[0] == "subshader" and depth == active_block_depth:
+                        chunk = "".join(seg_buf).strip()
+                        for stmt in _split_rs_stmts(chunk):
+                            _validate_rs_stmt(stmt, line_no, active_block[2])
+                    seg_buf = []
+                    depth += 1
+                    if pending_block is not None and active_block is None:
+                        active_block = pending_block
+                        active_block_depth = depth
+                        pending_block = None
+                elif ch == "}":
+                    if active_block is not None and active_block[0] == "subshader" and depth == active_block_depth:
+                        chunk = "".join(seg_buf).strip()
+                        for stmt in _split_rs_stmts(chunk):
+                            _validate_rs_stmt(stmt, line_no, active_block[2])
+                    seg_buf = []
+                    if depth > 0:
+                        if active_block is not None and depth == active_block_depth:
+                            active_block = None
+                            active_block_depth = 0
+                        depth -= 1
+                else:
+                    seg_buf.append(ch)
+
+            rem_chunk = "".join(seg_buf).strip()
+            if rem_chunk and active_block is not None and active_block[0] == "subshader" and depth == active_block_depth:
+                for stmt in _split_rs_stmts(rem_chunk):
+                    _validate_rs_stmt(stmt, line_no, active_block[2])
 
     def load_level(self) -> None:
         """Executes level entry scripts (unpacked and/or packed level .rfa) and follows all 'run'/'include' chains."""

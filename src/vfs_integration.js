@@ -2161,6 +2161,12 @@ function createVfsController(vscode, context) {
         let levelInfo = null;
         let standaloneFile = null;
         let mode = "auto";
+        const isCheckableDoc = (d) => Boolean(
+            d && (d.languageId === "bf1942" || d.languageId === "bf1942-ssc" || d.languageId === "bf1942-rs")
+        );
+        const isAuxScriptDoc = (d) => Boolean(
+            d && (d.languageId === "bf1942-ssc" || d.languageId === "bf1942-rs")
+        );
 
         if (override && override.mode === "mod-root") {
             modRootInfo = detectUnpackedModRoot(override.modRoot) || {
@@ -2170,8 +2176,12 @@ function createVfsController(vscode, context) {
             mode = "mod-root";
             if (doc && doc.uri.scheme === "file") {
                 const detLvl = detectLevelRoot(doc.uri.fsPath);
-                if (detLvl) levelInfo = detLvl;
-                else if (doc.languageId === "bf1942") standaloneFile = doc.uri.fsPath;
+                if (detLvl) {
+                    levelInfo = detLvl;
+                    if (isAuxScriptDoc(doc)) standaloneFile = doc.uri.fsPath;
+                } else if (isCheckableDoc(doc)) {
+                    standaloneFile = doc.uri.fsPath;
+                }
             }
             return { mode, isManual: true, modRootInfo, levelInfo, standaloneFile };
         }
@@ -2179,7 +2189,10 @@ function createVfsController(vscode, context) {
         if (override && override.mode === "level") {
             levelInfo = { levelDir: path.resolve(override.levelDir), levelName: path.basename(override.levelDir) };
             mode = "level";
-            return { mode, isManual: true, modRootInfo: null, levelInfo, standaloneFile: null };
+            if (doc && doc.uri.scheme === "file" && isAuxScriptDoc(doc)) {
+                standaloneFile = doc.uri.fsPath;
+            }
+            return { mode, isManual: true, modRootInfo: null, levelInfo, standaloneFile };
         }
 
         // Auto-detect from active file first, then workspace folder.
@@ -2202,7 +2215,7 @@ function createVfsController(vscode, context) {
                 modRootInfo = fileModHit;
             }
             levelInfo = detectLevelRoot(doc.uri.fsPath);
-            if (!levelInfo && doc.languageId === "bf1942") {
+            if ((!levelInfo && isCheckableDoc(doc)) || (levelInfo && isAuxScriptDoc(doc))) {
                 standaloneFile = doc.uri.fsPath;
             }
         }
@@ -2934,11 +2947,15 @@ function createVfsController(vscode, context) {
                         explicitLevelName = stripRfaPatchSuffix(explicitLevelRfa);
                     }
                 }
-                if (!explicitLevelRfa && !explicitLevelName && parsedDoc.rfaMember && /\.(?:con|inc)$/i.test(parsedDoc.rfaMember)) {
-                    explicitRfaMember = {
-                        rfaPath: path.resolve(parsedDoc.rfaPath),
-                        rfaMember: parsedDoc.rfaMember.replace(/\\/g, "/").replace(/^\/+/, "")
-                    };
+                if (parsedDoc.rfaMember) {
+                    const isLevelAuxScript = Boolean((explicitLevelRfa || explicitLevelName) && /\.(?:ssc|rs)$/i.test(parsedDoc.rfaMember));
+                    const isStandaloneMember = Boolean(!explicitLevelRfa && !explicitLevelName && /\.(?:con|inc|ssc|rs)$/i.test(parsedDoc.rfaMember));
+                    if (isStandaloneMember || isLevelAuxScript) {
+                        explicitRfaMember = {
+                            rfaPath: path.resolve(parsedDoc.rfaPath),
+                            rfaMember: parsedDoc.rfaMember.replace(/\\/g, "/").replace(/^\/+/, "")
+                        };
+                    }
                 }
             }
         }
@@ -2986,7 +3003,7 @@ function createVfsController(vscode, context) {
 
         if (!explicitLevelRfa && !explicitLevelName && !explicitMod && !modRootInfo && !levelInfo && !standaloneFile && !cfg.gameInstallPath) {
             if (!silent) {
-                vscode.window.showInformationMessage("Open a BF1942 .con file or configure your BF1942 game folder first.");
+                vscode.window.showInformationMessage("Open a BF1942 .con, .ssc, or .rs file or configure your BF1942 game folder first.");
             }
             return null;
         }
@@ -3015,15 +3032,24 @@ function createVfsController(vscode, context) {
         const args = buildCommonCliArgs(cfg, modName, modRootInfo ? modRootInfo.modRoot : null);
         if (explicitLevelName && cfg.gameInstallPath) {
             args.push("--level-name", explicitLevelName);
+            if (explicitRfaMember) {
+                args.push("--rfa-member", `${explicitRfaMember.rfaPath}::${explicitRfaMember.rfaMember}`);
+            }
             args.push("check", "--json", "--include-symbols");
         } else if (explicitLevelRfa) {
             args.push("--level-rfa", explicitLevelRfa);
+            if (explicitRfaMember) {
+                args.push("--rfa-member", `${explicitRfaMember.rfaPath}::${explicitRfaMember.rfaMember}`);
+            }
             args.push("check", "--json", "--include-symbols");
         } else if (explicitRfaMember) {
             args.push("--rfa-member", `${explicitRfaMember.rfaPath}::${explicitRfaMember.rfaMember}`);
             args.push("check", "--json", "--include-symbols");
         } else if (levelInfo) {
             args.push("--level", levelInfo.levelDir);
+            if (standaloneFile) {
+                args.push("--file", standaloneFile);
+            }
             args.push("check", "--json", "--include-symbols");
         } else if (standaloneFile) {
             args.push("--file", standaloneFile);
@@ -3033,13 +3059,13 @@ function createVfsController(vscode, context) {
         }
 
         const checkTargetLabel = explicitLevelName
-            ? `Level '${explicitLevelName}'`
+            ? (explicitRfaMember ? `Level '${explicitLevelName}' + ${path.posix.basename(explicitRfaMember.rfaMember)}` : `Level '${explicitLevelName}'`)
             : (explicitLevelRfa
-                ? `Level '${path.basename(explicitLevelRfa, path.extname(explicitLevelRfa))}'`
+                ? (explicitRfaMember ? `Level '${path.basename(explicitLevelRfa, path.extname(explicitLevelRfa))}' + ${path.posix.basename(explicitRfaMember.rfaMember)}` : `Level '${path.basename(explicitLevelRfa, path.extname(explicitLevelRfa))}'`)
                 : (explicitRfaMember
                     ? path.posix.basename(explicitRfaMember.rfaMember)
                     : (levelInfo
-                        ? `Level '${levelInfo.levelName}'`
+                        ? (standaloneFile ? `Level '${levelInfo.levelName}' + ${path.basename(standaloneFile)}` : `Level '${levelInfo.levelName}'`)
                         : (standaloneFile ? path.basename(standaloneFile) : `${modName} symbols`))));
 
         const clearBusyIfCurrent = () => {
@@ -6302,7 +6328,8 @@ function createVfsController(vscode, context) {
 
     // Option A (1): Automatically re-check on save in the background (debounced)
     const subSave = vscode.workspace.onDidSaveTextDocument((doc) => {
-        if (doc.uri.scheme !== "file" || doc.languageId !== "bf1942") return;
+        if (doc.uri.scheme !== "file") return;
+        if (doc.languageId !== "bf1942" && doc.languageId !== "bf1942-ssc" && doc.languageId !== "bf1942-rs") return;
         const cfg = getEffectiveConfig();
         if (!cfg.gameInstallPath && !state.currentModRoot) return;
         if (state.saveTimer) clearTimeout(state.saveTimer);
