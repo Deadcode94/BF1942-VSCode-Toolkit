@@ -658,7 +658,9 @@ function buildUnified3dHtml(scene) {
         ${lodBtnsHtml}
         ${colBtnsHtml}
         <span class="ctrl-group">
-            <button class="btn btn-sm" id="btn-col-xray" title="Toggle Collision X-Ray / Solid">COL X-Ray</button>
+            <button class="btn btn-sm" id="btn-col-trans" title="Toggle Collision Mesh Transparent vs Opaque (default: Opaque)">COL Trans</button>
+            <button class="btn btn-sm active" id="btn-col-wire" title="Toggle Collision Mesh Wireframe Edges (default: On)">COL Wire</button>
+            <button class="btn btn-sm" id="btn-col-xray" title="Draw Collision Mesh On Top (X-Ray)">COL X-Ray</button>
             <button class="btn btn-sm active" id="btn-tex" title="Toggle Textures">Tex</button>
             <button class="btn btn-sm" id="btn-wire" title="Wireframe (W)">Wire</button>
             <button class="btn btn-sm active" id="btn-grid" title="Ground Grid (G)">Grid</button>
@@ -707,7 +709,7 @@ function buildUnified3dHtml(scene) {
         <canvas id="gl"></canvas>
         <div class="hud-bar">
             <div class="hud-info" id="hud-info"></div>
-            <div class="hud-help" id="hud-help">L-Drag: Orbit · R-Drag: Pan · Wheel: Zoom · Click: Select · DblClick/F: Focus</div>
+            <div class="hud-help" id="hud-help">L-Drag: Orbit · R-Drag: Pan · Wheel: Zoom · Click: Select · DblClick: Focus / Camera POV</div>
         </div>
     </div>
 
@@ -933,7 +935,10 @@ function buildUnified3dHtml(scene) {
     let hoveredMatKey = "";
     let activeLod = 0;
     let activeCol = -1; // -1=Off, 0..N=specific COL, "all"=all
+    let colTransparent = false; // Default: opaque COL faces
+    let colWireframe = true;    // Default: crisp wireframe edges on COL faces
     let colXray = false;
+    let povPartIdx = -1;        // >= 0 when locked to a Camera helper's exact POV
     const hiddenColMatIds = new Set(); // multi-select COL filter: any matId in this set is hidden
     let showTextures = true;
     let showWireframe = false;
@@ -945,10 +950,17 @@ function buildUnified3dHtml(scene) {
     let dimOthers = true;
     let soloSelected = false;
 
-    // COL Paint State (works in BOTH Single & Assembly on unpacked .sm!)
+    // COL Select / Paint State (works in BOTH Single & Assembly on unpacked .sm!)
     let paintMode = false;
+    let instantPaint = false; // Default false: clicking COL faces selects/deselects them; true: paints immediately
     let paintTargetMatId = 45;
-    // Per meshId -> { origMatIds: [Uint16Array...], edits: Map<"col:face", {colIdx, faceIdx, matId}>, undoStack: [] }
+    // Per meshId -> Set<"colIdx:faceIdx"> of selected COL triangles
+    const selectedColFaces = new Map();
+    function getSelectedFacesSet(meshId) {
+        if (!selectedColFaces.has(meshId)) selectedColFaces.set(meshId, new Set());
+        return selectedColFaces.get(meshId);
+    }
+    // Per meshId -> { origMatIds: [Uint16Array...], edits: Map<"col:face", {colIdx, faceIdx, matId}>, undo: Array<Array<{colIdx,faceIdx,prevMat}>> }
     const colEditState = new Map();
     function getColEditState(meshId) {
         if (!colEditState.has(meshId)) {
@@ -1061,6 +1073,7 @@ function buildUnified3dHtml(scene) {
             for (const g of c._groups) {
                 if (g.posBuf) gl.deleteBuffer(g.posBuf);
                 if (g.normBuf) gl.deleteBuffer(g.normBuf);
+                if (g.wireBuf) gl.deleteBuffer(g.wireBuf);
             }
         }
         const pos = c._pos;
@@ -1071,7 +1084,7 @@ function buildUnified3dHtml(scene) {
         for (let t = 0; t < triCount; t++) {
             const mid = matIds && t < matIds.length ? matIds[t] : 0;
             let bucket = byMat.get(mid);
-            if (!bucket) { bucket = { pos: [], norm: [], faces: 0 }; byMat.set(mid, bucket); }
+            if (!bucket) { bucket = { pos: [], norm: [], wire: [], faces: 0 }; byMat.set(mid, bucket); }
             const i0 = idx[t*3]*3, i1 = idx[t*3+1]*3, i2 = idx[t*3+2]*3;
             const ax = pos[i0], ay = pos[i0+1], az = -pos[i0+2];
             const bx = pos[i1], by = pos[i1+1], bz = -pos[i1+2];
@@ -1083,6 +1096,7 @@ function buildUnified3dHtml(scene) {
             nx /= nl; ny /= nl; nz /= nl;
             bucket.pos.push(ax,ay,az, bx,by,bz, cx,cy,cz);
             bucket.norm.push(nx,ny,nz, nx,ny,nz, nx,ny,nz);
+            bucket.wire.push(ax,ay,az, bx,by,bz,  bx,by,bz, cx,cy,cz,  cx,cy,cz, ax,ay,az);
             bucket.faces++;
         }
         const groups = [];
@@ -1093,10 +1107,61 @@ function buildUnified3dHtml(scene) {
             const nBuf = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, nBuf);
             gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(b.norm), gl.STATIC_DRAW);
-            groups.push({ matId: mid, posBuf: pBuf, normBuf: nBuf, vertCount: b.pos.length / 3, faces: b.faces, color: getColColor(mid) });
+            const wBuf = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, wBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(b.wire), gl.STATIC_DRAW);
+            groups.push({
+                matId: mid, posBuf: pBuf, normBuf: nBuf, wireBuf: wBuf,
+                vertCount: b.pos.length / 3, wireVertCount: b.wire.length / 3,
+                faces: b.faces, color: getColColor(mid)
+            });
         }
         groups.sort((a, b) => a.matId - b.matId);
         c._groups = groups;
+    }
+
+    // Dynamic GPU highlight buffers for currently selected COL faces
+    const selColTriBuf = gl.createBuffer();
+    const selColLineBuf = gl.createBuffer();
+    let selColCacheKey = "";
+    let selColTriCount = 0;
+    let selColLineCount = 0;
+    function invalidateSelColBuf() { selColCacheKey = ""; }
+    function ensureSelColBuffers(meshId, m, colIndices) {
+        const selSet = selectedColFaces.get(meshId);
+        if (!selSet || selSet.size === 0) {
+            selColTriCount = 0; selColLineCount = 0; selColCacheKey = "";
+            return;
+        }
+        const key = meshId + "|" + String(activeCol) + "|" + selSet.size + "|" + Array.from(selSet).join(",");
+        if (key === selColCacheKey) return;
+        selColCacheKey = key;
+        const allowedCols = new Set(colIndices);
+        const tris = [];
+        const lines = [];
+        for (const k of selSet) {
+            const sep = k.indexOf(":");
+            const ci = Number(k.slice(0, sep));
+            const f = Number(k.slice(sep + 1));
+            if (!allowedCols.has(ci)) continue;
+            const c = m.cols[ci];
+            if (!c || !c._pos || !c._idx || f * 3 + 2 >= c._idx.length) continue;
+            const pos = c._pos, idx = c._idx;
+            const i0 = idx[f*3]*3, i1 = idx[f*3+1]*3, i2 = idx[f*3+2]*3;
+            const ax = pos[i0], ay = pos[i0+1], az = -pos[i0+2];
+            const bx = pos[i1], by = pos[i1+1], bz = -pos[i1+2];
+            const cx = pos[i2], cy = pos[i2+1], cz = -pos[i2+2];
+            tris.push(ax,ay,az, bx,by,bz, cx,cy,cz);
+            lines.push(ax,ay,az, bx,by,bz,  bx,by,bz, cx,cy,cz,  cx,cy,cz, ax,ay,az);
+        }
+        selColTriCount = tris.length / 3;
+        selColLineCount = lines.length / 3;
+        if (selColTriCount > 0) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, selColTriBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(tris), gl.DYNAMIC_DRAW);
+            gl.bindBuffer(gl.ARRAY_BUFFER, selColLineBuf);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lines), gl.DYNAMIC_DRAW);
+        }
     }
 
     for (const m of Object.values(SCENE.meshes || {})) {
@@ -1243,22 +1308,66 @@ function buildUnified3dHtml(scene) {
             cam.target[2] + cam.dist * cp * cy
         ];
     }
+    function getPartPovFrame(p) {
+        const eye = transformPt(p.worldMatrixGl, [0, 0, 0]);
+        const fwdRaw = transformDir(p.worldMatrixGl, [0, 0, -1]); // BF1942 +Z forward = WebGL -Z
+        const fl = Math.hypot(fwdRaw[0], fwdRaw[1], fwdRaw[2]) || 1;
+        const fwd = [fwdRaw[0] / fl, fwdRaw[1] / fl, fwdRaw[2] / fl];
+        const upRaw = transformDir(p.worldMatrixGl, [0, 1, 0]);
+        const ul = Math.hypot(upRaw[0], upRaw[1], upRaw[2]) || 1;
+        const up = [upRaw[0] / ul, upRaw[1] / ul, upRaw[2] / ul];
+        return { eye, fwd, up };
+    }
+    function syncOrbitFromPov(p) {
+        if (!p || !p.worldMatrixGl) return;
+        const { eye, fwd } = getPartPovFrame(p);
+        const lookDist = Math.max(1.5, SCENE.radius * 0.85);
+        cam.dist = lookDist;
+        cam.target = [eye[0] + fwd[0] * lookDist, eye[1] + fwd[1] * lookDist, eye[2] + fwd[2] * lookDist];
+        cam.pitch = Math.asin(Math.max(-0.99, Math.min(0.99, -fwd[1])));
+        cam.yaw = Math.atan2(-fwd[0], -fwd[2]);
+    }
+    function enterCameraPov(idx) {
+        const p = idx >= 0 ? PARTS[idx] : null;
+        if (!p) return;
+        povPartIdx = idx;
+        syncOrbitFromPov(p);
+        renderInspector();
+        requestRender();
+    }
+    function exitCameraPov(syncFirst) {
+        if (povPartIdx < 0) return;
+        if (syncFirst && PARTS[povPartIdx]) syncOrbitFromPov(PARTS[povPartIdx]);
+        povPartIdx = -1;
+        renderInspector();
+        requestRender();
+    }
     function setCamPreset(preset) {
+        povPartIdx = -1;
         if (preset === "front") { cam.yaw = Math.PI; cam.pitch = 0.08; }
         else if (preset === "right") { cam.yaw = Math.PI * 0.5; cam.pitch = 0.08; }
         else if (preset === "top") { cam.yaw = 0; cam.pitch = 1.48; }
         else { cam.yaw = 0.72; cam.pitch = 0.38; }
+        renderInspector();
         requestRender();
     }
     function resetCamera() {
+        povPartIdx = -1;
         cam.yaw = 0.72; cam.pitch = 0.38; cam.dist = defDist; cam.target = defTarget.slice();
+        renderInspector();
         requestRender();
     }
     function focusSelectedPart() {
         const p = selectedIdx >= 0 ? PARTS[selectedIdx] : null;
         if (!p || !p.worldCenterGl) { resetCamera(); return; }
+        if (p.helperKind === "camera") {
+            enterCameraPov(p._idx);
+            return;
+        }
+        povPartIdx = -1;
         cam.target = p.worldCenterGl.slice();
         cam.dist = Math.max(1.2, (p.partRadius || 1) * 2.8);
+        renderInspector();
         requestRender();
     }
 
@@ -1371,7 +1480,33 @@ function buildUnified3dHtml(scene) {
         return bestIdx;
     }
 
-    function paintColFaceAt(clientX, clientY) {
+    function applyMaterialToFaces(meshId, m, faceKeys, targetMatId) {
+        if (!m || !m.isUnpackedSm || !faceKeys || faceKeys.length === 0) return 0;
+        const st = getColEditState(meshId);
+        const batch = [];
+        const touchedCols = new Set();
+        for (const k of faceKeys) {
+            const sep = k.indexOf(":");
+            const ci = Number(k.slice(0, sep));
+            const f = Number(k.slice(sep + 1));
+            const c = m.cols[ci];
+            if (!c || !c._matIds || f < 0 || f >= c._matIds.length) continue;
+            const prevMat = c._matIds[f];
+            if (prevMat === targetMatId) continue;
+            batch.push({ colIdx: ci, faceIdx: f, prevMat });
+            c._matIds[f] = targetMatId;
+            if (targetMatId === st.orig[ci][f]) st.edits.delete(k);
+            else st.edits.set(k, { colIdx: ci, faceIdx: f, matId: targetMatId });
+            touchedCols.add(ci);
+        }
+        if (batch.length > 0) {
+            st.undo.push(batch);
+            for (const ci of touchedCols) buildColGroupsForMeshCol(m.cols[ci]);
+        }
+        return batch.length;
+    }
+
+    function handleColFaceClick(clientX, clientY) {
         const p = selectedIdx >= 0 ? PARTS[selectedIdx] : null;
         const m = (p && p.meshId) ? SCENE.meshes[p.meshId] : null;
         if (!p || !m || !m.isUnpackedSm || activeCol === -1) return false;
@@ -1384,9 +1519,11 @@ function buildUnified3dHtml(scene) {
         for (const ci of colIndices) {
             const c = m.cols[ci];
             if (!c) continue;
-            const cp = c._pos, idx = c._idx;
+            const cp = c._pos, idx = c._idx, mids = c._matIds;
             const triCount = Math.floor(idx.length / 3);
             for (let f = 0; f < triCount; f++) {
+                const mid = mids && f < mids.length ? mids[f] : 0;
+                if (hiddenColMatIds.has(mid)) continue;
                 const i0 = idx[f*3]*3, i1 = idx[f*3+1]*3, i2 = idx[f*3+2]*3;
                 const t = rayTriIntersect(lOrig, lDir, [cp[i0],cp[i0+1],-cp[i0+2]], [cp[i1],cp[i1+1],-cp[i1+2]], [cp[i2],cp[i2+1],-cp[i2+2]]);
                 if (t > 0 && t < bestT) { bestT = t; hitCol = ci; hitFace = f; }
@@ -1394,14 +1531,24 @@ function buildUnified3dHtml(scene) {
         }
         if (hitCol < 0 || hitFace < 0) return false;
 
+        const key = hitCol + ":" + hitFace;
+        if (!instantPaint) {
+            const selSet = getSelectedFacesSet(p.meshId);
+            if (selSet.has(key)) selSet.delete(key);
+            else selSet.add(key);
+            invalidateSelColBuf();
+            requestRender();
+            renderInspector();
+            return true;
+        }
+
+        // Instant Paint mode: clicking paints with brush material (clicking again reverts to original)
         const c = m.cols[hitCol];
-        const prevMat = c._matIds[hitFace];
-        if (prevMat === paintTargetMatId) return true;
         const st = getColEditState(p.meshId);
-        st.undo.push({ colIdx: hitCol, faceIdx: hitFace, prevMat });
-        c._matIds[hitFace] = paintTargetMatId;
-        st.edits.set(hitCol + ":" + hitFace, { colIdx: hitCol, faceIdx: hitFace, matId: paintTargetMatId });
-        buildColGroupsForMeshCol(c);
+        const curMat = c._matIds[hitFace];
+        const origMat = st.orig[hitCol][hitFace];
+        const nextMat = (curMat === paintTargetMatId && origMat !== paintTargetMatId) ? origMat : paintTargetMatId;
+        applyMaterialToFaces(p.meshId, m, [key], nextMat);
         requestRender();
         renderInspector();
         return true;
@@ -1424,6 +1571,18 @@ function buildUnified3dHtml(scene) {
         gl.drawArrays(gl.LINES, 0, geo.count);
     }
 
+    function drawFlatArray(buf, count, mode, mvp, colorRgba) {
+        if (!buf || !count) return;
+        gl.useProgram(flatProg);
+        const aPos = gl.getAttribLocation(flatProg, "aPos");
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+        gl.enableVertexAttribArray(aPos);
+        gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+        gl.uniformMatrix4fv(gl.getUniformLocation(flatProg, "uMvp"), false, mvp);
+        gl.uniform4fv(gl.getUniformLocation(flatProg, "uColor"), colorRgba);
+        gl.drawArrays(mode, 0, count);
+    }
+
     function render() {
         rafId = 0;
         const dpr = window.devicePixelRatio || 1;
@@ -1437,8 +1596,16 @@ function buildUnified3dHtml(scene) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-        const proj = m4Perspective(45 * Math.PI / 180, w / h, Math.max(0.05, SCENE.radius * 0.01), Math.max(250, SCENE.radius * 40));
-        const view = m4LookAt(getCamEye(), cam.target, [0, 1, 0]);
+        const povP = (povPartIdx >= 0 && PARTS[povPartIdx]) ? PARTS[povPartIdx] : null;
+        const nearClip = povP ? 0.03 : Math.max(0.05, SCENE.radius * 0.01);
+        const proj = m4Perspective(45 * Math.PI / 180, w / h, nearClip, Math.max(250, SCENE.radius * 40));
+        let view;
+        if (povP) {
+            const fr = getPartPovFrame(povP);
+            view = m4LookAt(fr.eye, [fr.eye[0] + fr.fwd[0], fr.eye[1] + fr.fwd[1], fr.eye[2] + fr.fwd[2]], fr.up);
+        } else {
+            view = m4LookAt(getCamEye(), cam.target, [0, 1, 0]);
+        }
         const vp = m4Mul(proj, view);
         lastVpMat = vp;
 
@@ -1551,21 +1718,29 @@ function buildUnified3dHtml(scene) {
             gl.disable(gl.CULL_FACE);
         }
 
-        // 3. Collision Meshes (flat-shaded faces grouped by material ID; multi-select filter!)
+        // 3. Collision Meshes (opaque or transparent + crisp wireframe edges + selected-face highlight!)
         if (activeCol !== -1) {
-            gl.useProgram(colProg);
             const aPos = gl.getAttribLocation(colProg, "aPos");
             const aNorm = gl.getAttribLocation(colProg, "aNorm");
             const uMvp = gl.getUniformLocation(colProg, "uMvp");
             const uModel = gl.getUniformLocation(colProg, "uModel");
             const uColor = gl.getUniformLocation(colProg, "uColor");
-            gl.enableVertexAttribArray(aPos);
-            gl.enableVertexAttribArray(aNorm);
 
             if (colXray) gl.disable(gl.DEPTH_TEST);
             gl.disable(gl.CULL_FACE);
 
-            for (let i = 0; i < PARTS.length; i++) {
+            const colDrawOrder = [];
+            for (let i = 0; i < PARTS.length; i++) colDrawOrder.push(i);
+            if (hasSubsetSel && dimOthers) {
+                colDrawOrder.sort((a, b) => {
+                    const sa = selSubtree.has(a) ? 0 : 1;
+                    const sb = selSubtree.has(b) ? 0 : 1;
+                    return sa !== sb ? sa - sb : a - b;
+                });
+            }
+
+            const isColTranslucent = Boolean(colTransparent || colXray);
+            for (const i of colDrawOrder) {
                 const p = PARTS[i];
                 if (!isPartRendered(p) || !p.meshId) continue;
                 const inSel = selSubtree.has(i);
@@ -1576,15 +1751,25 @@ function buildUnified3dHtml(scene) {
 
                 const colIndices = activeCol === "all" ? m.cols.map((_, ci) => ci) : [Number(activeCol)];
                 const mvp = m4Mul(vp, p.worldMatrixGl);
+
+                // 3a. Solid / Transparent COL faces (with polygon offset when wireframe is enabled to avoid z-fighting)
+                gl.useProgram(colProg);
+                gl.enableVertexAttribArray(aPos);
+                gl.enableVertexAttribArray(aNorm);
                 gl.uniformMatrix4fv(uMvp, false, mvp);
                 gl.uniformMatrix4fv(uModel, false, p.worldMatrixGl);
+                if (colWireframe) {
+                    gl.enable(gl.POLYGON_OFFSET_FILL);
+                    gl.polygonOffset(1.0, 1.0);
+                }
+                gl.depthMask(!isColTranslucent && !isDimmed);
 
                 for (const ci of colIndices) {
                     const c = m.cols[ci];
                     if (!c || !c._groups) continue;
                     for (const g of c._groups) {
                         if (hiddenColMatIds.has(g.matId)) continue;
-                        let alpha = colXray ? 0.52 : 0.86;
+                        let alpha = isColTranslucent ? 0.52 : 1.0;
                         if (isDimmed) alpha *= 0.28;
                         gl.uniform4f(uColor, g.color[0], g.color[1], g.color[2], alpha);
                         gl.bindBuffer(gl.ARRAY_BUFFER, g.posBuf);
@@ -1594,7 +1779,36 @@ function buildUnified3dHtml(scene) {
                         gl.drawArrays(gl.TRIANGLES, 0, g.vertCount);
                     }
                 }
+                if (colWireframe) gl.disable(gl.POLYGON_OFFSET_FILL);
+
+                // 3b. Collision wireframe edges overlay (default ON)
+                if (colWireframe) {
+                    gl.depthMask(false);
+                    const wireAlpha = isDimmed ? 0.18 : (isColTranslucent ? 0.62 : 0.78);
+                    for (const ci of colIndices) {
+                        const c = m.cols[ci];
+                        if (!c || !c._groups) continue;
+                        for (const g of c._groups) {
+                            if (hiddenColMatIds.has(g.matId) || !g.wireBuf) continue;
+                            drawFlatArray(g.wireBuf, g.wireVertCount, gl.LINES, mvp, [0.05, 0.07, 0.1, wireAlpha]);
+                        }
+                    }
+                }
+
+                // 3c. Selected COL face highlight overlay (for selected part)
+                if (i === selectedIdx) {
+                    ensureSelColBuffers(p.meshId, m, colIndices);
+                    if (selColTriCount > 0) {
+                        gl.depthMask(false);
+                        gl.enable(gl.POLYGON_OFFSET_FILL);
+                        gl.polygonOffset(-1.0, -1.0);
+                        drawFlatArray(selColTriBuf, selColTriCount, gl.TRIANGLES, mvp, [1.0, 0.88, 0.18, 0.58]);
+                        gl.disable(gl.POLYGON_OFFSET_FILL);
+                        drawFlatArray(selColLineBuf, selColLineCount, gl.LINES, mvp, [1.0, 0.98, 0.65, 1.0]);
+                    }
+                }
             }
+            gl.depthMask(true);
             gl.enable(gl.DEPTH_TEST);
         }
 
@@ -1620,6 +1834,7 @@ function buildUnified3dHtml(scene) {
                 return sa - sb;
             });
             for (const i of helperOrder) {
+                if (i === povPartIdx) continue; // Hide the active Camera helper's own frustum while looking through it
                 const p = PARTS[i];
                 const inSel = selSubtree.has(i);
                 if (soloSelected && selectedIdx >= 0 && !inSel) continue;
@@ -1661,8 +1876,14 @@ function buildUnified3dHtml(scene) {
         const selP = selectedIdx >= 0 ? PARTS[selectedIdx] : null;
         const d = SCENE.dimensions || [0,0,0];
         let hudTxt = "Size: " + d[0].toFixed(2) + " × " + d[1].toFixed(2) + " × " + d[2].toFixed(2) + " m";
-        if (selP && !IS_SINGLE) hudTxt += "  |  Selected: " + selP.name + " (" + selP.type + ")";
-        if (paintMode) hudTxt += "  |  🖌 PAINT MODE (Mat #" + paintTargetMatId + ")";
+        if (povP) hudTxt += "  |  📷 POV: " + povP.name + " (Drag/Wheel/Esc to exit)";
+        else if (selP && !IS_SINGLE) hudTxt += "  |  Selected: " + selP.name + " (" + selP.type + ")";
+        if (paintMode) {
+            const selCnt = (selP && selP.meshId && selectedColFaces.get(selP.meshId)) ? selectedColFaces.get(selP.meshId).size : 0;
+            hudTxt += instantPaint
+                ? ("  |  🖌 INSTANT PAINT (Mat #" + paintTargetMatId + ")")
+                : ("  |  🖌 FACE SELECT (" + selCnt + " selected · click faces to toggle)");
+        }
         document.getElementById("hud-info").textContent = hudTxt;
     }
 
@@ -1886,14 +2107,28 @@ function buildUnified3dHtml(scene) {
                 '<div class="kv-row"><span class="kv-lbl">World (BF)</span><span id="world-readout" style="font-family:monospace">' +
                 fmt3(p._worldBf[12]) + ' / ' + fmt3(p._worldBf[13]) + ' / ' + fmt3(p._worldBf[14]) + '</span></div>';
 
+            const cardActions = document.createElement("div");
+            cardActions.className = "btn-row";
+            if (p.helperKind === "camera") {
+                const inPov = (povPartIdx === p._idx);
+                const povBtn = document.createElement("button");
+                povBtn.className = "btn btn-sm " + (inPov ? "btn-warn active" : "btn-accent");
+                povBtn.textContent = inPov ? "Exit Camera POV" : "📷 View from Camera POV";
+                povBtn.title = "Snap viewport to this Camera's exact position and orientation (or double-click camera)";
+                povBtn.addEventListener("click", () => {
+                    if (inPov) exitCameraPov(true);
+                    else enterCameraPov(p._idx);
+                });
+                cardActions.appendChild(povBtn);
+            }
             if (p.loc) {
                 const openBtn = document.createElement("button");
                 openBtn.className = "btn btn-sm";
-                openBtn.style.marginTop = "6px";
                 openBtn.textContent = "Open .con Definition";
                 openBtn.addEventListener("click", () => vscode.postMessage(Object.assign({ type: "openSymbol" }, p.loc)));
-                card.appendChild(openBtn);
+                cardActions.appendChild(openBtn);
             }
+            if (cardActions.children.length > 0) card.appendChild(cardActions);
             host.appendChild(card);
 
             // Transform scrubbers (Position & Rotation)
@@ -2313,14 +2548,15 @@ function buildUnified3dHtml(scene) {
         colCard.appendChild(pillsDiv);
         host.appendChild(colCard);
 
-        // COL Editor Card (Bulk Remap + Click-to-Paint — works in BOTH Single & Assembly on unpacked .sm!)
+        // COL Editor Card (Face Select/Deselect + Instant Brush + Bulk Remap — works in BOTH Single & Assembly!)
         if (m && m.isUnpackedSm && m.cols && m.cols.length > 0) {
             const st = getColEditState(p.meshId);
+            const selSet = getSelectedFacesSet(p.meshId);
             const edCard = document.createElement("div");
             edCard.className = "card";
             edCard.innerHTML =
-                '<div class="card-hdr"><span>Edit ' + escapeHtmlLocal(m.name) + ' COL</span><span class="part-tag">' + st.edits.size + ' pending</span></div>' +
-                '<div class="hint" style="margin-bottom:6px">Enable <b>Paint COL Faces</b> to click individual collision triangles in 3D and assign a new Game.rfa material ID, or use <b>Remap</b> for bulk replacement.</div>';
+                '<div class="card-hdr"><span>Edit ' + escapeHtmlLocal(m.name) + ' COL</span><span class="part-tag">' + st.edits.size + ' edited · ' + selSet.size + ' sel</span></div>' +
+                '<div class="hint" style="margin-bottom:6px">Enable <b>Select / Paint Faces</b> to click collision triangles in 3D to select/deselect them, then apply a Game.rfa Material ID (or enable Instant Paint).</div>';
 
             // Target material dropdown
             const matOpts = Object.entries(cmDefs)
@@ -2347,21 +2583,13 @@ function buildUnified3dHtml(scene) {
                 return sel;
             };
 
-            // 1. Click-to-Paint Brush
-            const pRow = document.createElement("div");
-            pRow.className = "kv-row";
-            pRow.innerHTML = '<span class="kv-lbl">Brush Material</span>';
-            const brushSel = makeMatSelect(paintTargetMatId);
-            brushSel.style.width = "155px";
-            brushSel.addEventListener("change", () => { paintTargetMatId = Number(brushSel.value) || 0; requestRender(); });
-            pRow.appendChild(brushSel);
-            edCard.appendChild(pRow);
-
+            // 1. Toggle Face Select / Paint Mode + Instant Paint checkbox
             const bRow1 = document.createElement("div");
             bRow1.className = "btn-row";
+            bRow1.style.marginTop = "2px";
             const paintBtn = document.createElement("button");
             paintBtn.className = "btn btn-sm btn-warn" + (paintMode ? " active" : "");
-            paintBtn.textContent = paintMode ? "🖌 Painting ON (Click Faces)" : "🖌 Paint COL Faces";
+            paintBtn.textContent = paintMode ? "🖌 Face Mode ON (Click Faces)" : "🖌 Select / Paint Faces";
             paintBtn.addEventListener("click", () => {
                 paintMode = !paintMode;
                 if (paintMode && activeCol === -1) setColMode(0);
@@ -2372,7 +2600,112 @@ function buildUnified3dHtml(scene) {
             bRow1.appendChild(paintBtn);
             edCard.appendChild(bRow1);
 
-            // 2. Bulk Remap From -> To
+            const instRow = document.createElement("label");
+            instRow.className = "hint";
+            instRow.style.cssText = "display:flex;align-items:center;gap:5px;margin-top:5px;cursor:pointer;";
+            const instChk = document.createElement("input");
+            instChk.type = "checkbox";
+            instChk.checked = instantPaint;
+            instChk.addEventListener("change", () => {
+                instantPaint = instChk.checked;
+                renderInspector();
+                requestRender();
+            });
+            instRow.appendChild(instChk);
+            instRow.appendChild(document.createTextNode("Instant paint on click (off = select/deselect faces first)"));
+            edCard.appendChild(instRow);
+
+            // 2. Quick Face Selection Controls (Select by Material / All / Clear)
+            const selRow = document.createElement("div");
+            selRow.style.cssText = "display:flex;gap:4px;align-items:center;margin-top:7px;";
+            const selByMat = document.createElement("select");
+            selByMat.className = "pco-select";
+            selByMat.style.flex = "1";
+            for (const mid of sortedIds) {
+                const o = document.createElement("option");
+                o.value = String(mid);
+                o.textContent = "Mat #" + mid;
+                selByMat.appendChild(o);
+            }
+            const addSelBtn = document.createElement("button");
+            addSelBtn.className = "btn btn-sm";
+            addSelBtn.textContent = "+Sel";
+            addSelBtn.title = "Add all faces of this material to selection";
+            addSelBtn.addEventListener("click", () => {
+                if (activeCol === -1) setColMode(0);
+                const wantId = Number(selByMat.value);
+                const cIndices = activeCol === "all" || activeCol === -1 ? m.cols.map((_, ci) => ci) : [Number(activeCol)];
+                for (const ci of cIndices) {
+                    const c = m.cols[ci];
+                    if (!c || !c._matIds) continue;
+                    for (let f = 0; f < c._matIds.length; f++) {
+                        if (c._matIds[f] === wantId) selSet.add(ci + ":" + f);
+                    }
+                }
+                invalidateSelColBuf();
+                renderInspector();
+                requestRender();
+            });
+            const selAllBtn = document.createElement("button");
+            selAllBtn.className = "btn btn-sm";
+            selAllBtn.textContent = "All";
+            selAllBtn.title = "Select all visible collision faces";
+            selAllBtn.addEventListener("click", () => {
+                if (activeCol === -1) setColMode(0);
+                const cIndices = activeCol === "all" || activeCol === -1 ? m.cols.map((_, ci) => ci) : [Number(activeCol)];
+                for (const ci of cIndices) {
+                    const c = m.cols[ci];
+                    if (!c || !c._matIds) continue;
+                    for (let f = 0; f < c._matIds.length; f++) {
+                        if (!hiddenColMatIds.has(c._matIds[f])) selSet.add(ci + ":" + f);
+                    }
+                }
+                invalidateSelColBuf();
+                renderInspector();
+                requestRender();
+            });
+            const clrSelBtn = document.createElement("button");
+            clrSelBtn.className = "btn btn-sm";
+            clrSelBtn.textContent = "Clear";
+            clrSelBtn.disabled = selSet.size === 0;
+            clrSelBtn.addEventListener("click", () => {
+                selSet.clear();
+                invalidateSelColBuf();
+                renderInspector();
+                requestRender();
+            });
+            selRow.appendChild(selByMat);
+            selRow.appendChild(addSelBtn);
+            selRow.appendChild(selAllBtn);
+            selRow.appendChild(clrSelBtn);
+            edCard.appendChild(selRow);
+
+            // 3. Target Material + Apply to Selected Faces
+            const pRow = document.createElement("div");
+            pRow.className = "kv-row";
+            pRow.style.marginTop = "7px";
+            pRow.innerHTML = '<span class="kv-lbl">Target Material</span>';
+            const brushSel = makeMatSelect(paintTargetMatId);
+            brushSel.style.width = "155px";
+            brushSel.addEventListener("change", () => { paintTargetMatId = Number(brushSel.value) || 0; renderInspector(); requestRender(); });
+            pRow.appendChild(brushSel);
+            edCard.appendChild(pRow);
+
+            const applyRow = document.createElement("div");
+            applyRow.className = "btn-row";
+            const applySelBtn = document.createElement("button");
+            applySelBtn.className = "btn btn-sm btn-accent";
+            applySelBtn.textContent = "Apply #" + paintTargetMatId + " to Selected (" + selSet.size + ")";
+            applySelBtn.disabled = selSet.size === 0;
+            applySelBtn.addEventListener("click", () => {
+                applyMaterialToFaces(p.meshId, m, Array.from(selSet), paintTargetMatId);
+                renderInspector();
+                requestRender();
+            });
+            applyRow.appendChild(applySelBtn);
+            edCard.appendChild(applyRow);
+
+            // 4. Bulk Remap From -> To
             const rRow = document.createElement("div");
             rRow.style.cssText = "display:flex;gap:4px;align-items:center;margin-top:8px;";
             const fromSel = document.createElement("select");
@@ -2394,20 +2727,15 @@ function buildUnified3dHtml(scene) {
                 const toId = Number(toSel.value);
                 if (Number.isNaN(fromId) || Number.isNaN(toId) || fromId === toId) return;
                 const cIndices = activeCol === "all" || activeCol === -1 ? m.cols.map((_, ci) => ci) : [Number(activeCol)];
+                const keys = [];
                 for (const ci of cIndices) {
                     const c = m.cols[ci];
                     if (!c || !c._matIds) continue;
-                    let changed = false;
                     for (let f = 0; f < c._matIds.length; f++) {
-                        if (c._matIds[f] === fromId) {
-                            st.undo.push({ colIdx: ci, faceIdx: f, prevMat: fromId });
-                            c._matIds[f] = toId;
-                            st.edits.set(ci + ":" + f, { colIdx: ci, faceIdx: f, matId: toId });
-                            changed = true;
-                        }
+                        if (c._matIds[f] === fromId) keys.push(ci + ":" + f);
                     }
-                    if (changed) buildColGroupsForMeshCol(c);
                 }
+                applyMaterialToFaces(p.meshId, m, keys, toId);
                 requestRender();
                 renderInspector();
             });
@@ -2416,7 +2744,7 @@ function buildUnified3dHtml(scene) {
             rRow.appendChild(remapBtn);
             edCard.appendChild(rRow);
 
-            // Undo / Reset / Save to .sm
+            // 5. Undo (batch) / Reset / Save to .sm
             const bRow2 = document.createElement("div");
             bRow2.className = "btn-row";
             const undoBtn = document.createElement("button");
@@ -2424,13 +2752,19 @@ function buildUnified3dHtml(scene) {
             undoBtn.textContent = "Undo";
             undoBtn.disabled = st.undo.length === 0;
             undoBtn.addEventListener("click", () => {
-                const last = st.undo.pop();
-                if (!last) return;
-                const c = m.cols[last.colIdx];
-                c._matIds[last.faceIdx] = last.prevMat;
-                if (last.prevMat === st.orig[last.colIdx][last.faceIdx]) st.edits.delete(last.colIdx + ":" + last.faceIdx);
-                else st.edits.set(last.colIdx + ":" + last.faceIdx, { colIdx: last.colIdx, faceIdx: last.faceIdx, matId: last.prevMat });
-                buildColGroupsForMeshCol(c);
+                const batch = st.undo.pop();
+                if (!batch || batch.length === 0) return;
+                const touched = new Set();
+                for (const item of batch) {
+                    const c = m.cols[item.colIdx];
+                    if (!c || !c._matIds) continue;
+                    c._matIds[item.faceIdx] = item.prevMat;
+                    const k = item.colIdx + ":" + item.faceIdx;
+                    if (item.prevMat === st.orig[item.colIdx][item.faceIdx]) st.edits.delete(k);
+                    else st.edits.set(k, { colIdx: item.colIdx, faceIdx: item.faceIdx, matId: item.prevMat });
+                    touched.add(item.colIdx);
+                }
+                for (const ci of touched) buildColGroupsForMeshCol(m.cols[ci]);
                 requestRender();
                 renderInspector();
             });
@@ -2532,6 +2866,8 @@ function buildUnified3dHtml(scene) {
             requestRender();
         });
     };
+    wireToggle("btn-col-trans", () => colTransparent, (v) => { colTransparent = v; });
+    wireToggle("btn-col-wire", () => colWireframe, (v) => { colWireframe = v; });
     wireToggle("btn-col-xray", () => colXray, (v) => { colXray = v; });
     wireToggle("btn-tex", () => showTextures, (v) => { showTextures = v; });
     wireToggle("btn-wire", () => showWireframe, (v) => { showWireframe = v; });
@@ -2614,6 +2950,9 @@ function buildUnified3dHtml(scene) {
         const dx = e.clientX - lastX, dy = e.clientY - lastY;
         moved += Math.abs(dx) + Math.abs(dy);
         lastX = e.clientX; lastY = e.clientY;
+        if (moved >= 5 && povPartIdx >= 0) {
+            exitCameraPov(true);
+        }
         if (dragMode === "orbit") {
             cam.yaw -= dx * 0.008;
             cam.pitch = Math.max(-1.52, Math.min(1.52, cam.pitch + dy * 0.008));
@@ -2632,7 +2971,7 @@ function buildUnified3dHtml(scene) {
         dragMode = "";
         if (wasLeft && moved < 5) {
             if (paintMode) {
-                paintColFaceAt(e.clientX, e.clientY);
+                handleColFaceClick(e.clientX, e.clientY);
             } else if (!IS_SINGLE) {
                 const hitIdx = pick3dAt(e.clientX, e.clientY);
                 if (hitIdx >= 0) selectPart(hitIdx);
@@ -2650,6 +2989,7 @@ function buildUnified3dHtml(scene) {
     });
     canvas.addEventListener("wheel", (e) => {
         e.preventDefault();
+        if (povPartIdx >= 0) exitCameraPov(true);
         cam.dist = Math.max(0.25, Math.min(SCENE.radius * 25, cam.dist * (e.deltaY > 0 ? 1.12 : 0.89)));
         requestRender();
     }, { passive: false });
@@ -2665,7 +3005,11 @@ function buildUnified3dHtml(scene) {
         else if (k === "h") { const b = document.getElementById("btn-helpers"); if (b) b.click(); }
         else if (k === "s") { const b = document.getElementById("btn-solo"); if (b) b.click(); }
         else if (k === "escape") {
-            if (paintMode) { paintMode = false; canvas.classList.remove("paint-cursor"); renderInspector(); requestRender(); }
+            const curMeshId = (selectedIdx >= 0 && PARTS[selectedIdx]) ? PARTS[selectedIdx].meshId : "";
+            const curSel = curMeshId ? selectedColFaces.get(curMeshId) : null;
+            if (povPartIdx >= 0) { exitCameraPov(true); }
+            else if (curSel && curSel.size > 0) { curSel.clear(); invalidateSelColBuf(); renderInspector(); requestRender(); }
+            else if (paintMode) { paintMode = false; canvas.classList.remove("paint-cursor"); renderInspector(); requestRender(); }
             else if (hiddenColMatIds.size > 0) { hiddenColMatIds.clear(); renderInspector(); requestRender(); }
             else if (!IS_SINGLE && selectedIdx !== 0 && PARTS.length > 0) { selectPart(0); }
         }

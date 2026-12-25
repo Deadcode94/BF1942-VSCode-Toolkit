@@ -225,7 +225,9 @@ describe("viewer_3d.js — Unified 3D Studio & Parent PCO Discovery", () => {
         );
         assert.match(singleHtml, /↑ Assemble Willy/);
         assert.match(singleHtml, /"mode":"single"/);
-        assert.match(singleHtml, /Paint COL Faces/);
+        assert.match(singleHtml, /Select \/ Paint Faces/);
+        assert.match(singleHtml, /btn-col-trans/);
+        assert.match(singleHtml, /btn-col-wire/);
 
         const asmHtml = entityAsm.buildAssembledEntityHtml({
             rootName: "Willy",
@@ -245,6 +247,8 @@ describe("viewer_3d.js — Unified 3D Studio & Parent PCO Discovery", () => {
         assert.match(asmHtml, /camFrustumGeo/);
         assert.match(asmHtml, /dirArrowGeo/);
         assert.match(asmHtml, /function getSubtreeSet/);
+        assert.match(asmHtml, /function enterCameraPov/);
+        assert.match(asmHtml, /function handleColFaceClick/);
 
         // Validate embedded webview <script> parses cleanly as valid JS
         const scriptMatch = asmHtml.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
