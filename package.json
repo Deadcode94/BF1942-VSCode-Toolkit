@@ -530,6 +530,11 @@
                     "group": "inline@2"
                 },
                 {
+                    "command": "bf1942.explorerFilterTargetProblems",
+                    "when": "view == bf1942.modExplorer && bf1942.hasAuditProblems && (viewItem == unpackedModFolder || viewItem == packedArchive || viewItem == packedArchiveStack || viewItem == diskFolder)",
+                    "group": "inline@1"
+                },
+                {
                     "command": "bf1942.explorerOpenVfs",
                     "when": "view == bf1942.modExplorer && (viewItem == packedLevel || viewItem == packedArchive || viewItem == packedArchiveStack)",
                     "group": "1_actions@1"
@@ -551,7 +556,7 @@
                 },
                 {
                     "command": "bf1942.explorerFilterTargetProblems",
-                    "when": "view == bf1942.activeLevel && bf1942.hasAuditProblems && (viewItem == diskFile || viewItem == rfaFile)",
+                    "when": "view == bf1942.activeLevel && bf1942.hasAuditProblems && (viewItem == diskFolder || viewItem == diskFile || viewItem == rfaFolder || viewItem == rfaFile)",
                     "group": "inline@1"
                 },
                 {

@@ -1296,7 +1296,8 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                     levelName: "",
                     modName: element.modName,
                     layer,
-                    defaultRfaPath: element.rfaPath
+                    defaultRfaPath: element.rfaPath,
+                    rfaPaths: paths
                 }, "mod");
             }
             if (element.kind === "packedLevel") {
@@ -1364,7 +1365,8 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                         levelName: "",
                         modName: tMod,
                         layer,
-                        defaultRfaPath: target.rfaPath
+                        defaultRfaPath: target.rfaPath,
+                        rfaPaths: paths
                     }, "actLvl");
                 } else if (target.kind === "folder" && target.fsPath && fs.existsSync(target.fsPath)) {
                     return readDiskChildren(target.fsPath, null, null, "actLvl");
@@ -1885,9 +1887,14 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             const paths = Array.isArray(node.rfaPaths) && node.rfaPaths.length > 0 ? node.rfaPaths : [node.rfaPath];
             await vfsCtrl.filterProblemsToTarget({ kind: "folder", label: node.label || path.basename(paths[0]), rfaPaths: paths, rfaPrefix: "" });
         } else if (node.kind === "rfaFolder" && node.vNode && node.meta) {
-            const rfaPaths = node.meta.defaultRfaPath ? [node.meta.defaultRfaPath] : [];
+            const rfaPaths = Array.isArray(node.meta.rfaPaths) && node.meta.rfaPaths.length > 0
+                ? node.meta.rfaPaths
+                : (node.meta.defaultRfaPath ? [node.meta.defaultRfaPath] : []);
+            const rawPrefix = node.meta.isLevel && node.meta.levelName
+                ? `bf1942/levels/${node.meta.levelName}/${node.vNode.fullPath || ""}`
+                : (node.vNode.fullPath || "");
             if (rfaPaths.length > 0) {
-                await vfsCtrl.filterProblemsToTarget({ kind: "folder", label: node.label || node.vNode.fullPath, rfaPaths, rfaPrefix: node.vNode.fullPath || "" });
+                await vfsCtrl.filterProblemsToTarget({ kind: "folder", label: node.label || node.vNode.fullPath, rfaPaths, rfaPrefix: rawPrefix });
             }
         }
     });
