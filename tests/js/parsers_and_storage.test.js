@@ -240,5 +240,13 @@ describe("viewer_3d.js — Unified 3D Studio & Parent PCO Discovery", () => {
         assert.match(asmHtml, /"mode":"assembly"/);
         assert.match(asmHtml, /btn-solo/);
         assert.match(asmHtml, /scrub-lbl/);
+        assert.match(asmHtml, /camFrustumGeo/);
+        assert.match(asmHtml, /dirArrowGeo/);
+        assert.match(asmHtml, /function getSubtreeSet/);
+
+        // Validate embedded webview <script> parses cleanly as valid JS
+        const scriptMatch = asmHtml.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
+        assert.ok(scriptMatch && scriptMatch[1], "Expected inline webview script block");
+        assert.doesNotThrow(() => new Function(scriptMatch[1]));
     });
 });

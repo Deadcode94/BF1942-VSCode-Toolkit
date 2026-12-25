@@ -886,6 +886,22 @@ function buildUnified3dHtml(scene) {
         depthStack.push(i);
     }
 
+    function getSubtreeSet(rootIdx) {
+        const out = new Set();
+        if (rootIdx < 0 || rootIdx >= PARTS.length) return out;
+        const stack = [rootIdx];
+        while (stack.length > 0) {
+            const cur = stack.pop();
+            if (out.has(cur)) continue;
+            out.add(cur);
+            const kids = childrenOf[cur];
+            if (kids) {
+                for (let k = 0; k < kids.length; k++) stack.push(kids[k]);
+            }
+        }
+        return out;
+    }
+
     function recomputeWorldMatrices() {
         const worldBf = new Array(PARTS.length);
         for (let i = 0; i < PARTS.length; i++) {
@@ -1167,13 +1183,39 @@ function buildUnified3dHtml(scene) {
     }
     const sphereGeo = makeLineBuf(sphereVerts);
 
-    // Unit diamond wireframe (for Camera/Seat/Weapon/Engine helpers)
+    // Unit diamond wireframe (center marker for EntryPoint/Camera/Seat/Weapon/Engine helpers)
     const dVerts = [
         0,1,0, 1,0,0,  0,1,0, -1,0,0,  0,1,0, 0,0,1,  0,1,0, 0,0,-1,
         0,-1,0, 1,0,0, 0,-1,0, -1,0,0, 0,-1,0, 0,0,1, 0,-1,0, 0,0,-1,
         1,0,0, 0,0,1,  0,0,1, -1,0,0,  -1,0,0, 0,0,-1, 0,0,-1, 1,0,0
     ];
     const diamondGeo = makeLineBuf(dVerts);
+
+    // Directional orientation gizmos in local WebGL space (BF1942 +Z forward = WebGL -Z, +Y = up)
+    // 1. Camera frustum pyramid + top-up chevron (shows look direction & roll)
+    const camFrustumGeo = makeLineBuf([
+        // Pyramid rays from origin to far plane (z = -2.6)
+        0,0,0, -1.15, 0.78,-2.6,   0,0,0,  1.15, 0.78,-2.6,
+        0,0,0,  1.15,-0.78,-2.6,   0,0,0, -1.15,-0.78,-2.6,
+        // Far plane rectangle
+        -1.15, 0.78,-2.6,  1.15, 0.78,-2.6,   1.15, 0.78,-2.6,  1.15,-0.78,-2.6,
+         1.15,-0.78,-2.6, -1.15,-0.78,-2.6,  -1.15,-0.78,-2.6, -1.15, 0.78,-2.6,
+        // Top "up" triangle crest so roll is unmistakable
+        -0.45, 0.78,-2.6,  0, 1.35,-2.6,   0.45, 0.78,-2.6,  0, 1.35,-2.6,
+        // Center forward sightline
+        0,0,0,  0,0,-3.2
+    ]);
+
+    // 2. Forward arrow + up-fin (for Seat, Weapon, Engine orientation)
+    const dirArrowGeo = makeLineBuf([
+        // Forward shaft (BF1942 +Z -> WebGL -Z)
+        0,0,0,  0,0,-2.85,
+        // Arrowhead chevron tips
+        0,0,-2.85,  0.48, 0,-2.0,   0,0,-2.85, -0.48, 0,-2.0,
+        0,0,-2.85,  0, 0.48,-2.0,   0,0,-2.85,  0,-0.48,-2.0,
+        // Upward (+Y) roll/head-up fin with forward slant
+        0,0,0,  0,1.55,0,   0,1.55,0,  0,1.15,-0.48
+    ]);
 
     // Dynamic bounding box line helper
     function makeBBoxVerts(b) {
@@ -1275,17 +1317,18 @@ function buildUnified3dHtml(scene) {
 
     function pick3dAt(clientX, clientY) {
         const ray = screenToWorldRay(clientX, clientY);
+        const selSubtree = selectedIdx >= 0 ? getSubtreeSet(selectedIdx) : new Set();
         let bestT = Infinity;
         let bestIdx = -1;
 
         for (let i = 0; i < PARTS.length; i++) {
             const p = PARTS[i];
             if (!isPartRendered(p)) continue;
-            if (soloSelected && selectedIdx >= 0 && i !== selectedIdx) continue;
+            if (soloSelected && selectedIdx >= 0 && !selSubtree.has(i)) continue;
 
             // 1. Check helper gizmo sphere (if helpers visible)
             if (showHelpers && p.helperKind && !p.meshId) {
-                const hitR = p.helperKind === "entrypoint" ? Math.max(0.25, p.entryRadius * 0.35) : 0.28;
+                const hitR = p.helperKind === "entrypoint" ? Math.max(0.28, Math.min(0.6, p.entryRadius * 0.35)) : 0.3;
                 const t = raySphereIntersect(ray.orig, ray.dir, p.worldCenterGl, hitR);
                 if (t > 0 && t < bestT) { bestT = t; bestIdx = i; }
                 continue;
@@ -1408,6 +1451,9 @@ function buildUnified3dHtml(scene) {
         }
         if (showBBox) drawLines(sceneBBoxGeo, vp, [0.95, 0.78, 0.25, 0.7]);
 
+        const selSubtree = selectedIdx >= 0 ? getSubtreeSet(selectedIdx) : new Set();
+        const hasSubsetSel = !IS_SINGLE && selectedIdx >= 0 && selSubtree.size < PARTS.length;
+
         // 2. Visual LOD Meshes
         if (activeLod >= 0) {
             // BF1942 left-handed -> WebGL right-handed negated Z, which flips triangle winding to CW!
@@ -1429,12 +1475,15 @@ function buildUnified3dHtml(scene) {
             gl.enableVertexAttribArray(aNorm);
             gl.enableVertexAttribArray(aUv);
 
-            const hasChildSelection = !IS_SINGLE && selectedIdx > 0;
-            // Draw opaque/selected parts first, dimmed parts second so alpha blending looks clean
+            // Draw opaque/selected subtree parts first, dimmed outside parts second so alpha blending looks clean
             const drawOrder = [];
             for (let i = 0; i < PARTS.length; i++) drawOrder.push(i);
-            if (hasChildSelection && dimOthers) {
-                drawOrder.sort((a, b) => (a === selectedIdx ? -1 : (b === selectedIdx ? 1 : a - b)));
+            if (hasSubsetSel && dimOthers) {
+                drawOrder.sort((a, b) => {
+                    const sa = selSubtree.has(a) ? 0 : 1;
+                    const sb = selSubtree.has(b) ? 0 : 1;
+                    return sa !== sb ? sa - sb : a - b;
+                });
             }
 
             for (const i of drawOrder) {
@@ -1443,9 +1492,10 @@ function buildUnified3dHtml(scene) {
                 const m = SCENE.meshes[p.meshId];
                 if (!m || !m.lods || m.lods.length === 0) continue;
                 const isSel = (i === selectedIdx);
+                const inSel = selSubtree.has(i);
                 const isHov = (i === hoveredIdx);
-                if (soloSelected && selectedIdx >= 0 && !isSel) continue;
-                const isDimmed = Boolean(hasChildSelection && dimOthers && !isSel && !isHov);
+                if (soloSelected && selectedIdx >= 0 && !inSel) continue;
+                const isDimmed = Boolean(hasSubsetSel && dimOthers && !inSel && !isHov);
 
                 const lod = m.lods[Math.min(activeLod, m.lods.length - 1)];
                 const mvp = m4Mul(vp, p.worldMatrixGl);
@@ -1515,15 +1565,14 @@ function buildUnified3dHtml(scene) {
             if (colXray) gl.disable(gl.DEPTH_TEST);
             gl.disable(gl.CULL_FACE);
 
-            const hasChildSel = !IS_SINGLE && selectedIdx > 0;
             for (let i = 0; i < PARTS.length; i++) {
                 const p = PARTS[i];
                 if (!isPartRendered(p) || !p.meshId) continue;
-                if (soloSelected && selectedIdx >= 0 && i !== selectedIdx) continue;
+                const inSel = selSubtree.has(i);
+                if (soloSelected && selectedIdx >= 0 && !inSel) continue;
                 const m = SCENE.meshes[p.meshId];
                 if (!m || !m.cols || m.cols.length === 0) continue;
-                const isSel = (i === selectedIdx);
-                const isDimmed = Boolean(hasChildSel && dimOthers && !isSel && i !== hoveredIdx);
+                const isDimmed = Boolean(hasSubsetSel && dimOthers && !inSel && i !== hoveredIdx);
 
                 const colIndices = activeCol === "all" ? m.cols.map((_, ci) => ci) : [Number(activeCol)];
                 const mvp = m4Mul(vp, p.worldMatrixGl);
@@ -1572,20 +1621,37 @@ function buildUnified3dHtml(scene) {
             });
             for (const i of helperOrder) {
                 const p = PARTS[i];
-                if (soloSelected && selectedIdx >= 0 && i !== selectedIdx) continue;
+                const inSel = selSubtree.has(i);
+                if (soloSelected && selectedIdx >= 0 && !inSel) continue;
                 const isSel = (i === selectedIdx);
                 const isHov = (i === hoveredIdx);
-                const baseCol = isHov ? [1.0, 0.74, 0.14] : (isSel ? [1.0, 1.0, 1.0] : (helperColors[p.helperKind] || [0.8, 0.8, 0.8]));
-                const alpha = isSel ? 1.0 : (isHov ? 0.9 : 0.32);
-                const s = p.helperKind === "entrypoint" ? Math.max(0.2, p.entryRadius || 1.5) : (isSel ? 0.27 : 0.21);
-                const scaleM = new Float32Array([s,0,0,0, 0,s,0,0, 0,0,s,0, 0,0,0,1]);
-                const mvp = m4Mul(vp, m4Mul(p.worldMatrixGl, scaleM));
-                drawLines(p.helperKind === "entrypoint" ? sphereGeo : diamondGeo, mvp, [baseCol[0], baseCol[1], baseCol[2], alpha]);
-                if (isSel && p.helperKind === "entrypoint") {
-                    // Draw small crisp center marker inside selected EntryPoint sphere
-                    const cs = Math.min(0.22, s * 0.2);
+                const kindCol = helperColors[p.helperKind] || [0.8, 0.8, 0.8];
+                const baseCol = isHov ? [1.0, 0.74, 0.14] : (isSel ? [1.0, 1.0, 1.0] : kindCol);
+
+                if (p.helperKind === "entrypoint") {
+                    // Outer EntryPoint radius sphere (softly translucent when unselected, crisp when selected)
+                    const s = Math.max(0.2, p.entryRadius || 1.5);
+                    const sphereAlpha = isSel ? 0.95 : (isHov ? 0.85 : (hasSubsetSel && inSel ? 0.42 : 0.24));
+                    const scaleM = new Float32Array([s,0,0,0, 0,s,0,0, 0,0,s,0, 0,0,0,1]);
+                    drawLines(sphereGeo, m4Mul(vp, m4Mul(p.worldMatrixGl, scaleM)), [baseCol[0], baseCol[1], baseCol[2], sphereAlpha]);
+
+                    // Always render the center origin diamond so EntryPoint position is visible even when unselected
+                    const cs = isSel ? 0.25 : 0.19;
+                    const diamondAlpha = isSel ? 1.0 : (isHov ? 0.95 : (hasSubsetSel && inSel ? 0.78 : 0.58));
                     const cScale = new Float32Array([cs,0,0,0, 0,cs,0,0, 0,0,cs,0, 0,0,0,1]);
-                    drawLines(diamondGeo, m4Mul(vp, m4Mul(p.worldMatrixGl, cScale)), [0.22, 0.88, 1.0, 1.0]);
+                    const dCol = isSel ? [0.22, 0.9, 1.0] : baseCol;
+                    drawLines(diamondGeo, m4Mul(vp, m4Mul(p.worldMatrixGl, cScale)), [dCol[0], dCol[1], dCol[2], diamondAlpha]);
+                } else {
+                    // Camera (frustum) & Seat/Weapon/Engine (forward arrow + up-fin) + center diamond
+                    const s = isSel ? 0.26 : 0.2;
+                    const alpha = isSel ? 1.0 : (isHov ? 0.95 : (hasSubsetSel && inSel ? 0.72 : 0.42));
+                    const scaleM = new Float32Array([s,0,0,0, 0,s,0,0, 0,0,s,0, 0,0,0,1]);
+                    const mvp = m4Mul(vp, m4Mul(p.worldMatrixGl, scaleM));
+                    drawLines(diamondGeo, mvp, [baseCol[0], baseCol[1], baseCol[2], alpha]);
+                    const orientGeo = p.helperKind === "camera" ? camFrustumGeo : dirArrowGeo;
+                    const oCol = isSel ? kindCol : baseCol;
+                    const oAlpha = isSel ? 1.0 : Math.min(1.0, alpha + 0.12);
+                    drawLines(orientGeo, mvp, [oCol[0], oCol[1], oCol[2], oAlpha]);
                 }
             }
             gl.enable(gl.DEPTH_TEST);
@@ -2090,31 +2156,30 @@ function buildUnified3dHtml(scene) {
             return;
         }
 
-        // --- Tab 3: Collision (COL) — Identical in Single & Assembly with Multi-Select Filter! ---
+        // --- Tab 3: Collision (COL) — Strict Subtree Aggregation + Multi-Select Filter! ---
         const colCard = document.createElement("div");
         colCard.className = "card";
 
-        // Gather COL material counts ONLY for selected part (or currently visible parts when root/non-mesh node is selected!)
-        // Respects Extras toggle AND active COL index so hidden wrecks or COL 1 don't unexpectedly mix into COL 0!
+        // Strictly gather COL meshes belonging to the selected node AND its visible descendants.
+        // Leaf helpers or empty ObjectTemplates with no mesh descendants cleanly report 0 COL meshes!
+        const selSubtree = selectedIdx >= 0 ? getSubtreeSet(selectedIdx) : new Set();
+        const hasDescendants = selSubtree.size > 1;
         const targetMeshes = [];
-        if (m) {
-            targetMeshes.push({ meshId: p.meshId, mesh: m, label: p.name });
-        } else {
-            const seenMid = new Set();
-            for (const part of PARTS) {
-                if (!isPartRendered(part) || !part.meshId || seenMid.has(part.meshId)) continue;
-                const mm = SCENE.meshes[part.meshId];
-                if (mm && mm.cols && mm.cols.length > 0) {
-                    seenMid.add(part.meshId);
-                    targetMeshes.push({ meshId: part.meshId, mesh: mm, label: part.name });
-                }
+        const seenMid = new Set();
+        for (const idx of selSubtree) {
+            const part = PARTS[idx];
+            if (!part || (!showExtras && part.isExtra) || (idx !== selectedIdx && !part._visible)) continue;
+            if (!part.meshId || seenMid.has(part.meshId)) continue;
+            const mm = SCENE.meshes[part.meshId];
+            if (mm && mm.cols && mm.cols.length > 0) {
+                seenMid.add(part.meshId);
+                targetMeshes.push({ partIdx: idx, meshId: part.meshId, mesh: mm, label: part.name });
             }
         }
 
         const effectiveColLabel = activeCol === "all" ? "All COLs" : (activeCol >= 0 ? ("COL " + activeCol) : "COL 0");
         const agg = new Map(); // matId -> faceCount
         for (const tm of targetMeshes) {
-            if (!tm.mesh.cols || tm.mesh.cols.length === 0) continue;
             const cIndices = activeCol === "all"
                 ? tm.mesh.cols.map((_, ci) => ci)
                 : [activeCol >= 0 ? Number(activeCol) : 0];
@@ -2127,18 +2192,43 @@ function buildUnified3dHtml(scene) {
             }
         }
 
-        const srcBadge = m ? (m.isUnpackedSm ? "DISK · Editable" : "RFA · Read-only") : "Visible Parts";
-        colCard.innerHTML = '<div class="card-hdr"><span>Collision (' + (m ? escapeHtmlLocal(m.name) : "All Visible") + ' · ' + effectiveColLabel + ')</span><span class="part-tag">' + srcBadge + '</span></div>';
+        const isSingleSelfMesh = Boolean(m && targetMeshes.length === 1 && targetMeshes[0].meshId === p.meshId);
+        const hdrTitle = isSingleSelfMesh
+            ? ('Collision (' + escapeHtmlLocal(m.name) + ' · ' + effectiveColLabel + ')')
+            : ('Collision (' + escapeHtmlLocal(p ? p.name : "Node") + (hasDescendants ? " subtree" : "") + ' · ' + effectiveColLabel + ')');
+        const srcBadge = targetMeshes.length === 0
+            ? "0 COLs"
+            : (isSingleSelfMesh
+                ? (m.isUnpackedSm ? "DISK · Editable" : "RFA · Read-only")
+                : (targetMeshes.length + " .sm mesh" + (targetMeshes.length === 1 ? "" : "es")));
+        colCard.innerHTML = '<div class="card-hdr"><span>' + hdrTitle + '</span><span class="part-tag">' + srcBadge + '</span></div>';
 
-        if (m && (!m.cols || m.cols.length === 0)) {
-            colCard.innerHTML += '<div class="hint">This <code>.sm</code> mesh contains <b>0 collision meshes</b> (visual geometry only — no COL hitmesh/hull to inspect or paint).</div>';
+        if (targetMeshes.length === 0) {
+            if (m) {
+                colCard.innerHTML += '<div class="hint"><code>' + escapeHtmlLocal(m.name) + '</code>' +
+                    (hasDescendants ? ' and its child parts contain' : ' contains') +
+                    ' <b>0 collision meshes</b> (visual geometry only).</div>';
+            } else {
+                colCard.innerHTML += '<div class="hint">No collision meshes on <code>' + escapeHtmlLocal(p ? p.name : "this node") + '</code>' +
+                    (hasDescendants ? ' or any of its visible children.' : ' (no <code>.sm</code> geometry attached).') + '</div>';
+            }
             host.appendChild(colCard);
             return;
         }
         if (agg.size === 0) {
-            colCard.innerHTML += '<div class="hint">No collision meshes found for ' + effectiveColLabel + '. Try switching COL layer above.</div>';
+            colCard.innerHTML += '<div class="hint">No collision faces in <b>' + effectiveColLabel + '</b> for this ' +
+                (hasDescendants ? 'subtree' : 'mesh') + '. Try switching the COL layer above.</div>';
             host.appendChild(colCard);
             return;
+        }
+        if (!isSingleSelfMesh && hasDescendants) {
+            const subHint = document.createElement("div");
+            subHint.className = "hint";
+            subHint.style.marginBottom = "4px";
+            subHint.textContent = m
+                ? ("Aggregated from " + m.name + " + " + (targetMeshes.length - 1) + " child .sm mesh(es) underneath.")
+                : ("Aggregated from " + targetMeshes.length + " child .sm mesh(es) in this subtree. Select a child .sm part to edit/paint its faces.");
+            colCard.appendChild(subHint);
         }
 
         const quickRow = document.createElement("div");
@@ -2229,7 +2319,7 @@ function buildUnified3dHtml(scene) {
             const edCard = document.createElement("div");
             edCard.className = "card";
             edCard.innerHTML =
-                '<div class="card-hdr"><span>Edit Unpacked .sm Collision</span><span class="part-tag">' + st.edits.size + ' pending</span></div>' +
+                '<div class="card-hdr"><span>Edit ' + escapeHtmlLocal(m.name) + ' COL</span><span class="part-tag">' + st.edits.size + ' pending</span></div>' +
                 '<div class="hint" style="margin-bottom:6px">Enable <b>Paint COL Faces</b> to click individual collision triangles in 3D and assign a new Game.rfa material ID, or use <b>Remap</b> for bulk replacement.</div>';
 
             // Target material dropdown
