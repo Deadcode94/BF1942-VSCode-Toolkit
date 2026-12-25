@@ -6,9 +6,10 @@ import unittest
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT_DIR / "Scripts" / "tools"))
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
-import bf42_tool as bt
+from Scripts.tools import bf42_tool as bt  # noqa: E402
 
 
 def _make_base_vfs(root: Path) -> bt.VFSIndex:
