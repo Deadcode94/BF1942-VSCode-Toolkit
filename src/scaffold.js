@@ -44,6 +44,38 @@ function validateTemplateName(name) {
 }
 
 /**
+ * Validate a BF1942 mod name (adds reserved base-mod guard over validateTemplateName).
+ */
+function validateModName(name) {
+    const baseErr = validateTemplateName(name);
+    if (baseErr) {
+        return baseErr;
+    }
+    if (name.trim().toLowerCase() === "bf1942") {
+        return "Cannot name a custom mod 'bf1942' (reserved for the vanilla base game).";
+    }
+    return null;
+}
+
+/**
+ * Guard against auto-writing a new mod skeleton into Windows Program Files
+ * or directly inside the vanilla Mods/bf1942 directory.
+ */
+function isProtectedInstallPath(dirPath) {
+    if (!dirPath || typeof dirPath !== "string") {
+        return null;
+    }
+    const norm = path.resolve(dirPath).replace(/\\/g, "/").toLowerCase();
+    if (/^[a-z]:\/program files(?: \(x86\))?(?:\/|$)/i.test(norm)) {
+        return "Avoid scaffolding directly inside Windows Program Files (UAC/write-protected). Choose a writable dev workspace folder instead.";
+    }
+    if (/(?:^|\/)mods\/bf1942(?:\/|$)/i.test(norm)) {
+        return "Avoid scaffolding inside the vanilla Mods/bf1942 folder. Choose a dedicated dev workspace folder instead.";
+    }
+    return null;
+}
+
+/**
  * Case-insensitive entry lookup in a directory. Returns the actual entry name or null.
  */
 function findEntryCI(dir, targetName) {
@@ -1005,16 +1037,213 @@ function makeEffectFiles(name, includeSounds) {
     return files;
 }
 
+function makeStarterMapFiles(mapName) {
+    const lvlPrefix = `bf1942/levels/${mapName}`;
+    const envRcm = `${lvlPrefix}/Textures/ENVMAP_G_.rcm`;
+    return [
+        {
+            relPath: `${lvlPrefix}/Init.con`,
+            content: [
+                `rem *** ${mapName} — Starter Level Init (Refractor 1) ***`,
+                `ShaderManager.setTextureParam envmap ${envRcm}`,
+                "renderer.vertexFogEnable 1",
+                "renderer.fogColorVec 0.71/0.74/0.79",
+                "renderer.globalLodPercent 1",
+                "renderer.globalAmbientColor 0.14/0.12/0.13",
+                "renderer.ambientColor 0.1/0.1/0.1",
+                "renderer.diffuseColor 0.4/0.38/0.36",
+                "renderer.specularColor 0.3/0.3/0.3",
+                "textureManager.alternativePath Texture/Europe",
+                "shadow.shadowColor 0.6",
+                "Game.setViewDistance 500",
+                "Game.spawnPlayers 1",
+                "",
+                "rem *** Teams & Kits ***",
+                "game.setTeamSkin 1 GermanSoldier",
+                "game.setKit 1 0 German_Scout",
+                "game.setKit 1 1 German_Assault",
+                "game.setKit 1 2 German_AT",
+                "game.setKit 1 3 German_Medic",
+                "game.setKit 1 4 German_Engineer",
+                "",
+                "game.setTeamSkin 2 USSoldier",
+                "game.setKit 2 0 US_Scout",
+                "game.setKit 2 1 US_Assault",
+                "game.setKit 2 2 US_AT",
+                "game.setKit 2 3 US_Medic",
+                "game.setKit 2 4 US_Engineer",
+                "",
+                "rem *** Before-spawn camera ***",
+                "game.setBeforeSpawnCameraPosition 512/120/512",
+                "",
+                "run Init/SkyAndSun",
+                "run Init/Terrain",
+                "run StaticObjects",
+                "run Conquest",
+                ""
+            ].join("\n")
+        },
+        {
+            relPath: `${lvlPrefix}/Init/SkyAndSun.con`,
+            content: [
+                `rem *** ${mapName} — Sky & Sun ***`,
+                "GeometryTemplate.create StandardMesh SkyBox",
+                "GeometryTemplate.file sky_elalamein_m1",
+                ""
+            ].join("\n")
+        },
+        {
+            relPath: `${lvlPrefix}/Init/Terrain.con`,
+            content: [
+                `rem *** ${mapName} — Terrain Definition ***`,
+                "GeometryTemplate.create PatchTerrain terrainGeometry",
+                `GeometryTemplate.file ${lvlPrefix}/Heightmap.raw`,
+                "GeometryTemplate.worldSize 1024",
+                "GeometryTemplate.yScale 0.6",
+                `GeometryTemplate.texBaseName ${lvlPrefix}/Textures/Tx`,
+                "GeometryTemplate.texOffsetX 2",
+                "GeometryTemplate.texOffsetY 2",
+                "GeometryTemplate.detailTexName Texture/Detail",
+                "GeometryTemplate.waterLevel 30",
+                "GeometryTemplate.seaFloorLevel 0",
+                "GeometryTemplate.waveHeight 0.5",
+                ""
+            ].join("\n")
+        },
+        {
+            relPath: `${lvlPrefix}/StaticObjects.con`,
+            content: [
+                `rem *** ${mapName} — Static Objects ***`,
+                "rem Add Object.create / Object.absolutePosition / Object.rotation entries below.",
+                ""
+            ].join("\n")
+        },
+        {
+            relPath: `${lvlPrefix}/Conquest.con`,
+            content: [
+                `rem *** ${mapName} — Conquest Gamemode ***`,
+                "game.setNumberOfTickets 1 200",
+                "game.setNumberOfTickets 2 200",
+                "game.setTicketLostPerMin 1 10",
+                "game.setTicketLostPerMin 2 10",
+                ""
+            ].join("\n")
+        },
+        {
+            relPath: `${lvlPrefix}/Menu/Init.con`,
+            content: [
+                `rem *** ${mapName} — Level Menu / Briefing ***`,
+                "Game.setLocalized 0",
+                `game.setAlliedSkirmish "${mapName} — Allied briefing."`,
+                `game.setAxisSkirmish "${mapName} — Axis briefing."`,
+                ""
+            ].join("\n")
+        },
+        {
+            relPath: envRcm,
+            content: [
+                "[CubeMap]",
+                `PositiveX = ${lvlPrefix}/Textures/env_${mapName}_02.dds`,
+                `NegativeX = ${lvlPrefix}/Textures/env_${mapName}_04.dds`,
+                `PositiveY = ${lvlPrefix}/Textures/env_${mapName}_05.dds`,
+                `NegativeY = ${lvlPrefix}/Textures/env_${mapName}_06.dds`,
+                `PositiveZ = ${lvlPrefix}/Textures/env_${mapName}_01.dds`,
+                `NegativeZ = ${lvlPrefix}/Textures/env_${mapName}_03.dds`,
+                ""
+            ].join("\n")
+        }
+    ];
+}
+
+/**
+ * Generate a clean unpacked BF1942 Mod dev root (compatible with BF1942_r.exe unpacked iteration
+ * and BF1942 Toolkit release .rfa packing).
+ */
+function makeModSkeletonFiles(modName, modOptions = {}) {
+    const parentMod = String(modOptions.parentMod || "").trim();
+    const version = String(modOptions.version || "0.1").trim() || "0.1";
+    const description = String(modOptions.description || `${modName} for Battlefield 1942`).trim();
+    const starterMap = String(modOptions.starterMap || "").trim();
+
+    const initLines = [
+        `rem *** ${modName} — Battlefield 1942 Mod Configuration ***`,
+        `game.CustomGameName ${modName}`,
+        `game.addModPath Mods/${modName}/`
+    ];
+    if (parentMod && parentMod.toLowerCase() !== "bf1942" && parentMod.toLowerCase() !== modName.toLowerCase()) {
+        initLines.push(`game.addModPath Mods/${parentMod}/`);
+    }
+    initLines.push(
+        "game.addModPath Mods/bf1942/",
+        "",
+        `game.setCustomGameVersion ${version}`,
+        'game.setCustomGameUrl "http://example.invalid"',
+        `game.setCustomGameInfo "${description.replace(/"/g, "'")}"`,
+        ""
+    );
+
+    const files = [
+        {
+            relPath: `Mods/${modName}/Init.con`,
+            content: initLines.join("\n")
+        },
+        {
+            relPath: "README.md",
+            content: [
+                `# ${modName} (Battlefield 1942 Mod Dev Workspace)`,
+                "",
+                "This workspace uses the canonical unpacked **Refractor 1 (`BF1942_r.exe`)** dev layout:",
+                "",
+                "- `Mods/" + modName + "/Init.con` — Mod manifest & search-path cascade (`Mods/bf1942/` lowercase for Linux dedicated server compatibility).",
+                "- `Mods/" + modName + "/Archives/` — Release `.rfa` output target (keep loose dev folders out of `Archives/`).",
+                "- `objects/` — Auto-discovered vehicle, weapon, building, and effect scripts (`Geometries.con`, `Objects.con`, `Physics.con`, `Weapons.con`, `Network.con`, `Effects.con`).",
+                "- `bf1942/game/` — Optional `Game.rfa` overrides (`damage_system/`, `materialManagerDefine.con`, etc.).",
+                "- `bf1942/levels/` — Unpacked custom levels (packed with VFS prefix `bf1942/levels/<MapName>/`).",
+                "- `animations/`, `standardmesh/`, `texture/`, `sound/`, `menu/` — Unpacked asset trees.",
+                "",
+                "## Next Steps in VS Code",
+                "1. Open this folder in VS Code — BF1942 Toolkit automatically detects it as an **Unpacked Mod Root**.",
+                "2. Run **`BF1942: New...`** to scaffold vehicles, weapons, buildings, effects, or `.ssc` sound sets.",
+                "3. Run **`BF1942: Validate Entire Mod`** to check templates, meshes, sounds, and shaders against vanilla `bf1942`.",
+                "4. Use **`BF1942: Pack Current Level (.rfa)`** or **`BF1942: Pack Mod (Full Release)`** when ready to test in retail `BF1942.exe`.",
+                ""
+            ].join("\n")
+        }
+    ];
+
+    const dirs = [
+        `Mods/${modName}/Archives`,
+        `Mods/${modName}/Music`,
+        `Mods/${modName}/Settings`,
+        "objects",
+        "bf1942/game",
+        "bf1942/levels",
+        "animations",
+        "standardmesh",
+        "texture",
+        "sound",
+        "menu"
+    ];
+
+    if (starterMap) {
+        files.push(...makeStarterMapFiles(starterMap));
+        dirs.push(`bf1942/levels/${starterMap}/Textures`);
+    }
+
+    return { files, dirs };
+}
+
 /**
  * Build a complete scaffold plan (pure function — writes nothing to disk).
  */
 function buildScaffoldPlan(options) {
     const {
-        blueprintKind,       // "vehicle" | "static" | "weapon" | "effect" | "sound"
+        blueprintKind,       // "mod" | "vehicle" | "static" | "weapon" | "effect" | "sound"
         name,
         parentDir,
         vehicleSubtype = "land", // "land" | "tank" | "air" | "sea" | "override"
         addons = {},         // { weapons, sounds, effects, ai }
+        modOptions = {},     // { parentMod, version, description, starterMap }
         levelEmbedded = false,
         loaderStyle = "dice", // "dice" (<Name>/<Name>.con) | "run" (<Name>/run.con)
         hubPath = null,
@@ -1025,14 +1254,35 @@ function buildScaffoldPlan(options) {
     const warnings = [];
     let targetDir;
     let files;
+    let dirs = [];
     let primaryRelPath;
+
+    if (blueprintKind === "mod") {
+        targetDir = path.join(parentDir, cleanName);
+        const modBuilt = makeModSkeletonFiles(cleanName, modOptions);
+        files = modBuilt.files;
+        dirs = modBuilt.dirs;
+        primaryRelPath = `Mods/${cleanName}/Init.con`;
+        const protWarn = isProtectedInstallPath(targetDir);
+        if (protWarn) {
+            warnings.push(protWarn);
+        }
+        return {
+            targetDir,
+            primaryFile: path.join(targetDir, primaryRelPath),
+            files,
+            dirs,
+            hubUpdate: null,
+            warnings
+        };
+    }
 
     if (blueprintKind === "sound") {
         // Sound script sets create <Name>.ssc + High/Mid/Low directly inside parentDir
         targetDir = parentDir;
         files = makeSscFiles(cleanName, "");
         primaryRelPath = `${cleanName}.ssc`;
-        return { targetDir, primaryFile: path.join(targetDir, primaryRelPath), files, hubUpdate: null, warnings };
+        return { targetDir, primaryFile: path.join(targetDir, primaryRelPath), files, dirs, hubUpdate: null, warnings };
     }
 
     targetDir = path.join(parentDir, cleanName);
@@ -1086,6 +1336,7 @@ function buildScaffoldPlan(options) {
         targetDir,
         primaryFile: path.join(targetDir, primaryRelPath),
         files,
+        dirs,
         hubUpdate,
         warnings
     };
@@ -1103,7 +1354,16 @@ function applyScaffoldPlan(plan, { wireHub = false } = {}) {
         }
     }
     if (conflicts.length > 0) {
-        return { ok: false, conflicts, createdFiles: [], hubUpdated: false };
+        return { ok: false, conflicts, createdFiles: [], createdDirs: [], hubUpdated: false };
+    }
+
+    const createdDirs = [];
+    for (const relDir of (plan.dirs || [])) {
+        const destDir = path.join(plan.targetDir, relDir);
+        if (!fs.existsSync(destDir)) {
+            fs.mkdirSync(destDir, { recursive: true });
+            createdDirs.push(destDir);
+        }
     }
 
     const createdFiles = [];
@@ -1133,11 +1393,13 @@ function applyScaffoldPlan(plan, { wireHub = false } = {}) {
         }
     }
 
-    return { ok: true, conflicts: [], createdFiles, hubUpdated };
+    return { ok: true, conflicts: [], createdFiles, createdDirs, hubUpdated };
 }
 
 module.exports = {
     validateTemplateName,
+    validateModName,
+    isProtectedInstallPath,
     detectBfContext,
     resolveDefaultParentDir,
     buildScaffoldPlan,

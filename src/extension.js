@@ -3,6 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const scaffold = require("./scaffold");
+const quickFixes = require("./quick_fixes");
 const vfsIntegration = require("./vfs_integration");
 const rfaInspector = require("./rfa_inspector");
 const rfaPacker = require("./rfa_packer");
@@ -2060,7 +2061,7 @@ function inputStep(vscode, opts) {
  * Interactive multi-step Command Palette wizard (`BF1942: New...`) with Back/Forward navigation,
  * preserved selections, and a full file preview before writing anything to disk.
  */
-async function runScaffoldWizard(vscode) {
+async function runScaffoldWizard(vscode, options = {}) {
     const activeEditor = vscode.window.activeTextEditor;
     const activeFile = activeEditor && activeEditor.document && activeEditor.document.uri.scheme === "file"
         ? activeEditor.document.uri.fsPath
@@ -2077,6 +2078,11 @@ async function runScaffoldWizard(vscode) {
             : "Standalone folder";
 
     const blueprintItems = [
+        {
+            label: "Mod Skeleton (Unpacked Dev Workspace)",
+            description: "Mods/<MyMod>/Init.con + canonical BF1942_r.exe dev folders + optional starter map",
+            value: "mod"
+        },
         {
             label: "Vehicle",
             description: "PlayerControlObject + LodObject + Engine/Physics + Geometries + Network",
@@ -2112,12 +2118,14 @@ async function runScaffoldWizard(vscode) {
         { label: "Level Override (existing vehicle)", description: "Minimal ObjectTemplate.active override (no Geometries/Physics/Network)", value: "override" }
     ];
 
+    const startBlueprint = options && options.initialBlueprint === "mod" ? "mod" : "vehicle";
     const state = {
-        blueprint: "vehicle",
-        blueprintLabel: "Vehicle",
+        blueprint: startBlueprint,
+        blueprintLabel: startBlueprint === "mod" ? "Mod Skeleton" : "Vehicle",
         vehicleSubtype: "land",
         name: "",
         addons: { weapons: false, sounds: false, effects: false, ai: false },
+        modOptions: { parentMod: "", version: "0.1", description: "", starterMap: "" },
         parentDir: null,
         finalCtx: null,
         levelEmbedded: false,
@@ -2151,6 +2159,10 @@ async function runScaffoldWizard(vscode) {
     };
 
     const computeTotalSteps = () => {
+        if (state.blueprint === "mod") {
+            // [blueprint] + name + modCascade + modStarterMap + destination + review
+            return (options && options.initialBlueprint === "mod") ? 5 : 6;
+        }
         // blueprint + [subtype] + name + [addons] + destination + [targetMode] + review
         let total = 4; // blueprint, name, destination, review
         if (state.blueprint === "vehicle") total++;
@@ -2160,7 +2172,7 @@ async function runScaffoldWizard(vscode) {
         return total;
     };
 
-    const stepStack = ["blueprint"];
+    const stepStack = (options && options.initialBlueprint === "mod") ? ["name"] : ["blueprint"];
     let confirmedPlan = null;
     let wireHub = false;
 
@@ -2186,6 +2198,7 @@ async function runScaffoldWizard(vscode) {
                 state.blueprint = pick.value;
                 state.blueprintLabel = pick.label;
                 state.addons = { weapons: false, sounds: false, effects: false, ai: false };
+                state.modOptions = { parentMod: "", version: "0.1", description: "", starterMap: "" };
                 state.parentDir = null;
                 state.finalCtx = null;
             }
@@ -2214,25 +2227,29 @@ async function runScaffoldWizard(vscode) {
         }
 
         if (current === "name") {
-            const defaultPlaceholder = state.blueprint === "effect"
-                ? "e_MyEffect"
-                : state.blueprint === "sound"
-                    ? "MyVehicleEngine"
-                    : state.blueprint === "weapon"
-                        ? "MyRifle"
-                        : state.blueprint === "static"
-                            ? "MyBuilding"
-                            : "MyVehicle";
+            const defaultPlaceholder = state.blueprint === "mod"
+                ? "MyMod"
+                : state.blueprint === "effect"
+                    ? "e_MyEffect"
+                    : state.blueprint === "sound"
+                        ? "MyVehicleEngine"
+                        : state.blueprint === "weapon"
+                            ? "MyRifle"
+                            : state.blueprint === "static"
+                                ? "MyBuilding"
+                                : "MyVehicle";
 
             const val = await inputStep(vscode, {
                 title: `BF1942: New ${state.blueprintLabel} — Name`,
-                prompt: "Enter the BF1942 template / folder name (letters, digits, underscores, hyphens; no spaces)",
+                prompt: state.blueprint === "mod"
+                    ? "Enter the mod folder & game identifier (e.g. MyMod — letters, digits, underscores, hyphens; no spaces)"
+                    : "Enter the BF1942 template / folder name (letters, digits, underscores, hyphens; no spaces)",
                 placeholder: defaultPlaceholder,
                 value: state.name,
-                showBack: true,
+                showBack: stepStack.length > 1,
                 step: stepNum,
                 totalSteps,
-                validate: (v) => scaffold.validateTemplateName(v)
+                validate: (v) => state.blueprint === "mod" ? scaffold.validateModName(v) : scaffold.validateTemplateName(v)
             });
             if (val === WIZARD_CANCEL) return;
             if (val === WIZARD_BACK) {
@@ -2240,7 +2257,107 @@ async function runScaffoldWizard(vscode) {
                 continue;
             }
             state.name = val.trim();
-            stepStack.push(getAddonOptions(state.blueprint).length > 0 ? "addons" : "destination");
+            if (state.blueprint === "mod") {
+                stepStack.push("modCascade");
+            } else {
+                stepStack.push(getAddonOptions(state.blueprint).length > 0 ? "addons" : "destination");
+            }
+            continue;
+        }
+
+        if (current === "modCascade") {
+            const cascadeItems = [
+                {
+                    label: "Standard Cascade over Vanilla BF1942 (Recommended)",
+                    description: `Mods/${state.name}/ -> Mods/bf1942/`,
+                    mode: "base"
+                },
+                {
+                    label: "Sub-Mod Cascade over a Parent Mod",
+                    description: `Mods/${state.name}/ -> Mods/<ParentMod>/ -> Mods/bf1942/`,
+                    mode: "submod"
+                }
+            ];
+            const pick = await pickStep(vscode, {
+                title: `BF1942: New Mod '${state.name}' — Search-Path Cascade`,
+                placeholder: "Choose which mod(s) this mod inherits from",
+                items: cascadeItems,
+                showBack: true,
+                step: stepNum,
+                totalSteps,
+                activePredicate: (it) => it.mode === (state.modOptions.parentMod ? "submod" : "base")
+            });
+            if (pick === WIZARD_CANCEL) return;
+            if (pick === WIZARD_BACK) {
+                stepStack.pop();
+                continue;
+            }
+            if (pick.mode === "submod") {
+                const parentVal = await inputStep(vscode, {
+                    title: `BF1942: New Mod '${state.name}' — Parent Mod`,
+                    prompt: "Enter the parent mod folder name under Mods/ (e.g. XPack1, DesertCombat, GCMOD)",
+                    placeholder: "XPack1",
+                    value: state.modOptions.parentMod,
+                    showBack: true,
+                    step: stepNum,
+                    totalSteps,
+                    validate: (v) => scaffold.validateModName(v)
+                });
+                if (parentVal === WIZARD_CANCEL) return;
+                if (parentVal === WIZARD_BACK) continue;
+                state.modOptions.parentMod = parentVal.trim();
+            } else {
+                state.modOptions.parentMod = "";
+            }
+            stepStack.push("modStarterMap");
+            continue;
+        }
+
+        if (current === "modStarterMap") {
+            const mapItems = [
+                {
+                    label: "Minimal Mod Root (No Starter Map)",
+                    description: "Creates Mods/<Mod>/Init.con, README.md, and canonical dev folders",
+                    mode: "none"
+                },
+                {
+                    label: "Include Starter Map Skeleton...",
+                    description: "Adds bf1942/levels/<Map>/ with valid Init.con, Menu/Init.con & ENVMAP_G_.rcm",
+                    mode: "map"
+                }
+            ];
+            const pick = await pickStep(vscode, {
+                title: `BF1942: New Mod '${state.name}' — Starter Map`,
+                placeholder: "Optionally generate a starter unpacked level skeleton",
+                items: mapItems,
+                showBack: true,
+                step: stepNum,
+                totalSteps,
+                activePredicate: (it) => it.mode === (state.modOptions.starterMap ? "map" : "none")
+            });
+            if (pick === WIZARD_CANCEL) return;
+            if (pick === WIZARD_BACK) {
+                stepStack.pop();
+                continue;
+            }
+            if (pick.mode === "map") {
+                const mapVal = await inputStep(vscode, {
+                    title: `BF1942: New Mod '${state.name}' — Starter Map Name`,
+                    prompt: "Enter starter level folder name (no spaces; e.g. TestArena)",
+                    placeholder: "TestArena",
+                    value: state.modOptions.starterMap || "TestArena",
+                    showBack: true,
+                    step: stepNum,
+                    totalSteps,
+                    validate: (v) => scaffold.validateTemplateName(v)
+                });
+                if (mapVal === WIZARD_CANCEL) return;
+                if (mapVal === WIZARD_BACK) continue;
+                state.modOptions.starterMap = mapVal.trim();
+            } else {
+                state.modOptions.starterMap = "";
+            }
+            stepStack.push("destination");
             continue;
         }
 
@@ -2271,7 +2388,9 @@ async function runScaffoldWizard(vscode) {
         }
 
         if (current === "destination") {
-            const suggestedParent = scaffold.resolveDefaultParentDir(initialCtx, state.blueprint, state.vehicleSubtype);
+            const suggestedParent = state.blueprint === "mod"
+                ? (wsRoot && !scaffold.isProtectedInstallPath(wsRoot) ? path.dirname(wsRoot) : null)
+                : scaffold.resolveDefaultParentDir(initialCtx, state.blueprint, state.vehicleSubtype);
             const destItems = [];
             if (state.parentDir && state.parentDir !== suggestedParent) {
                 const customPreview = state.blueprint === "sound"
@@ -2288,15 +2407,17 @@ async function runScaffoldWizard(vscode) {
                     ? suggestedParent
                     : path.join(suggestedParent, state.name);
                 destItems.push({
-                    label: "$(folder) Use detected folder",
+                    label: state.blueprint === "mod" ? "$(folder) Create sibling dev folder" : "$(folder) Use detected folder",
                     description: previewDest,
-                    detail: ctxBadge,
+                    detail: state.blueprint === "mod" ? "Writable folder outside Program Files" : ctxBadge,
                     choice: "suggested"
                 });
             }
             destItems.push({
-                label: "$(folder-library) Choose another folder...",
-                description: "Browse for a custom parent directory",
+                label: "$(folder-library) Choose folder...",
+                description: state.blueprint === "mod"
+                    ? "Browse for any writable parent directory (never Program Files)"
+                    : "Browse for a custom parent directory",
                 choice: "browse"
             });
 
@@ -2314,8 +2435,9 @@ async function runScaffoldWizard(vscode) {
                 continue;
             }
 
+            let chosenParent = state.parentDir;
             if (pick.choice === "suggested") {
-                state.parentDir = suggestedParent;
+                chosenParent = suggestedParent;
             } else if (pick.choice === "browse") {
                 const defaultDir = state.parentDir || suggestedParent;
                 const pickedUris = await vscode.window.showOpenDialog({
@@ -2329,9 +2451,25 @@ async function runScaffoldWizard(vscode) {
                     // Stay on Destination step if user closed the folder picker
                     continue;
                 }
-                state.parentDir = pickedUris[0].fsPath;
+                chosenParent = pickedUris[0].fsPath;
             }
 
+            if (state.blueprint === "mod") {
+                const protMsg = scaffold.isProtectedInstallPath(path.join(chosenParent, state.name));
+                if (protMsg) {
+                    vscode.window.showWarningMessage(`BF1942: ${protMsg}`);
+                    continue;
+                }
+                state.parentDir = chosenParent;
+                state.finalCtx = { kind: "mod" };
+                state.levelEmbedded = false;
+                state.hubPath = null;
+                state.initWired = true;
+                stepStack.push("review");
+                continue;
+            }
+
+            state.parentDir = chosenParent;
             const finalCtx = scaffold.detectBfContext(state.parentDir);
             state.finalCtx = finalCtx;
 
@@ -2411,6 +2549,7 @@ async function runScaffoldWizard(vscode) {
                 parentDir: state.parentDir,
                 vehicleSubtype: state.vehicleSubtype,
                 addons: state.addons,
+                modOptions: state.modOptions,
                 levelEmbedded: state.levelEmbedded,
                 loaderStyle: state.loaderStyle,
                 hubPath: state.hubPath,
@@ -2470,6 +2609,19 @@ async function runScaffoldWizard(vscode) {
                 kind: vscode.QuickPickItemKind.Separator
             });
             reviewItems.push(...filePreviewItems);
+            if (Array.isArray(plan.dirs) && plan.dirs.length > 0) {
+                reviewItems.push({
+                    label: `Folders to be created (${plan.dirs.length})`,
+                    kind: vscode.QuickPickItemKind.Separator
+                });
+                for (const d of plan.dirs) {
+                    reviewItems.push({
+                        label: `$(folder) ${d}/`,
+                        description: "directory",
+                        action: "preview"
+                    });
+                }
+            }
             if (plan.hubUpdate) {
                 reviewItems.push({
                     label: "Optional level hub edit",
@@ -2531,6 +2683,20 @@ async function runScaffoldWizard(vscode) {
     const hubNote = result.hubUpdated && plan.hubUpdate
         ? ` and wired into ${path.basename(plan.hubUpdate.filePath)}`
         : "";
+    if (state.blueprint === "mod") {
+        const pickAction = await vscode.window.showInformationMessage(
+            `BF1942: Created Mod Skeleton '${cleanName}' (${result.createdFiles.length} file(s), ${(result.createdDirs || []).length} folder(s)).`,
+            "Open Folder in New Window",
+            "Reveal in Explorer"
+        );
+        if (pickAction === "Open Folder in New Window") {
+            await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(plan.targetDir), true);
+        } else if (pickAction === "Reveal in Explorer") {
+            await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(plan.primaryFile));
+        }
+        return;
+    }
+
     vscode.window.showInformationMessage(
         `BF1942: Created ${result.createdFiles.length} file(s) for '${cleanName}'${hubNote}.`
     );
@@ -3109,12 +3275,19 @@ function activate(context) {
     }
 
     const scaffoldCommand = vscode.commands.registerCommand("bf1942.scaffoldNew", () => runScaffoldWizard(vscode));
+    const scaffoldModCommand = vscode.commands.registerCommand("bf1942.scaffoldNewMod", () =>
+        runScaffoldWizard(vscode, { initialBlueprint: "mod" })
+    );
+    const quickFixDisposables = quickFixes.registerQuickFixProviders(vscode, docs, {
+        findActiveTemplateContext,
+        isPropertyValidForType
+    });
 
     context.subscriptions.push(
         conHover, conCompletion, conSignatureHelp, conFolding, conDefinition, conReferences, conOutline, conColors, conLinks,
         sscHover, sscCompletion, sscFolding, sscOutline, sscLinks,
         rsHover, rcmHover, rsCompletion, rsOutline, rsColors, rsLinks, rcmLinks,
-        openListener, scaffoldCommand
+        openListener, scaffoldCommand, scaffoldModCommand, ...quickFixDisposables
     );
 }
 
