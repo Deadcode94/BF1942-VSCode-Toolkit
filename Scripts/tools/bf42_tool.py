@@ -5225,7 +5225,7 @@ def main() -> int:
 
     p_bundle = subparsers.add_parser("bundle", help="Export a self-contained context bundle for a template.")
     p_bundle.add_argument("template", help="Template name (case-insensitive).")
-    p_bundle.add_argument("-o", "--output", type=Path, required=True, help="Output file path (.con or .txt).")
+    p_bundle.add_argument("-o", "--output", type=str, default=None, help="Output file path (.con or .txt), or '-' / omit to print to stdout.")
 
     p_schema = subparsers.add_parser("schema", help="Extract verified BF1942 command dictionary JSON.")
     p_schema.add_argument("-o", "--output", type=Path, default=Path("bf1942_schema.json"), help="Output JSON path.")
@@ -5938,8 +5938,14 @@ def main() -> int:
         except KeyError as exc:
             print(str(exc), file=sys.stderr)
             return 1
-        args.output.write_text(content, encoding="utf-8")
-        print(f"Bundle written to {args.output}")
+        if not args.output or str(args.output).strip() == "-":
+            sys.stdout.write(content)
+            if content and not content.endswith("\n"):
+                sys.stdout.write("\n")
+        else:
+            out_path = Path(args.output)
+            out_path.write_text(content, encoding="utf-8")
+            print(f"Bundle written to {out_path}")
         return 0
 
     return 0

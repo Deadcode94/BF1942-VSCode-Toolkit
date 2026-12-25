@@ -2100,6 +2100,129 @@ function formatAuditMarkdownReport(report) {
     return lines.join("\n");
 }
 
+/**
+ * Format a `bf42_tool.py trace <Template> --json` tree into a readable Markdown report
+ * with both an indented overview tree and clickable `file:///` / `bf1942-rfa://` source links.
+ */
+function formatTraceMarkdownReport(traceData, meta = {}) {
+    if (!traceData || !traceData.found || !traceData.root) {
+        const q = (traceData && traceData.query) || meta.template || "(unknown)";
+        const sugg = (traceData && Array.isArray(traceData.suggestions) && traceData.suggestions.length > 0)
+            ? `\n\n**Did you mean:** ${traceData.suggestions.map((s) => `\`${s}\``).join(", ")}`
+            : "";
+        return `# BF1942 Template Trace — Not Found\n\nTemplate \`${q}\` was not found in the active VFS.${sugg}\n`;
+    }
+
+    const root = traceData.root;
+    const stats = {
+        templates: 0,
+        geometries: new Set(),
+        networkables: new Set(),
+        lodSelectors: new Set(),
+        soundScripts: new Set(),
+        missingCount: 0
+    };
+    const treeLines = [];
+    const sourceLinks = [];
+
+    function walk(node, depth) {
+        const indent = "  ".repeat(depth);
+        const rel = node.relation || "child";
+        if (node.missing) {
+            stats.missingCount++;
+            treeLines.push(`${indent}- ${rel} -> [MISSING] ${node.name}`);
+            return;
+        }
+        const layersTag = Array.isArray(node.layers) ? node.layers.join("+") : "";
+        const cycleTag = node.already_shown ? " (already shown)" : "";
+        treeLines.push(`${indent}- ${rel} [${layersTag}] ${node.name} (${node.type || "Unknown"})${cycleTag}`);
+        if (node.already_shown) return;
+
+        stats.templates++;
+        const seenSrc = new Set();
+        for (const s of (node.sources || [])) {
+            const ln = s.line || 1;
+            const shortFile = String(s.file || "").replace(/^\[[^\]]+\]\//i, "");
+            const dedup = `${s.layer}|${shortFile}|${ln}|${s.action}`;
+            if (seenSrc.has(dedup)) continue;
+            seenSrc.add(dedup);
+            let linkMd = `\`${shortFile}:${ln}\``;
+            let rfaComment = "";
+            if (s.rfa_path && s.rfa_member) {
+                const parts = buildRfaUriComponents(s.rfa_path, s.rfa_member, s.layer || "RFA");
+                linkMd = `\`${shortFile}:${ln}\` (${path.basename(s.rfa_path)})`;
+                rfaComment = ` <!-- bf1942-rfa:?${parts.query}#L${ln} -->`;
+            } else if (s.abs_path) {
+                const fileUri = "file:///" + encodeURI(String(s.abs_path).replace(/\\/g, "/"));
+                linkMd = `[${shortFile}:${ln}](${fileUri}#L${ln})`;
+            }
+            sourceLinks.push(`- **\`${node.name}\`** (\`${node.type || "?"}\`, \`${s.action || "def"}\`) [${s.layer || "?"}] — ${linkMd}${rfaComment}`);
+        }
+
+        const sub = "  ".repeat(depth + 1);
+        for (const g of (node.geometries || [])) {
+            if (g.missing) {
+                stats.missingCount++;
+                treeLines.push(`${sub}* Geometry [MISSING] ${g.name}`);
+            } else {
+                stats.geometries.add(String(g.name || "").toLowerCase());
+                const meshes = (g.meshes || []).map((m) => {
+                    if (!m.ok) stats.missingCount++;
+                    return `${m.file} (${m.ok ? "OK" : "MISSING"})`;
+                });
+                const mStr = meshes.length > 0 ? ` -> ${meshes.join(", ")}` : "";
+                treeLines.push(`${sub}* Geometry [${(g.layers || []).join("+")}] ${g.name}${mStr}`);
+            }
+        }
+        for (const n of (node.networkables || [])) {
+            stats.networkables.add(String(n.name || "").toLowerCase());
+            if (n.missing) stats.missingCount++;
+            treeLines.push(`${sub}* NetworkableInfo ${n.name} (${n.missing ? "MISSING" : "OK"})`);
+        }
+        for (const ls of (node.lod_selectors || [])) {
+            stats.lodSelectors.add(String(ls.name || "").toLowerCase());
+            if (ls.missing) stats.missingCount++;
+            treeLines.push(`${sub}* LodSelector ${ls.name} (${ls.missing ? "MISSING" : "OK"})`);
+        }
+        for (const sc of (node.sound_scripts || [])) {
+            stats.soundScripts.add(String(sc.path || "").toLowerCase());
+            if (!sc.ok) stats.missingCount++;
+            treeLines.push(`${sub}* SoundScript ${sc.path} (${sc.ok ? "OK" : "MISSING"})`);
+        }
+        for (const ch of (node.children || [])) {
+            walk(ch, depth + 1);
+        }
+    }
+
+    walk(root, 0);
+
+    const out = [];
+    out.push(`# BF1942 Template Trace — \`${root.name}\` (\`${root.type || "Unknown"}\`)`);
+    out.push("");
+    if (meta.modName) out.push(`- **Mod:** \`${meta.modName}\``);
+    if (meta.levelName) out.push(`- **Active Level:** \`${meta.levelName}\``);
+    out.push(
+        `- **Resolved Totals:** ${stats.templates} ObjectTemplate(s), ${stats.geometries.size} GeometryTemplate(s), ` +
+        `${stats.networkables.size} NetworkableInfo(s), ${stats.lodSelectors.size} LodSelector(s), ` +
+        `${stats.soundScripts.size} SoundScript(s)` +
+        (stats.missingCount > 0 ? ` — **${stats.missingCount} MISSING**` : " — all references OK")
+    );
+    out.push("");
+    out.push("## Dependency Tree");
+    out.push("");
+    out.push("```text");
+    out.push(...treeLines);
+    out.push("```");
+    out.push("");
+    if (sourceLinks.length > 0) {
+        out.push("## Clickable Definitions & Overrides");
+        out.push("");
+        out.push(...sourceLinks);
+        out.push("");
+    }
+    return out.join("\n");
+}
+
 // --- VS Code Runtime Controller ---
 
 function createVfsController(vscode, context) {
@@ -4510,6 +4633,170 @@ function createVfsController(vscode, context) {
         symbolsBrowser.open(state.symbols, buildSymbolsMeta(), targetKey ? { kind: targetKind, key: targetKey } : null);
     }
 
+    async function resolveObjectTemplateForAction(explicitArg, pickerTitle) {
+        const activeEditor = vscode.window.activeTextEditor;
+        const activeDoc = activeEditor ? activeEditor.document : null;
+        if (!(await ensureSymbolsLoadedForUi())) {
+            vscode.window.showInformationMessage("No BF1942 symbols loaded yet. Configure your BF1942 folder or select a mod first.");
+            return null;
+        }
+        const objReg = (state.symbols && state.symbols.object_templates) || {};
+
+        let targetKey = "";
+        if (typeof explicitArg === "string" && explicitArg.trim()) {
+            targetKey = explicitArg.trim().toLowerCase();
+        } else if (explicitArg && typeof explicitArg === "object" && explicitArg.key) {
+            targetKey = String(explicitArg.key).toLowerCase();
+        } else if (activeEditor && activeDoc && isBfDocument(activeDoc)) {
+            const pos = activeEditor.selection.active;
+            const wordRange = activeDoc.getWordRangeAtPosition(pos, /[A-Za-z0-9_.-]+/);
+            const word = wordRange ? activeDoc.getText(wordRange).toLowerCase() : "";
+            if (word && objReg[word]) {
+                targetKey = word;
+            } else {
+                for (let ln = pos.line; ln >= 0; ln--) {
+                    const txt = activeDoc.lineAt(ln).text.trim();
+                    const m = /^ObjectTemplate\.(?:create\s+\S+\s+|active\s+)(\S+)/i.exec(txt);
+                    if (m) {
+                        const k = m[1].toLowerCase();
+                        if (objReg[k]) {
+                            targetKey = k;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!targetKey) {
+            const items = Object.entries(objReg).map(([k, rec]) => {
+                const layers = Array.isArray(rec.layers) ? rec.layers : [];
+                const topLayer = layers[0] || "BF1942";
+                const rank = getLayerSortRank(topLayer);
+                return {
+                    label: rec.name || k,
+                    description: `${rec.type || "ObjectTemplate"} · [${layers.join("+") || topLayer}]`,
+                    key: k,
+                    rank
+                };
+            });
+            items.sort((a, b) => (a.rank - b.rank) || a.label.localeCompare(b.label));
+            const picked = await vscode.window.showQuickPick(items, {
+                title: pickerTitle,
+                placeHolder: "Search any indexed ObjectTemplate (e.g. Sherman, Willy, Colt, B17)..."
+            });
+            if (!picked) return null;
+            targetKey = picked.key;
+        }
+
+        const rec = objReg[targetKey];
+        return (rec && rec.name) ? rec.name : targetKey;
+    }
+
+    function buildActiveTemplateCliArgs(cfg) {
+        const modName = state.activeMod || "bf1942";
+        const args = buildCommonCliArgs(cfg, modName, state.currentModRoot || null);
+        if (state.currentLevelDir && fs.existsSync(state.currentLevelDir)) {
+            args.push("--level", state.currentLevelDir);
+        } else if (state.currentLevelRfa && fs.existsSync(state.currentLevelRfa)) {
+            args.push("--level-rfa", state.currentLevelRfa);
+        } else if (state.currentLevelName && cfg.gameInstallPath) {
+            args.push("--level-name", state.currentLevelName);
+        }
+        return args;
+    }
+
+    async function traceTemplateCommand(explicitArg) {
+        const tplName = await resolveObjectTemplateForAction(
+            explicitArg,
+            `BF1942 (${state.activeMod || "bf1942"}): Trace Template Tree`
+        );
+        if (!tplName) return;
+
+        const cfg = getEffectiveConfig();
+        const args = buildActiveTemplateCliArgs(cfg);
+        args.push("trace", tplName, "--json");
+
+        const res = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `BF1942: Tracing dependency tree for '${tplName}'...`,
+                cancellable: true
+            },
+            (_progress, token) => execTool(args, { token })
+        );
+        if (res.cancelled) return;
+
+        let traceData = null;
+        try {
+            traceData = JSON.parse(res.stdout);
+        } catch (_err) {
+            vscode.window.showErrorMessage(
+                `BF1942 Trace failed for '${tplName}': ${res.stderr ? res.stderr.trim().slice(0, 180) : "invalid JSON output"}`
+            );
+            return;
+        }
+
+        const md = formatTraceMarkdownReport(traceData, {
+            template: tplName,
+            modName: state.activeMod || "bf1942",
+            levelName: state.currentLevelName || ""
+        });
+        const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
+        await vscode.window.showTextDocument(doc, { preview: true });
+    }
+
+    async function exportBundleCommand(explicitArg) {
+        const tplName = await resolveObjectTemplateForAction(
+            explicitArg,
+            `BF1942 (${state.activeMod || "bf1942"}): Export Resolved Template Bundle (.con)`
+        );
+        if (!tplName) return;
+
+        const cfg = getEffectiveConfig();
+        const args = buildActiveTemplateCliArgs(cfg);
+        args.push("bundle", tplName);
+
+        const res = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `BF1942: Exporting resolved .con bundle for '${tplName}'...`,
+                cancellable: true
+            },
+            (_progress, token) => execTool(args, { token })
+        );
+        if (res.cancelled) return;
+        if (res.exitCode !== 0 || !res.stdout || !res.stdout.trim()) {
+            vscode.window.showErrorMessage(
+                `BF1942 Bundle failed for '${tplName}': ${(res.stderr || res.stdout || "template not found").trim().slice(0, 180)}`
+            );
+            return;
+        }
+
+        const bundleText = res.stdout.replace(/\r\n/g, "\n");
+        const doc = await vscode.workspace.openTextDocument({ content: bundleText, language: "bf1942" });
+        await vscode.window.showTextDocument(doc, { preview: false });
+
+        const pick = await vscode.window.showInformationMessage(
+            `BF1942: Exported resolved .con bundle for '${tplName}' (${bundleText.split("\n").length} lines).`,
+            "Save Bundle As..."
+        );
+        if (pick === "Save Bundle As...") {
+            const wsDir = (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0])
+                ? vscode.workspace.workspaceFolders[0].uri.fsPath
+                : undefined;
+            const saveUri = await vscode.window.showSaveDialog({
+                defaultUri: wsDir ? vscode.Uri.file(path.join(wsDir, `${tplName}_bundle.con`)) : undefined,
+                filters: { "BF1942 Script": ["con", "txt"] },
+                saveLabel: "Save Resolved Bundle"
+            });
+            if (saveUri) {
+                fs.writeFileSync(saveUri.fsPath, bundleText, "utf8");
+                vscode.window.showInformationMessage(`Saved bundle to ${saveUri.fsPath}`);
+            }
+        }
+    }
+
     async function assembleEntity3DCommand(explicitKey) {
         const activeEditor = vscode.window.activeTextEditor;
         const activeDoc = activeEditor ? activeEditor.document : null;
@@ -6273,6 +6560,8 @@ function createVfsController(vscode, context) {
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
     const subCmdInspectEntity = vscode.commands.registerCommand("bf1942.inspectEntity", inspectEntityCommand);
     const subCmdAssembleEntity = vscode.commands.registerCommand("bf1942.assembleEntity3D", assembleEntity3DCommand);
+    const subCmdTraceTemplate = vscode.commands.registerCommand("bf1942.traceTemplate", traceTemplateCommand);
+    const subCmdExportBundle = vscode.commands.registerCommand("bf1942.exportBundle", exportBundleCommand);
     const subCmdShowCallers = vscode.commands.registerCommand("bf1942.showFileCallers", showFileCallersCommand);
     const subCmdOpenEnclosingVfs = vscode.commands.registerCommand("bf1942.openEnclosingVfs", openEnclosingVfsCommand);
     const subCmdOpenRfaLink = vscode.commands.registerCommand("bf1942.openRfaLink", async (arg) => {
@@ -7166,7 +7455,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
@@ -8487,5 +8776,6 @@ module.exports = {
     pruneLevelModMap,
     prunePromptedLevelsMap,
     formatAuditMarkdownReport,
+    formatTraceMarkdownReport,
     createVfsController
 };

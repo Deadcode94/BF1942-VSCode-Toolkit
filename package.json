@@ -130,6 +130,18 @@
                 "category": "BF1942"
             },
             {
+                "command": "bf1942.traceTemplate",
+                "title": "Explore: Trace Template Tree...",
+                "category": "BF1942",
+                "icon": "$(type-hierarchy)"
+            },
+            {
+                "command": "bf1942.exportBundle",
+                "title": "Explore: Export Resolved Template Bundle (.con)...",
+                "category": "BF1942",
+                "icon": "$(file-code)"
+            },
+            {
                 "command": "bf1942.showFileCallers",
                 "title": "Explore: Show Who References This File",
                 "category": "BF1942"
@@ -520,6 +532,16 @@
                     "command": "bf1942.assembleEntity3D",
                     "when": "editorLangId == bf1942",
                     "group": "navigation@2"
+                },
+                {
+                    "command": "bf1942.traceTemplate",
+                    "when": "editorLangId == bf1942",
+                    "group": "navigation@3"
+                },
+                {
+                    "command": "bf1942.exportBundle",
+                    "when": "editorLangId == bf1942",
+                    "group": "navigation@4"
                 }
             ],
             "editor/title": [

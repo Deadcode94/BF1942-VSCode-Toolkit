@@ -9,6 +9,7 @@ const ext = require("../../src/extension");
 const qf = require("../../src/quick_fixes");
 const dr = require("../../src/debug_runner");
 const scaffold = require("../../src/scaffold");
+const vfsInt = require("../../src/vfs_integration");
 
 const docs = ext.loadDocs(REPO_ROOT);
 
@@ -49,5 +50,58 @@ describe("scaffold.js — Name & Protected Path Guards", () => {
         assert.equal(scaffold.validateModName("MyCustomMod"), null);
         assert.ok(scaffold.isProtectedInstallPath("C:\\Program Files\\EA Games\\MyMod"));
         assert.equal(scaffold.isProtectedInstallPath("C:\\Dev\\MyMod"), null);
+    });
+});
+
+describe("vfs_integration.js — formatTraceMarkdownReport", () => {
+    it("renders indented dependency tree and clickable file:/// and bf1942-rfa:// links", () => {
+        const md = vfsInt.formatTraceMarkdownReport({
+            found: true,
+            root: {
+                relation: "ROOT",
+                name: "Willy",
+                type: "PlayerControlObject",
+                layers: ["MOD", "BF1942"],
+                already_shown: false,
+                sources: [
+                    {
+                        layer: "MOD",
+                        file: "[MOD]/objects/vehicles/land/willy/objects.con",
+                        line: 12,
+                        action: "active",
+                        abs_path: "C:\\Dev\\MyMod\\objects\\vehicles\\land\\willy\\objects.con"
+                    },
+                    {
+                        layer: "BF1942",
+                        file: "[BF1942:Objects.rfa]/objects/vehicles/land/willy/objects.con",
+                        line: 5,
+                        action: "create",
+                        rfa_path: "C:\\Games\\BF1942\\Mods\\bf1942\\Archives\\Objects.rfa",
+                        rfa_member: "Objects/Vehicles/Land/Willy/Objects.con"
+                    }
+                ],
+                geometries: [{ name: "Willy_Hull_M1", layers: ["BF1942"], meshes: [{ file: "Willy_Hull_M1", ok: true }] }],
+                networkables: [{ name: "WillyBodyInfo", missing: false }],
+                lod_selectors: [],
+                sound_scripts: [{ path: "Sounds/WillyEngine.ssc", ok: true }],
+                children: [{ relation: "addTemplate", name: "MissingChild", missing: true }]
+            }
+        }, { modName: "MyMod", levelName: "Wake" });
+
+        assert.match(md, /# BF1942 Template Trace — `Willy`/);
+        assert.match(md, /1 MISSING/);
+        assert.match(md, /file:\/\/\/C:\/Dev\/MyMod\/objects\/vehicles\/land\/willy\/objects\.con#L12/);
+        assert.match(md, /<!-- bf1942-rfa:\?.*#L5 -->/);
+        assert.match(md, /\[MISSING\] MissingChild/);
+    });
+
+    it("renders helpful suggestions when template is not found", () => {
+        const md = vfsInt.formatTraceMarkdownReport({
+            found: false,
+            query: "Wil",
+            suggestions: ["Willy", "WillyEngine"]
+        });
+        assert.match(md, /Not Found/);
+        assert.match(md, /`Willy`, `WillyEngine`/);
     });
 });
