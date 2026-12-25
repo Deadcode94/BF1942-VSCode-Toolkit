@@ -269,16 +269,19 @@
                 {
                     "id": "bf1942.modExplorer",
                     "name": "Mod Browser",
+                    "icon": "icons/activity-bf1942.svg",
                     "contextualTitle": "BF1942 Mod Browser"
                 },
                 {
                     "id": "bf1942.activeLevel",
                     "name": "Files",
+                    "icon": "icons/activity-bf1942.svg",
                     "contextualTitle": "BF1942 Files"
                 },
                 {
                     "id": "bf1942.fileOutline",
                     "name": "File Outline",
+                    "icon": "icons/activity-bf1942.svg",
                     "contextualTitle": "BF1942 File Outline"
                 }
             ]
