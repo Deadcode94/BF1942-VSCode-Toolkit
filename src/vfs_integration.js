@@ -4136,7 +4136,7 @@ function createVfsController(vscode, context) {
             try {
                 assemblyPanel.title = title;
                 if (!options.preserveFocus) {
-                    assemblyPanel.reveal(vscode.ViewColumn.Beside, false);
+                    assemblyPanel.reveal(assemblyPanel.viewColumn || vscode.ViewColumn.Active, false);
                 }
             } catch (_e) {
                 assemblyPanel = null;
@@ -4147,7 +4147,7 @@ function createVfsController(vscode, context) {
             assemblyPanel = vscode.window.createWebviewPanel(
                 "bf1942.entityAssembly",
                 title,
-                { viewColumn: vscode.ViewColumn.Beside, preserveFocus: Boolean(options.preserveFocus) },
+                { viewColumn: vscode.ViewColumn.Active, preserveFocus: Boolean(options.preserveFocus) },
                 { enableScripts: true, retainContextWhenHidden: true }
             );
             assemblyDisposed = false;
