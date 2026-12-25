@@ -259,6 +259,24 @@ LEVEL_ENTRY_FILES = (
     "objectslightmap.con",
 )
 
+# Bf1942/Game/ entry scripts loaded directly by retail BF1942.exe ([EXE] verified)
+GAME_ENTRY_FILES = (
+    "bf1942/game/startup.con",
+    "bf1942/game/startupfrench.con",
+    "bf1942/game/init.con",
+    "bf1942/game/materialmanagersettings.con",
+    "bf1942/game/aibehaviours.con",
+    "bf1942/game/aidefault.con",
+    "bf1942/game/campaignmaplist.con",
+    "bf1942/game/globalspawngroups.con",
+    "bf1942/game/scoremanagersettings.con",
+    "bf1942/game/scoremanagersettingsctf.con",
+    "bf1942/game/scoremanagersettingstdm.con",
+    "bf1942/game/heartbeats.ssc",
+    "bf1942/game/ctf.ssc",
+    "bf1942/game/gameplay.ssc",
+)
+
 # Standard top-level asset folders under a BF1942 base/mod root
 BASE_ASSET_SUBDIRS = (
     "objects",
@@ -612,6 +630,8 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
     mat_refs: List[List[Any]] = []
     mat_sounds: List[List[Any]] = []
     mat_defs: List[int] = []
+    mat_att_defs: List[int] = []
+    mat_def_defs: List[int] = []
 
     in_block_comment = False
     cur_obj: Optional[Dict[str, Any]] = None
@@ -872,7 +892,14 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
 
         elif cls_name == "materialmanager":
             if method_name == "material" and len(args) >= 1 and RE_INT.match(args[0]):
-                mat_defs.append(int(args[0]))
+                mid = int(args[0])
+                mat_defs.append(mid)
+                mat_att_defs.append(mid)
+                mat_def_defs.append(mid)
+            elif method_name == "materialattgroup" and len(args) >= 1 and RE_INT.match(args[0]):
+                mat_att_defs.append(int(args[0]))
+            elif method_name == "materialdefgroup" and len(args) >= 1 and RE_INT.match(args[0]):
+                mat_def_defs.append(int(args[0]))
             elif method_name == "seteffecttemplate" and len(args) >= 1:
                 mat_eff_refs.append([args[0].lower(), line_no])
             elif method_name == "setcell" and len(args) >= 3:
@@ -910,6 +937,10 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
         out["ms"] = mat_sounds
     if mat_defs:
         out["md"] = sorted(set(mat_defs))
+    if mat_att_defs:
+        out["mag"] = sorted(set(mat_att_defs))
+    if mat_def_defs:
+        out["mdg"] = sorted(set(mat_def_defs))
     return out
 
 
@@ -1476,6 +1507,8 @@ class BF42Analyzer:
             self.material_users: List[Tuple[int, str, str, str, str, int, str, str, str]] = list(base_snapshot.material_users)
             self.material_sounds: Dict[int, str] = dict(base_snapshot.material_sounds)
             self.defined_material_ids: Set[int] = set(base_snapshot.defined_material_ids)
+            self.defined_att_groups: Set[int] = set(base_snapshot.defined_att_groups)
+            self.defined_def_groups: Set[int] = set(base_snapshot.defined_def_groups)
             self._created_sites: Dict[Tuple[str, str], List[Tuple[str, str, str, int, str]]] = {
                 k: list(v) for k, v in base_snapshot._created_sites.items()
             }
@@ -1497,9 +1530,12 @@ class BF42Analyzer:
             self.material_users = []
             self.material_sounds = {}
             self.defined_material_ids = set()
+            self.defined_att_groups = set()
+            self.defined_def_groups = set()
             self._created_sites = defaultdict(list)
             self._shared_records = set()
 
+        self.material_group_refs: List[Tuple[str, int, str, int, str, str, str]] = []
         self.placed_objects: List[Tuple[str, str, int, str, str, str]] = []  # (tpl_lower, disp, line, abs, rfa, member)
         self.envmap_refs: List[Tuple[str, str, int, str, str, str, VFSEntry]] = []  # (raw_path, disp, line, abs, rfa, member, entry)
         self.menu_tex_refs: List[Tuple[str, str, str, int, str, str, str]] = []  # (method, raw_path, disp, line, abs, rfa, member)
@@ -1507,11 +1543,15 @@ class BF42Analyzer:
         self.env_sound_refs: List[Tuple[str, str, int, VFSEntry]] = []  # (raw_ssc, disp, line, entry)
         self.diagnostics: List[Diagnostic] = []
         self.executed_level_files: Set[str] = set()
-        self.entry_files: List[VFSEntry] = []
+        self.entry_files: List[VFSEntry] = list(base_snapshot.entry_files) if base_snapshot is not None else []
         # Map target_entry -> list of (line_no, caller_abs, caller_rfa, caller_rfa_mem, kind, caller_rel, caller_layer)
-        self._file_caller_targets: Dict[str, VFSEntry] = {}
-        self.file_callers: Dict[str, List[Tuple[int, str, str, str, str, str, str]]] = defaultdict(list)
-        self._file_caller_seen: Set[Tuple[str, str, int, str]] = set()
+        self._file_caller_targets: Dict[str, VFSEntry] = dict(base_snapshot._file_caller_targets) if base_snapshot is not None else {}
+        self.file_callers: Dict[str, List[Tuple[int, str, str, str, str, str, str]]] = (
+            defaultdict(list, {k: list(v) for k, v in base_snapshot.file_callers.items()})
+            if base_snapshot is not None
+            else defaultdict(list)
+        )
+        self._file_caller_seen: Set[Tuple[str, str, int, str]] = set(base_snapshot._file_caller_seen) if base_snapshot is not None else set()
         self.checked_standalone_files: List[Path] = []
         self.overrides: Dict[str, List[str]] = defaultdict(list)
         # Lazy asset indexes for standalone .ssc / .rs validation
@@ -1601,6 +1641,52 @@ class BF42Analyzer:
                     self._hydrate_cached_summary(entry, summary)
                     continue
             self._parse_entry(entry, follow_runs=False, record_syntax_warnings=False)
+        self._trace_game_entry_callers()
+
+    def _trace_game_entry_callers(self) -> None:
+        """Register retail BF1942.exe Bf1942/Game/ entry scripts and record their run/include caller edges."""
+        visited: Set[str] = set()
+        queue: List[VFSEntry] = []
+        for rel in GAME_ENTRY_FILES:
+            ent = self.vfs.base_files.get(rel)
+            if ent is None:
+                continue
+            self.entry_files.append(ent)
+            if ent.suffix in (".con", ".inc"):
+                queue.append(ent)
+
+        while queue:
+            cur = queue.pop(0)
+            uid = cur.unique_id()
+            if uid in visited:
+                continue
+            visited.add(uid)
+            try:
+                text = self.vfs.read_entry_text(cur)
+            except (OSError, RfaBridgeError):
+                continue
+            in_block = False
+            for line_no, raw_line in enumerate(text.splitlines(), start=1):
+                stripped = raw_line.strip()
+                if in_block:
+                    if RE_END_REM.match(stripped):
+                        in_block = False
+                    continue
+                if not stripped or RE_LINE_COMMENT.match(stripped):
+                    continue
+                if RE_BEGIN_REM.match(stripped):
+                    in_block = True
+                    continue
+                m_run = RE_RUN.match(stripped)
+                if not m_run:
+                    continue
+                raw_target = m_run.group(1)
+                resolved_target = self.vfs.resolve_relative_entry(cur, raw_target, in_level=False, allow_con_suffix=True)
+                if resolved_target is not None:
+                    directive = "include" if stripped.lower().startswith("include") else "run"
+                    self._record_file_caller_entry(resolved_target, cur, line_no, directive)
+                    if resolved_target.unique_id() not in visited and resolved_target.suffix in (".con", ".inc"):
+                        queue.append(resolved_target)
 
     def _hydrate_cached_summary(self, entry: VFSEntry, summary: Dict[str, Any]) -> None:
         layer = entry.layer
@@ -1706,7 +1792,14 @@ class BF42Analyzer:
             self.material_sounds[int(mid)] = str(surf)
 
         for mid in summary.get("md", []):
-            self.defined_material_ids.add(int(mid))
+            iv = int(mid)
+            self.defined_material_ids.add(iv)
+            self.defined_att_groups.add(iv)
+            self.defined_def_groups.add(iv)
+        for grp in summary.get("mag", []):
+            self.defined_att_groups.add(int(grp))
+        for grp in summary.get("mdg", []):
+            self.defined_def_groups.add(int(grp))
 
     def load_standalone_files(self, files: List[Path]) -> None:
         """Parses and validates one or more standalone .con/.inc/.ssc/.rs files."""
@@ -3228,11 +3321,30 @@ class BF42Analyzer:
 
             elif cls_name == "materialmanager":
                 if method_name == "material" and len(args) >= 1 and RE_INT.match(args[0]):
-                    self.defined_material_ids.add(int(args[0]))
+                    mid = int(args[0])
+                    self.defined_material_ids.add(mid)
+                    self.defined_att_groups.add(mid)
+                    self.defined_def_groups.add(mid)
+                elif method_name == "materialattgroup" and len(args) >= 1 and RE_INT.match(args[0]):
+                    self.defined_att_groups.add(int(args[0]))
+                elif method_name == "materialdefgroup" and len(args) >= 1 and RE_INT.match(args[0]):
+                    self.defined_def_groups.add(int(args[0]))
+                elif method_name == "attgroup" and len(args) >= 1 and RE_INT.match(args[0]):
+                    if record_syntax_warnings:
+                        self.material_group_refs.append(("attGroup", int(args[0]), disp, line_no, abs_str, rfa_str, rfa_mem))
+                elif method_name == "defgroup" and len(args) >= 1 and RE_INT.match(args[0]):
+                    if record_syntax_warnings:
+                        self.material_group_refs.append(("defGroup", int(args[0]), disp, line_no, abs_str, rfa_str, rfa_mem))
                 elif method_name == "seteffecttemplate" and len(args) >= 1:
                     self.material_effect_refs.append((args[0].lower(), line_no, abs_str, rfa_str, rfa_mem))
-                elif method_name == "setcell" and len(args) >= 3:
-                    self.material_effect_refs.append((args[2].lower(), line_no, abs_str, rfa_str, rfa_mem))
+                elif method_name == "setcell" and len(args) >= 2:
+                    if record_syntax_warnings:
+                        if RE_INT.match(args[0]):
+                            self.material_group_refs.append(("attGroup", int(args[0]), disp, line_no, abs_str, rfa_str, rfa_mem))
+                        if RE_INT.match(args[1]):
+                            self.material_group_refs.append(("defGroup", int(args[1]), disp, line_no, abs_str, rfa_str, rfa_mem))
+                    if len(args) >= 3:
+                        self.material_effect_refs.append((args[2].lower(), line_no, abs_str, rfa_str, rfa_mem))
 
             elif cls_name == "soldiersound" and method_name == "addmaterialtosound" and len(args) >= 2 and RE_INT.match(args[0]):
                 mid = int(args[0])
@@ -3498,6 +3610,7 @@ class BF42Analyzer:
         self._validate_menu_textures()
         self._validate_alternative_paths()
         self._validate_sm_col_materials(target_layers)
+        self._validate_material_groups()
 
     def _validate_alternative_paths(self) -> None:
         """Warn when a level-specific textureManager.alternativePath folder contains 0 textures in VFS."""
@@ -3588,6 +3701,42 @@ class BF42Analyzer:
         _check_sm_col_map(self.vfs.base_files, self.vfs.sm_col_mats)
         if "LEVEL" in target_layers and self.vfs.level_sm_col_mats:
             _check_sm_col_map(self.vfs.level_files, self.vfs.level_sm_col_mats)
+
+    def _validate_material_groups(self) -> None:
+        """Warn when MaterialManager.attGroup / defGroup / setCell references an ID not defined in Game.rfa."""
+        if not self.material_group_refs or not (self.defined_att_groups or self.defined_def_groups):
+            return
+        # Deduplicate per (file, kind, groupId) so a table with 25 rules for one missing ID emits one clear warning
+        grouped: Dict[Tuple[str, str, int], Tuple[int, str, int, str, str, str]] = {}
+        for kind, gid, disp, line_no, abs_str, rfa_str, rfa_mem in self.material_group_refs:
+            known = self.defined_att_groups if kind == "attGroup" else self.defined_def_groups
+            if gid in known:
+                continue
+            k = (disp, kind, gid)
+            if k not in grouped:
+                grouped[k] = (1, disp, line_no, abs_str, rfa_str, rfa_mem)
+            else:
+                cnt, d0, l0, a0, r0, m0 = grouped[k]
+                grouped[k] = (cnt + 1, d0, l0, a0, r0, m0)
+        for (_disp, kind, gid), (cnt, disp, line_no, abs_str, rfa_str, rfa_mem) in sorted(
+            grouped.items(), key=lambda kv: (kv[1][1], kv[1][2])
+        ):
+            role_label = "attack group" if kind == "attGroup" else "defense group"
+            prop_name = "materialAttGroup" if kind == "attGroup" else "materialDefGroup"
+            cnt_note = f" (referenced {cnt}x in this file)" if cnt > 1 else ""
+            self.diagnostics.append(
+                Diagnostic(
+                    "UNDEFINED_MATERIAL_GROUP",
+                    "WARN",
+                    disp,
+                    line_no,
+                    f"MaterialManager.{kind} {gid} references undefined {role_label} #{gid}{cnt_note} — "
+                    f"no MaterialManager.material / {prop_name} {gid} defined in Game.rfa (rule will deal 0 damage / never match).",
+                    abs_str,
+                    rfa_str,
+                    rfa_mem,
+                )
+            )
 
     def _resolve_loose_disk_bik(self, resolved_norm: str) -> Optional[Path]:
         """Resolve a loose Bink (.bik) video texture on disk relative to the BF1942 install root.

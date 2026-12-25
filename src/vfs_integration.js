@@ -255,6 +255,18 @@ function detectLevelRoot(filePath) {
     }
 
     for (let depth = 0; depth < 7; depth++) {
+        // Never mistake Bf1942/Game/ (which contains Init.con + Init/Menu.con + materialManagerSettings.con) for a level!
+        const baseLow = path.basename(cur).toLowerCase();
+        const parentLow = path.basename(path.dirname(cur)).toLowerCase();
+        const isGameRootDir = (baseLow === "game" && parentLow === "bf1942") ||
+            Boolean(findEntryCaseInsensitive(cur, "materialManagerSettings.con", false)) ||
+            Boolean(findEntryCaseInsensitive(cur, "damage_system", true));
+        if (isGameRootDir) {
+            const parent = path.dirname(cur);
+            if (!parent || parent === cur) break;
+            cur = parent;
+            continue;
+        }
         const hasInitCon = Boolean(findEntryCaseInsensitive(cur, "Init.con", false));
         const hasArchives = Boolean(findEntryCaseInsensitive(cur, "Archives", true));
         if (hasInitCon && !hasArchives) {
@@ -6358,10 +6370,14 @@ function createVfsController(vscode, context) {
             return { status: "unreferenced", callers: [] };
         }
 
-        if (!insideCurrentLevel && (ext === ".con" || ext === ".inc") &&
-            /(?:^|\/)(?:objects|menu|settings|game)\//i.test(normPath) &&
-            !/(?:^|\/)levels\//i.test(normPath)) {
-            return { status: "autoload", callers: [] };
+        if (!insideCurrentLevel && (ext === ".con" || ext === ".inc")) {
+            if (/(?:^|\/)bf1942\/game\/(?:damage_system|collision_armor|init|ai)\//i.test(normPath)) {
+                return { status: "unreferenced_game", callers: [] };
+            }
+            if (/(?:^|\/)(?:objects|menu|settings|game)\//i.test(normPath) &&
+                !/(?:^|\/)levels\//i.test(normPath)) {
+                return { status: "autoload", callers: [] };
+            }
         }
 
         return { status: "unknown", callers: [] };
@@ -6400,9 +6416,11 @@ function createVfsController(vscode, context) {
             return;
         }
         if (info.status === "entry") {
-            vscode.window.showInformationMessage("BF1942: This file is a level entry point loaded directly by the BF1942 engine.");
+            vscode.window.showInformationMessage("BF1942: This file is an engine entry point loaded directly by BF1942.exe.");
         } else if (info.status === "autoload") {
             vscode.window.showInformationMessage("BF1942: This mod/base script is auto-loaded by the BF1942 engine from its archive.");
+        } else if (info.status === "unreferenced_game") {
+            vscode.window.showWarningMessage("BF1942: This Bf1942/Game/ script is not referenced by any 'run' or 'include' from Game.rfa entry scripts (e.g. materialManagerSettings.con, Init.con, AIDefault.con).");
         } else if (info.status === "unreferenced") {
             vscode.window.showWarningMessage("BF1942: This file is not referenced by any 'run', 'include', sound, or envmap directive in the active level.");
         } else {
@@ -6455,10 +6473,15 @@ function createVfsController(vscode, context) {
                 const lenses = [];
 
                 if (info.isEntry) {
+                    const isGameEntry = /(?:^|\/)bf1942\/game\//i.test(String(document.uri.path || ""));
                     lenses.push(new vscode.CodeLens(topRange, {
-                        title: "★ Level entry point (loaded by BF1942 engine)",
+                        title: isGameEntry
+                            ? "★ Game.rfa entry point (loaded by BF1942.exe)"
+                            : "★ Level entry point (loaded by BF1942 engine)",
                         command: "",
-                        tooltip: "Loaded automatically as a root entry script by BF1942"
+                        tooltip: isGameEntry
+                            ? "Loaded automatically by BF1942.exe from Bf1942/Game/"
+                            : "Loaded automatically as a root entry script by BF1942"
                     }));
                 }
 
@@ -6483,6 +6506,12 @@ function createVfsController(vscode, context) {
                         title: "★ Auto-loaded script (mod/base archive)",
                         command: "",
                         tooltip: "Scripts under Objects/Menu/Settings are loaded automatically by BF1942"
+                    }));
+                } else if (info.status === "unreferenced_game") {
+                    lenses.push(new vscode.CodeLens(topRange, {
+                        title: "⚠ Not referenced by Bf1942/Game/ entry scripts",
+                        command: "bf1942.showFileCallers",
+                        tooltip: "No active run/include from materialManagerSettings.con, Init.con, or AIDefault.con points to this file"
                     }));
                 } else if (info.status === "unreferenced") {
                     lenses.push(new vscode.CodeLens(topRange, {
