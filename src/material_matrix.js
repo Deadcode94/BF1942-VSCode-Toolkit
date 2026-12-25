@@ -454,10 +454,25 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         flex: 0 0 420px;
         border-left: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3));
         background: var(--vscode-sideBar-background, rgba(128,128,128,0.04));
-        overflow-y: auto;
-        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        padding: 0;
+        min-height: 0;
     }
     .detail-pane.hidden { display: none; }
+    .detail-hdr {
+        flex: 0 0 auto;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.28));
+        background: var(--vscode-sideBar-background, #22252b);
+    }
+    .detail-body {
+        flex: 1 1 auto;
+        overflow-y: auto;
+        padding: 10px 14px 16px 14px;
+        min-height: 0;
+    }
     table {
         width: 100%;
         border-collapse: collapse;
@@ -591,6 +606,17 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         align-items: center;
         gap: 6px;
     }
+    .sec-h.collapsible {
+        cursor: pointer;
+        user-select: none;
+        padding: 4px 6px;
+        margin: 10px -6px 5px -6px;
+        border-radius: 3px;
+    }
+    .sec-h.collapsible:hover { background: rgba(128,128,128,0.14); }
+    .sec-body.collapsed { display: none; }
+    .user-chip.fx-chip { border-color: rgba(240,165,30,0.55); background: rgba(240,165,30,0.12); }
+    .user-chip.fx-chip:hover { background: rgba(240,165,30,0.25); }
     .subtabs { display: flex; gap: 6px; margin: 12px 0 8px 0; border-bottom: 1px solid rgba(128,128,128,0.25); padding-bottom: 6px; }
     .mini-row {
         display: flex;
@@ -621,6 +647,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         overflow: auto;
         border: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.28));
         border-radius: 4px;
+        padding-right: 110px;
     }
     table.hm {
         width: max-content;
@@ -633,36 +660,62 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         z-index: 3;
         background: var(--vscode-sideBar-background, #22252b);
         border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.48));
-        border-right: 1px solid rgba(128,128,128,0.18);
+        border-right: 1px solid rgba(128,128,128,0.16);
     }
     table.hm thead th:first-child {
         left: 0;
-        z-index: 5;
+        z-index: 6;
         vertical-align: bottom;
+        padding: 6px 8px;
         border-right: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.45));
     }
     table.hm th.hm-col {
-        writing-mode: vertical-rl;
-        text-orientation: mixed;
-        max-height: 155px;
-        padding: 7px 4px;
+        height: 116px;
+        width: 34px;
+        min-width: 34px;
+        max-width: 34px;
+        padding: 0;
+        vertical-align: bottom;
+        text-align: left;
+        overflow: visible;
+        background: var(--vscode-sideBar-background, #22252b);
+        border-right: 1px solid rgba(128,128,128,0.14);
+    }
+    table.hm th.hm-col:hover { z-index: 4; }
+    table.hm th.hm-col .hm-col-tilt {
+        position: relative;
+        width: 34px;
+        height: 116px;
+    }
+    table.hm th.hm-col .hm-col-tilt > span {
+        position: absolute;
+        left: 11px;
+        bottom: 6px;
+        display: block;
+        width: 148px;
+        transform: rotate(-45deg);
+        transform-origin: 0 100%;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
         font-size: 11px;
         font-weight: 500;
-        line-height: 1.25;
-        text-align: left;
-        vertical-align: bottom;
-        white-space: nowrap;
+        line-height: 1.2;
+        color: var(--vscode-foreground);
+        -webkit-font-smoothing: antialiased;
+        pointer-events: auto;
     }
     table.hm td.hm-cell {
         text-align: center;
-        padding: 3px 5px;
+        padding: 3px 4px;
         font-family: var(--vscode-editor-font-family, monospace);
         font-size: 10.5px;
         cursor: pointer;
         border-right: 1px solid rgba(128,128,128,0.15);
         border-bottom: 1px solid rgba(128,128,128,0.15);
-        min-width: 32px;
+        min-width: 34px;
     }
+    table.hm td.hm-cell.hm-vel-mod { font-style: italic; opacity: 0.85; }
     table.hm td.hm-cell:hover { outline: 1px solid #fff; outline-offset: -1px; }
     table.hm td.hm-cell.cell-selected { outline: 2px solid #4daafc; outline-offset: -2px; }
     table.hm td.hm-rowhdr {
@@ -712,6 +765,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
     let inspectorTab = "auto";  // auto | att | def
     let inspectorSearch = "";
     let inspectorHideZero = true;
+    const collapsedSections = new Set(); // tracks collapsed collapsible sections in detail pane
 
     // Explorer filters
     let roleFilter = "all";     // all | terrain | armor | world | weapon
@@ -856,7 +910,36 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
 
     function fmtNum(v) {
         if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-        return Number(v).toFixed(2).replace(/\\.?0+$/, "") || "0";
+        if (v === 0) return "0";
+        const av = Math.abs(v);
+        if (av < 0.01) return Number(v.toPrecision(3)).toString();
+        if (av < 10) return Number(v.toFixed(3)).toString();
+        return Number(v.toFixed(2)).toString();
+    }
+
+    function layerTooltip(layer) {
+        if (layer === "DISK") return "Loaded from unpacked local disk files (highest-priority override over .rfa archives)";
+        if (layer && layer !== "BF1942") return "Overridden by active mod archive (" + layer + ")";
+        return "Vanilla base BF1942 Game.rfa";
+    }
+
+    function appendCollapsibleSection(parentEl, key, titleText, buildBodyFn) {
+        const isCol = collapsedSections.has(key);
+        const hdr = document.createElement("div");
+        hdr.className = "sec-h collapsible";
+        hdr.innerHTML = '<span>' + (isCol ? "▸ " : "▾ ") + escapeStr(titleText) + '</span>';
+        const body = document.createElement("div");
+        body.className = "sec-body" + (isCol ? " collapsed" : "");
+        buildBodyFn(body);
+        hdr.addEventListener("click", () => {
+            if (collapsedSections.has(key)) collapsedSections.delete(key);
+            else collapsedSections.add(key);
+            const nowCol = collapsedSections.has(key);
+            hdr.innerHTML = '<span>' + (nowCol ? "▸ " : "▾ ") + escapeStr(titleText) + '</span>';
+            body.classList.toggle("collapsed", nowCol);
+        });
+        parentEl.appendChild(hdr);
+        parentEl.appendChild(body);
     }
 
     function modBadgeClass(val) {
@@ -1001,12 +1084,13 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             dispGroup.className = "pill-group";
             const bHp = document.createElement("button");
             bHp.className = "pill" + (mxDisplay === "hp" ? " active" : "");
-            bHp.textContent = "Show: Final HP";
-            bHp.title = "base materialDamage × damageMod";
+            bHp.textContent = "Damage Dealt (HP)";
+            bHp.title = "HP damage dealt to Defender = Attacker Base Damage × damageMod (velocity-based rules without static base damage show ×mod in italics)";
             bHp.addEventListener("click", () => { mxDisplay = "hp"; renderFilterBar(); renderMatrix(); });
             const bMod = document.createElement("button");
             bMod.className = "pill" + (mxDisplay === "mod" ? " active" : "");
-            bMod.textContent = "Show: Multiplier (×)";
+            bMod.textContent = "Damage Multiplier (×)";
+            bMod.title = "Raw MaterialManager.damageMod multiplier from Bf1942/Game/*.con";
             bMod.addEventListener("click", () => { mxDisplay = "mod"; renderFilterBar(); renderMatrix(); });
             dispGroup.appendChild(bHp);
             dispGroup.appendChild(bMod);
@@ -1085,7 +1169,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             tdId.className = "mono";
             tdId.style.whiteSpace = "nowrap";
             tdId.innerHTML = '<strong>#' + m.id + '</strong>' +
-                (m._isOverride ? (' <span class="tag tag-mod">' + escapeStr(m.layer) + '</span>') : '');
+                (m._isOverride ? (' <span class="tag tag-mod" title="' + escapeStr(layerTooltip(m.layer)) + '">' + escapeStr(m.layer) + '</span>') : '');
 
             // Name + role + alias badge (only when attGroup/defGroup differs!)
             const tdName = document.createElement("td");
@@ -1174,7 +1258,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             const tdSnd = document.createElement("td");
             tdSnd.style.whiteSpace = "nowrap";
             if (m._sound) {
-                tdSnd.innerHTML = '<span class="tag tag-sound">' + escapeStr(m._sound) + '</span>';
+                tdSnd.innerHTML = '<span class="tag tag-sound" title="Soldier walking/running footstep sound from MaterialToSound.con (bullet impact sounds come from each rule EffectBundle)">' + escapeStr(m._sound) + '</span>';
             } else {
                 tdSnd.innerHTML = '<span class="muted">—</span>';
             }
@@ -1220,15 +1304,20 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         detailPane.classList.remove("hidden");
         detailPane.innerHTML = "";
 
+        // Sticky top header (ID, Name, Role, Layer, Footstep)
         const rm = ROLE_META[m._role] || ROLE_META.world;
+        const hdrWrap = document.createElement("div");
+        hdrWrap.className = "detail-hdr";
         const top = document.createElement("div");
         top.style.cssText = "display:flex;justify-content:space-between;align-items:flex-start;gap:8px";
         const h = document.createElement("div");
         h.innerHTML = '<div style="font-size:14px;font-weight:600">#' + m.id + ' ' + escapeStr(m.name) + '</div>' +
             '<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px;align-items:center">' +
             '<span class="tag ' + rm.cls + '">' + rm.label + '</span>' +
-            (m._isOverride ? ('<span class="tag tag-mod">' + escapeStr(m.layer) + '</span>') : '<span class="tag tag-role">BF1942</span>') +
-            (m._sound ? ('<span class="tag tag-sound">Footstep: ' + escapeStr(m._sound) + '</span>') : '') +
+            (m._isOverride
+                ? ('<span class="tag tag-mod" title="' + escapeStr(layerTooltip(m.layer)) + '">' + escapeStr(m.layer) + '</span>')
+                : '<span class="tag tag-role" title="' + escapeStr(layerTooltip("BF1942")) + '">BF1942</span>') +
+            (m._sound ? ('<span class="tag tag-sound" title="Soldier footstep sound from Soldiers/Common/Sounds/MaterialToSound.con (walking/running/prone)">Footstep: ' + escapeStr(m._sound) + '</span>') : '') +
             '</div>';
         const closeBtn = document.createElement("button");
         closeBtn.className = "btn btn-sm";
@@ -1236,7 +1325,12 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         closeBtn.addEventListener("click", () => { selectedMatId = null; renderExplorer(); renderDetail(); });
         top.appendChild(h);
         top.appendChild(closeBtn);
-        detailPane.appendChild(top);
+        hdrWrap.appendChild(top);
+        detailPane.appendChild(hdrWrap);
+
+        const bodyWrap = document.createElement("div");
+        bodyWrap.className = "detail-body";
+        detailPane.appendChild(bodyWrap);
 
         // Plain-English summary
         const outNZ = m._outRules.filter((r) => r.damageMod > 0).length;
@@ -1251,14 +1345,14 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         } else if (m._role === "terrain") {
             sum.innerHTML = 'Terrain surface (Materialmap ID <strong>' + m.id + '</strong>). Friction <strong>' + fmtNum(m.friction) +
                 '</strong>, drag <strong>' + fmtNum(m.resistance) + '</strong>' +
-                (m._sound ? (', footsteps <strong>' + escapeStr(m._sound) + '</strong>') : '') + '.';
+                (m._sound ? (', soldier footsteps <strong>' + escapeStr(m._sound) + '</strong>') : '') + '.';
         } else if (m._role === "armor") {
             sum.innerHTML = 'Armor / target defense group (<strong>' + inNZ + '</strong> damaging attackers). Assigned on <code>.sm COL 0</code> hitmesh faces or <code>ObjectTemplate.material</code>.';
         } else {
             sum.innerHTML = 'World / prop surface — hit by <strong>' + inNZ + '</strong> attacker(s)' +
                 (outNZ > 0 ? (', deals crash damage to <strong>' + outNZ + '</strong> target(s)') : '') + '.';
         }
-        detailPane.appendChild(sum);
+        bodyWrap.appendChild(sum);
 
         // Compact definition link + stats
         if (!m._undefined && m.sourceFile) {
@@ -1270,7 +1364,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             defLink.textContent = m.sourceFile.replace(/^bf1942\\/game\\//i, "") + ":" + m.sourceLine;
             defLink.addEventListener("click", () => openLoc(m));
             defRow.appendChild(defLink);
-            detailPane.appendChild(defRow);
+            bodyWrap.appendChild(defRow);
         }
 
         const stats = [];
@@ -1286,82 +1380,105 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             sg.innerHTML = stats.map(([k, v]) =>
                 '<div class="stat-card"><div class="stat-k">' + k + '</div><div class="stat-v">' + escapeStr(v) + '</div></div>'
             ).join("");
-            detailPane.appendChild(sg);
+            bodyWrap.appendChild(sg);
         }
 
-        // Used By section
-        const usedSec = document.createElement("div");
-        usedSec.className = "sec-h";
-        usedSec.innerHTML = '<span>Used By Templates (' + m._users.length + ')</span>';
-        detailPane.appendChild(usedSec);
-
-        if (m._users.length === 0) {
-            const emptyU = document.createElement("div");
-            emptyU.className = "muted";
-            emptyU.style.fontSize = "11px";
-            emptyU.textContent = !DATA.hasSymbols
-                ? "Index mod symbols to list templates referencing #" + m.id + "."
-                : (m._role === "armor"
-                    ? "No .con ObjectTemplate.material " + m.id + " found — vanilla armor IDs (39–76) are painted directly onto .sm COL 0 faces."
-                    : (m._role === "terrain"
-                        ? "Painted onto level Terrain Materialmaps (Materialmap.raw)."
-                        : "No templates in the current mod reference #" + m.id + " via .con."));
-            detailPane.appendChild(emptyU);
-        } else {
-            const groups = [
-                ["direct", "Direct Hit / Body (ObjectTemplate.material)"],
-                ["splash", "Splash / Blast (ObjectTemplate.material2)"],
-                ["emitter", "Ground Dust Emitter (addWorkOnMaterial)"]
-            ];
-            for (const [roleKey, roleTitle] of groups) {
-                const subset = m._users.filter((u) => u.role === roleKey);
-                if (subset.length === 0) continue;
-                const gLbl = document.createElement("div");
-                gLbl.className = "muted";
-                gLbl.style.cssText = "font-size:10.5px;margin:6px 0 3px 0";
-                gLbl.textContent = roleTitle + " (" + subset.length + ")";
-                detailPane.appendChild(gLbl);
-                const chipBox = document.createElement("div");
-                for (const u of subset.slice(0, 40)) {
-                    const chip = document.createElement("span");
-                    chip.className = "user-chip" + (roleKey === "splash" ? " splash" : (roleKey === "emitter" ? " emitter" : ""));
-                    chip.textContent = u.name + (u.type ? (" · " + u.type) : "");
-                    chip.title = "Open " + (u.rfaMember || u.absPath || "") + ":" + (u.line || 1);
-                    chip.addEventListener("click", () => openLoc(u));
-                    chipBox.appendChild(chip);
+        // Collapsible Used By Templates section
+        appendCollapsibleSection(bodyWrap, "usedTemplates", "Used By Templates (" + m._users.length + ")", (secEl) => {
+            if (m._users.length === 0) {
+                const emptyU = document.createElement("div");
+                emptyU.className = "muted";
+                emptyU.style.fontSize = "11px";
+                emptyU.textContent = !DATA.hasSymbols
+                    ? "Index mod symbols to list templates referencing #" + m.id + "."
+                    : (m._role === "armor"
+                        ? "No .con ObjectTemplate.material " + m.id + " found — vanilla armor IDs (39–76) are painted directly onto .sm COL 0 faces."
+                        : (m._role === "terrain"
+                            ? "Painted onto level Terrain Materialmaps (Materialmap.raw)."
+                            : "No templates in the current mod reference #" + m.id + " via .con."));
+                secEl.appendChild(emptyU);
+            } else {
+                const groups = [
+                    ["direct", "Direct Hit / Body (ObjectTemplate.material)"],
+                    ["splash", "Splash / Blast (ObjectTemplate.material2)"],
+                    ["emitter", "Ground Dust Emitter (addWorkOnMaterial)"]
+                ];
+                for (const [roleKey, roleTitle] of groups) {
+                    const subset = m._users.filter((u) => u.role === roleKey);
+                    if (subset.length === 0) continue;
+                    const gLbl = document.createElement("div");
+                    gLbl.className = "muted";
+                    gLbl.style.cssText = "font-size:10.5px;margin:6px 0 3px 0";
+                    gLbl.textContent = roleTitle + " (" + subset.length + ")";
+                    secEl.appendChild(gLbl);
+                    const chipBox = document.createElement("div");
+                    for (const u of subset.slice(0, 40)) {
+                        const chip = document.createElement("span");
+                        chip.className = "user-chip" + (roleKey === "splash" ? " splash" : (roleKey === "emitter" ? " emitter" : ""));
+                        chip.textContent = u.name + (u.type ? (" · " + u.type) : "");
+                        chip.title = "Open " + (u.rfaMember || u.absPath || "") + ":" + (u.line || 1);
+                        chip.addEventListener("click", () => openLoc(u));
+                        chipBox.appendChild(chip);
+                    }
+                    if (subset.length > 40) {
+                        const more = document.createElement("span");
+                        more.className = "muted mono";
+                        more.textContent = " +" + (subset.length - 40) + " more";
+                        chipBox.appendChild(more);
+                    }
+                    secEl.appendChild(chipBox);
                 }
-                if (subset.length > 40) {
+            }
+        });
+
+        // Collapsible 3D Collision Meshes (.sm COL) section
+        if (m._smMeshes.length > 0) {
+            appendCollapsibleSection(bodyWrap, "usedSmMeshes", "3D Collision Meshes (.sm COL) (" + m._smMeshes.length + ")", (secEl) => {
+                const smBox = document.createElement("div");
+                for (const s of m._smMeshes.slice(0, 60)) {
+                    const chip = document.createElement("span");
+                    chip.className = "user-chip sm-chip";
+                    chip.textContent = s.name + " · COL" + s.colIdx + (s.layer && s.layer !== "BF1942" ? (" [" + s.layer + "]") : "");
+                    chip.title = "Open 3D .sm Viewer: " + (s.rfaMember || s.absPath || s.name);
+                    chip.addEventListener("click", () => openMesh(s));
+                    smBox.appendChild(chip);
+                }
+                if (m._smMeshes.length > 60) {
                     const more = document.createElement("span");
                     more.className = "muted mono";
-                    more.textContent = " +" + (subset.length - 40) + " more";
-                    chipBox.appendChild(more);
+                    more.textContent = " +" + (m._smMeshes.length - 60) + " more";
+                    smBox.appendChild(more);
                 }
-                detailPane.appendChild(chipBox);
-            }
+                secEl.appendChild(smBox);
+            });
         }
 
-        // 3D Collision Meshes (.sm COL) section
-        if (m._smMeshes.length > 0) {
-            const smSec = document.createElement("div");
-            smSec.className = "sec-h";
-            smSec.innerHTML = '<span>3D Collision Meshes (.sm COL) (' + m._smMeshes.length + ')</span>';
-            detailPane.appendChild(smSec);
-            const smBox = document.createElement("div");
-            for (const s of m._smMeshes.slice(0, 60)) {
-                const chip = document.createElement("span");
-                chip.className = "user-chip sm-chip";
-                chip.textContent = s.name + " · COL" + s.colIdx + (s.layer && s.layer !== "BF1942" ? (" [" + s.layer + "]") : "");
-                chip.title = "Open 3D .sm Viewer: " + (s.rfaMember || s.absPath || s.name);
-                chip.addEventListener("click", () => openMesh(s));
-                smBox.appendChild(chip);
+        // Collapsible Impact Effects & Sounds summary (deduplicated across outgoing + incoming rules!)
+        const uniqueFx = new Map();
+        for (const r of m._inRules.concat(m._outRules)) {
+            if (r.effectTemplate) {
+                const fk = r.effectTemplate.toLowerCase();
+                if (!uniqueFx.has(fk)) uniqueFx.set(fk, r.effectTemplate);
             }
-            if (m._smMeshes.length > 60) {
-                const more = document.createElement("span");
-                more.className = "muted mono";
-                more.textContent = " +" + (m._smMeshes.length - 60) + " more";
-                smBox.appendChild(more);
-            }
-            detailPane.appendChild(smBox);
+        }
+        if (uniqueFx.size > 0) {
+            appendCollapsibleSection(bodyWrap, "impactFx", "Impact Effects & Sounds (" + uniqueFx.size + " EffectBundle" + (uniqueFx.size === 1 ? "" : "s") + ")", (secEl) => {
+                const noteFx = document.createElement("div");
+                noteFx.className = "muted";
+                noteFx.style.cssText = "font-size:10.5px;margin-bottom:4px";
+                noteFx.textContent = "Click any EffectBundle to open its Effects.con (particles + .ssc impact sound):";
+                secEl.appendChild(noteFx);
+                const fxBox = document.createElement("div");
+                for (const fxName of Array.from(uniqueFx.values()).sort((a, b) => a.localeCompare(b))) {
+                    const chip = document.createElement("span");
+                    chip.className = "user-chip fx-chip";
+                    chip.textContent = fxName;
+                    chip.title = "Open EffectBundle '" + fxName + "' (contains particles & .ssc impact sound)";
+                    chip.addEventListener("click", () => openSymbol(fxName, false));
+                    fxBox.appendChild(chip);
+                }
+                secEl.appendChild(fxBox);
+            });
         }
 
         // Sub-tabs: As Attacker vs As Defender
@@ -1381,7 +1498,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         bDef.addEventListener("click", () => { inspectorTab = "def"; renderDetail(); });
         st.appendChild(bAtt);
         st.appendChild(bDef);
-        detailPane.appendChild(st);
+        bodyWrap.appendChild(st);
 
         // Mini filter inside inspector
         const mf = document.createElement("div");
@@ -1403,10 +1520,10 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         mlbl.appendChild(document.createTextNode("Hide 0×"));
         mf.appendChild(minp);
         mf.appendChild(mlbl);
-        detailPane.appendChild(mf);
+        bodyWrap.appendChild(mf);
 
         const rulesListBox = document.createElement("div");
-        detailPane.appendChild(rulesListBox);
+        bodyWrap.appendChild(rulesListBox);
         renderDetailRulesList(rulesListBox, m, resolvedSub);
     }
 
@@ -1501,6 +1618,8 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         detailPane.classList.remove("hidden");
         detailPane.innerHTML = "";
 
+        const hdrWrap = document.createElement("div");
+        hdrWrap.className = "detail-hdr";
         const top = document.createElement("div");
         top.style.cssText = "display:flex;justify-content:space-between;align-items:flex-start;gap:8px";
         const h = document.createElement("div");
@@ -1513,16 +1632,26 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         closeBtn.addEventListener("click", () => { selectedCell = null; renderMatrix(); renderDetail(); });
         top.appendChild(h);
         top.appendChild(closeBtn);
-        detailPane.appendChild(top);
+        hdrWrap.appendChild(top);
+        detailPane.appendChild(hdrWrap);
+
+        const bodyWrap = document.createElement("div");
+        bodyWrap.className = "detail-body";
+        detailPane.appendChild(bodyWrap);
 
         const sg = document.createElement("div");
         sg.className = "stat-grid";
+        const hpSummary = (r && r.damageMod === 0)
+            ? "0 HP"
+            : (effHp !== null
+                ? (fmtNum(effHp) + " HP")
+                : (r && r.damageMod > 0 ? ("×" + fmtNum(r.damageMod) + " (velocity/collision scaled)") : "0 HP / No rule"));
         sg.innerHTML =
-            '<div class="stat-card"><div class="stat-k">Base Damage</div><div class="stat-v">' + fmtNum(baseDmg) + '</div></div>' +
-            '<div class="stat-card"><div class="stat-k">damageMod</div><div class="stat-v">' + (r && r.damageMod !== null ? ("×" + fmtNum(r.damageMod)) : "— (0)") + '</div></div>' +
-            '<div class="stat-card" style="grid-column:1 / -1"><div class="stat-k">Final HP Damage (base × mod)</div><div class="stat-v" style="font-size:15px">' +
-            (effHp !== null ? (fmtNum(effHp) + " HP") : "0 HP / No rule") + '</div></div>';
-        detailPane.appendChild(sg);
+            '<div class="stat-card"><div class="stat-k">Attacker Base Damage</div><div class="stat-v">' + fmtNum(baseDmg) + '</div></div>' +
+            '<div class="stat-card"><div class="stat-k">Damage Multiplier (damageMod)</div><div class="stat-v">' + (r && r.damageMod !== null ? ("×" + fmtNum(r.damageMod)) : "— (0)") + '</div></div>' +
+            '<div class="stat-card" style="grid-column:1 / -1"><div class="stat-k">Damage Dealt (Base × Multiplier)</div><div class="stat-v" style="font-size:15px">' +
+            hpSummary + '</div></div>';
+        bodyWrap.appendChild(sg);
 
         const actions = document.createElement("div");
         actions.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px";
@@ -1554,40 +1683,36 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             bD.addEventListener("click", () => jumpToMaterial(def));
             actions.appendChild(bD);
         }
-        detailPane.appendChild(actions);
+        bodyWrap.appendChild(actions);
 
         const attUsers = getUsersForGroup(DATA.attGroups, att);
         if (attUsers.length > 0) {
-            const sh = document.createElement("div");
-            sh.className = "sec-h";
-            sh.textContent = "Attacker #" + att + " Used By (" + attUsers.length + ")";
-            detailPane.appendChild(sh);
-            const box = document.createElement("div");
-            for (const u of attUsers.slice(0, 20)) {
-                const c = document.createElement("span");
-                c.className = "user-chip" + (u.role === "splash" ? " splash" : "");
-                c.textContent = u.name;
-                c.addEventListener("click", () => openLoc(u));
-                box.appendChild(c);
-            }
-            detailPane.appendChild(box);
+            appendCollapsibleSection(bodyWrap, "cellAttUsers", "Attacker #" + att + " Used By (" + attUsers.length + ")", (secEl) => {
+                const box = document.createElement("div");
+                for (const u of attUsers.slice(0, 20)) {
+                    const c = document.createElement("span");
+                    c.className = "user-chip" + (u.role === "splash" ? " splash" : "");
+                    c.textContent = u.name;
+                    c.addEventListener("click", () => openLoc(u));
+                    box.appendChild(c);
+                }
+                secEl.appendChild(box);
+            });
         }
 
         const defUsers = getUsersForGroup(DATA.defGroups, def);
         if (defUsers.length > 0) {
-            const sh = document.createElement("div");
-            sh.className = "sec-h";
-            sh.textContent = "Defender #" + def + " Used By (" + defUsers.length + ")";
-            detailPane.appendChild(sh);
-            const box = document.createElement("div");
-            for (const u of defUsers.slice(0, 20)) {
-                const c = document.createElement("span");
-                c.className = "user-chip";
-                c.textContent = u.name;
-                c.addEventListener("click", () => openLoc(u));
-                box.appendChild(c);
-            }
-            detailPane.appendChild(box);
+            appendCollapsibleSection(bodyWrap, "cellDefUsers", "Defender #" + def + " Used By (" + defUsers.length + ")", (secEl) => {
+                const box = document.createElement("div");
+                for (const u of defUsers.slice(0, 20)) {
+                    const c = document.createElement("span");
+                    c.className = "user-chip";
+                    c.textContent = u.name;
+                    c.addEventListener("click", () => openLoc(u));
+                    box.appendChild(c);
+                }
+                secEl.appendChild(box);
+            });
         }
     }
 
@@ -1610,6 +1735,10 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
                 return rl === "terrain" || rl === "world" || rl === "armor";
             });
             defIds = defIds.filter((g) => groupRole(DATA.defGroups, g) === "armor");
+        } else {
+            // "all" preset: include every group that participates in at least 1 rule (no silent cutoff of high IDs!)
+            attIds = attIds.filter((g) => rulesByAtt.has(g));
+            defIds = defIds.filter((g) => rulesByDef.has(g));
         }
 
         if (qa) {
@@ -1629,7 +1758,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             defIds = defIds.filter((d) => attIds.some((a) => { const r = ruleLookup.get(a + "::" + d); return r && r.damageMod > 0; }));
         }
 
-        const MAX_A = 80, MAX_D = 60;
+        const MAX_A = 300, MAX_D = 300;
         const capA = attIds.slice(0, MAX_A);
         const capD = defIds.slice(0, MAX_D);
 
@@ -1637,7 +1766,8 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         note.className = "muted";
         note.style.marginBottom = "6px";
         note.textContent = capA.length + "/" + attIds.length + " Attackers × " + capD.length + "/" + defIds.length +
-            " Defenders (" + (mxDisplay === "hp" ? "Final HP = base × mod" : "damageMod multiplier") + ") — click any cell to inspect or jump to .con.";
+            " Defenders (" + (mxDisplay === "hp" ? "Damage Dealt in HP = Base × Multiplier; italic ×mod = velocity/collision-scaled" : "Raw damageMod multiplier") +
+            ") — click any cell to inspect or jump to .con.";
 
         const wrap = document.createElement("div");
         wrap.className = "heatmap-wrap";
@@ -1647,7 +1777,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         const htr = document.createElement("tr");
         htr.innerHTML = '<th>Attacker &#92; Defender</th>' + capD.map((d) => {
             const lbl = friendlyGroupName(DATA.defGroups, d, true);
-            return '<th class="hm-col" title="' + escapeStr(lbl) + '">' + escapeStr(lbl.slice(0, 28)) + '</th>';
+            return '<th class="hm-col" title="' + escapeStr(lbl) + '"><div class="hm-col-tilt"><span>' + escapeStr(lbl.slice(0, 28)) + '</span></div></th>';
         }).join("");
         thead.appendChild(htr);
         tbl.appendChild(thead);
@@ -1661,7 +1791,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             const attInfo = DATA.attGroups[String(a)];
             const baseDmg = attInfo && attInfo.maxDamage > 0 ? attInfo.maxDamage : 0;
             rHdr.textContent = attLbl.slice(0, 34);
-            rHdr.title = attLbl + (baseDmg > 0 ? (" (base damage: " + fmtNum(baseDmg) + ")") : "") + " — click to explore #" + a;
+            rHdr.title = attLbl + (baseDmg > 0 ? (" (base damage: " + fmtNum(baseDmg) + ")") : " (no static base damage — collision/velocity scaled)") + " — click to explore #" + a;
             rHdr.addEventListener("click", () => jumpToMaterial(a));
             tr.appendChild(rHdr);
 
@@ -1674,16 +1804,24 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
                 const r = ruleLookup.get(a + "::" + d);
                 if (r && r.damageMod !== null) {
                     const effHp = baseDmg > 0 ? (baseDmg * r.damageMod) : null;
-                    if (mxDisplay === "hp" && effHp !== null) {
-                        td.className += " " + hpBadgeClass(effHp);
-                        td.textContent = fmtNum(effHp);
+                    if (mxDisplay === "hp") {
+                        if (r.damageMod === 0) {
+                            td.className += " mod-zero";
+                            td.textContent = "0";
+                        } else if (effHp !== null) {
+                            td.className += " " + hpBadgeClass(effHp);
+                            td.textContent = fmtNum(effHp);
+                        } else {
+                            td.className += " hm-vel-mod " + modBadgeClass(r.damageMod);
+                            td.textContent = "×" + fmtNum(r.damageMod);
+                        }
                     } else {
                         td.className += " " + modBadgeClass(r.damageMod);
                         td.textContent = "×" + fmtNum(r.damageMod);
                     }
                     td.title = attLbl + " → " + friendlyGroupName(DATA.defGroups, d, true) +
                         "\\nBase: " + fmtNum(baseDmg) + " × " + fmtNum(r.damageMod) +
-                        (effHp !== null ? (" = " + fmtNum(effHp) + " HP") : "") +
+                        (r.damageMod === 0 ? " = 0 HP" : (effHp !== null ? (" = " + fmtNum(effHp) + " HP") : " (velocity/collision scaled)")) +
                         (r.effectTemplate ? ("\\nFX: " + r.effectTemplate) : "") +
                         "\\nSource: " + r.sourceFile + ":" + r.sourceLine;
                 } else {

@@ -289,16 +289,23 @@ describe("material_matrix.js — VFS Parsing & Webview Runtime Execution", () =>
             text: [
                 "MaterialManager.attGroup 200",
                 "MaterialManager.defGroup 45",
-                "MaterialManager.damageMod 1.5",
-                "MaterialManager.setEffectTemplate e_ExplSmall"
+                "MaterialManager.damageMod 0.001",
+                "MaterialManager.setEffectTemplate e_ExplSmall",
+                "MaterialManager.attGroup 45",
+                "MaterialManager.defGroup 45",
+                "MaterialManager.damageMod 0"
             ].join("\n")
         });
 
         const parsed = materialMatrix.parseMaterialManagerVfs(fileMap);
         assert.equal(parsed.materials.length, 2);
-        assert.equal(parsed.rules.length, 1);
+        assert.equal(parsed.rules.length, 2);
 
         const html = materialMatrix.buildMaterialMatrixHtml(parsed, { modName: "GCMOD", initialMatId: 45 });
+        assert.match(html, /Damage Dealt \(HP\)/);
+        assert.match(html, /Damage Multiplier \(×\)/);
+        assert.match(html, /hm-col-tilt/);
+        assert.match(html, /detail-hdr/);
         const scriptMatch = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
         assert.ok(scriptMatch && scriptMatch[1], "Expected inline script in Material Matrix HTML");
 
