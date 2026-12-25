@@ -354,7 +354,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' 'nonce-${nonce}'; script-src 'nonce-${nonce}';" />
 <title>BF1942 Material &amp; Damage Matrix (${escapeHtml(modName)})</title>
 <style nonce="${nonce}">
     html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
@@ -774,7 +774,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
             const t = String(u.type || "").toLowerCase();
             return u.role === "splash" || t === "projectile" || t === "handfirearms" || t === "firearms";
         });
-        const hasDmgSysOut = outR.some((r) => /damage_system\//i.test(String(r.sourceFile || "")));
+        const hasDmgSysOut = outR.some((r) => String(r.sourceFile || "").replace(/\\\\/g, "/").toLowerCase().includes("damage_system/"));
         if (id >= 0 && id <= 15) return "terrain";
         if (hasWeaponUser || hasDmgSysOut || (id >= 199 && id <= 259)) return "weapon";
         if ((id >= 39 && id <= 76) || /armou?r/i.test(cat)) return "armor";
@@ -879,7 +879,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         const info = map[String(grp)];
         const baseNames = (info && Array.isArray(info.names)) ? Array.from(new Set(info.names)) : [];
         let label = baseNames.slice(0, 2).join(" / ");
-        const isGeneric = !label || /^Material #\d+$/i.test(label) || /#\d+$/.test(label);
+        const isGeneric = !label || /^Material #\\d+$/i.test(label) || /#\\d+$/.test(label);
         if (includeUsers && isGeneric) {
             const uList = getUsersForGroup(map, grp);
             if (uList.length > 0) {
@@ -1645,7 +1645,7 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         tbl.className = "hm";
         const thead = document.createElement("thead");
         const htr = document.createElement("tr");
-        htr.innerHTML = '<th>Attacker \\ Defender</th>' + capD.map((d) => {
+        htr.innerHTML = '<th>Attacker &#92; Defender</th>' + capD.map((d) => {
             const lbl = friendlyGroupName(DATA.defGroups, d, true);
             return '<th class="hm-col" title="' + escapeStr(lbl) + '">' + escapeStr(lbl.slice(0, 28)) + '</th>';
         }).join("");

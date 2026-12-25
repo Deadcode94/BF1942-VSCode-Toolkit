@@ -7273,6 +7273,7 @@ function createVfsController(vscode, context) {
 
         const panel = materialMatrixPanel;
         panel.title = `BF1942 Material Matrix: ${modName}`;
+        panel.reveal(vscode.ViewColumn.Active);
         if (!opts.preserveCurrentView) {
             panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Loading Bf1942/Game MaterialManager scripts for ${String(modName).replace(/</g, "&lt;")}...</body></html>`;
         }

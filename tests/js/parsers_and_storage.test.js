@@ -5,8 +5,10 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const vm = require("vm");
 
 const smParser = require("../../src/sm_parser");
+const materialMatrix = require("../../src/material_matrix");
 const viewer3d = require("../../src/viewer_3d");
 const meshPreview = require("../../src/mesh_preview");
 const entityAsm = require("../../src/entity_assembler_preview");
@@ -248,5 +250,116 @@ describe("viewer_3d.js — Unified 3D Studio & Parent PCO Discovery", () => {
         const scriptMatch = asmHtml.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
         assert.ok(scriptMatch && scriptMatch[1], "Expected inline webview script block");
         assert.doesNotThrow(() => new Function(scriptMatch[1]));
+    });
+});
+
+describe("material_matrix.js — VFS Parsing & Webview Runtime Execution", () => {
+    it("parses MaterialManager scripts and executes inline webview JS without runtime errors", () => {
+        const fileMap = new Map();
+        fileMap.set("bf1942/game/materialmanagersettings.con", {
+            relPath: "Bf1942/Game/materialManagerSettings.con",
+            layer: "DISK",
+            text: [
+                "run materialManagerDefine",
+                "run damage_system/testgun"
+            ].join("\n")
+        });
+        fileMap.set("bf1942/game/materialmanagerdefine.con", {
+            relPath: "Bf1942/Game/materialManagerDefine.con",
+            layer: "DISK",
+            text: [
+                "rem LightArmor",
+                "MaterialManager.material 45",
+                "MaterialManager.attGroup 45",
+                "MaterialManager.defGroup 45",
+                "rem TestBlaster",
+                "MaterialManager.material 200",
+                "MaterialManager.attGroup 200",
+                "MaterialManager.defGroup 200",
+                "MaterialManager.damage 35"
+            ].join("\n")
+        });
+        fileMap.set("bf1942/game/damage_system/testgun.con", {
+            relPath: "Bf1942/Game/damage_system/testgun.con",
+            layer: "DISK",
+            text: [
+                "MaterialManager.attGroup 200",
+                "MaterialManager.defGroup 45",
+                "MaterialManager.damageMod 1.5",
+                "MaterialManager.setEffectTemplate e_ExplSmall"
+            ].join("\n")
+        });
+
+        const parsed = materialMatrix.parseMaterialManagerVfs(fileMap);
+        assert.equal(parsed.materials.length, 2);
+        assert.equal(parsed.rules.length, 1);
+
+        const html = materialMatrix.buildMaterialMatrixHtml(parsed, { modName: "GCMOD", initialMatId: 45 });
+        const scriptMatch = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
+        assert.ok(scriptMatch && scriptMatch[1], "Expected inline script in Material Matrix HTML");
+
+        const makeEl = (tag, id) => {
+            const listeners = {};
+            const attrs = {};
+            const cls = new Set();
+            return {
+                tagName: String(tag || "div").toUpperCase(),
+                id: id || "",
+                className: "",
+                textContent: "",
+                value: "",
+                checked: false,
+                _innerHTML: "",
+                get innerHTML() { return this._innerHTML; },
+                set innerHTML(v) { this._innerHTML = String(v); this.children = []; },
+                style: {},
+                dataset: {},
+                children: [],
+                classList: {
+                    add(...a) { a.forEach((x) => cls.add(x)); },
+                    remove(...a) { a.forEach((x) => cls.delete(x)); },
+                    toggle(x, f) { if (f === undefined) { cls.has(x) ? cls.delete(x) : cls.add(x); } else { f ? cls.add(x) : cls.delete(x); } },
+                    contains(x) { return cls.has(x); }
+                },
+                setAttribute(k, v) { attrs[k] = String(v); },
+                getAttribute(k) { return attrs[k] ?? null; },
+                appendChild(c) { this.children.push(c); return c; },
+                addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+                click() { (listeners.click || []).forEach((fn) => fn({ stopPropagation() {}, preventDefault() {} })); },
+                querySelector() { return null; },
+                querySelectorAll() { return []; },
+                scrollIntoView() {}
+            };
+        };
+
+        const tabExp = makeEl("button"); tabExp.setAttribute("data-tab", "explorer");
+        const tabMat = makeEl("button"); tabMat.setAttribute("data-tab", "matrix");
+        const ids = {
+            "hdr-sub": makeEl("div", "hdr-sub"),
+            "filter-bar": makeEl("div", "filter-bar"),
+            "main-pane": makeEl("div", "main-pane"),
+            "detail-pane": makeEl("aside", "detail-pane"),
+            "btn-refresh": makeEl("button", "btn-refresh")
+        };
+
+        const sandbox = {
+            console,
+            Map, Set, Array, Object, Number, String, Boolean, Math, JSON, RegExp, Error, isFinite, parseInt, parseFloat,
+            acquireVsCodeApi: () => ({ postMessage() {} }),
+            window: { addEventListener() {} },
+            document: {
+                getElementById: (id) => ids[id] || null,
+                createElement: (tag) => makeEl(tag),
+                createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+                querySelectorAll: (sel) => (sel === "button[data-tab]" ? [tabExp, tabMat] : [])
+            }
+        };
+
+        assert.doesNotThrow(() => vm.runInNewContext(scriptMatch[1], sandbox));
+        assert.match(ids["hdr-sub"].textContent, /2 defined materials/);
+        assert.equal(ids["detail-pane"].classList.contains("hidden"), false);
+
+        assert.doesNotThrow(() => tabMat.click());
+        assert.ok(ids["main-pane"].children.length >= 2);
     });
 });
