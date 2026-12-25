@@ -821,7 +821,8 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             const active = isNodeActiveTarget(node);
             const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
             item.id = node.id;
-            item.description = active ? "● active · folder" : "folder";
+            const kindTag = node.folderHint ? `${node.folderHint} · folder` : "folder";
+            item.description = active ? `● active · ${kindTag}` : kindTag;
             item.tooltip = `${node.fsPath}\nClick to browse folder in Files view`;
             item.iconPath = active
                 ? new vscode.ThemeIcon("folder", new vscode.ThemeColor("charts.green"))
@@ -1060,16 +1061,40 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             if (element.kind === "section") {
                 if (element.sectionType === "unpackedFolders") {
                     const entries = readDiskChildren(element.modRoot, element, null, "mod");
-                    return entries.map((e) => {
+                    const out = [];
+                    for (const e of entries) {
+                        if (e.kind === "diskFolder" && e.label.toLowerCase() === "bf1942") {
+                            // Promote bf1942/game directly (mirrors packed bf1942/Game.rfa) and skip bf1942/levels
+                            // since unpacked levels already have their own dedicated "Unpacked Levels" section below.
+                            const bfChildren = readDiskChildren(e.fsPath, element, null, "mod");
+                            for (const sub of bfChildren) {
+                                const low = sub.label.toLowerCase();
+                                if (sub.kind === "diskFolder" && low === "levels") continue;
+                                if (sub.kind === "diskFolder") {
+                                    out.push(Object.assign({}, sub, {
+                                        id: `unpackedModDir::${sub.fsPath.toLowerCase()}`,
+                                        kind: "unpackedModFolder",
+                                        label: `${e.label}/${sub.label}`,
+                                        folderHint: low === "game" ? "Game.rfa" : "",
+                                        modName: element.modName
+                                    }));
+                                } else {
+                                    out.push(Object.assign({}, sub, { label: `${e.label}/${sub.label}` }));
+                                }
+                            }
+                            continue;
+                        }
                         if (e.kind === "diskFolder") {
-                            return Object.assign({}, e, {
+                            out.push(Object.assign({}, e, {
                                 id: `unpackedModDir::${e.fsPath.toLowerCase()}`,
                                 kind: "unpackedModFolder",
                                 modName: element.modName
-                            });
+                            }));
+                        } else {
+                            out.push(e);
                         }
-                        return e;
-                    });
+                    }
+                    return out;
                 }
                 if (element.sectionType === "unpackedLevels") {
                     return (element.levels || []).map((l) => ({
