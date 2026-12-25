@@ -7164,8 +7164,13 @@ function createVfsController(vscode, context) {
         }
 
         // Overlay unpacked Bf1942/Game/*.con directly from disk (highest priority!)
+        // Check both <modRoot>/bf1942/game and <modRoot>/src/bf1942/game (Git repo parent fallback)
         if (modRoot && fs.existsSync(modRoot)) {
-            const bfDir = findEntryCaseInsensitive(modRoot, "bf1942", true);
+            let bfDir = findEntryCaseInsensitive(modRoot, "bf1942", true);
+            if (!bfDir) {
+                const srcDir = findEntryCaseInsensitive(modRoot, "src", true);
+                if (srcDir) bfDir = findEntryCaseInsensitive(srcDir, "bf1942", true);
+            }
             const gameDir = bfDir ? findEntryCaseInsensitive(bfDir, "game", true) : null;
             if (gameDir) {
                 const walkGameDisk = (dir, relBase) => {
@@ -7198,13 +7203,16 @@ function createVfsController(vscode, context) {
         return { modName, matrixData: parseMaterialManagerVfs(fileMap) };
     }
 
+    let materialMatrixLoadedKey = "";
+
     async function openMaterialMatrixCommand(opts = {}) {
         const initialMatId = (opts && opts.matId !== undefined && opts.matId !== null && Number.isFinite(Number(opts.matId)))
             ? Number(opts.matId)
             : null;
         const modName = state.activeMod || "bf1942";
+        const curKey = `${modName.toLowerCase()}::${(state.currentModRoot || "").toLowerCase()}`;
 
-        if (materialMatrixPanel && !materialMatrixDisposed && !opts.forceReload) {
+        if (materialMatrixPanel && !materialMatrixDisposed && !opts.forceReload && materialMatrixLoadedKey === curKey) {
             materialMatrixPanel.reveal(vscode.ViewColumn.Active);
             if (initialMatId !== null) {
                 materialMatrixPanel.webview.postMessage({ type: "focusMatId", matId: initialMatId });
@@ -7220,10 +7228,12 @@ function createVfsController(vscode, context) {
                 { enableScripts: true, retainContextWhenHidden: true }
             );
             materialMatrixDisposed = false;
+            materialMatrixLoadedKey = "";
             materialMatrixPanel.iconPath = vscode.Uri.file(path.resolve(__dirname, "..", "icons", "tab-symbols.svg"));
             materialMatrixPanel.onDidDispose(() => {
                 materialMatrixDisposed = true;
                 materialMatrixPanel = null;
+                materialMatrixLoadedKey = "";
             });
             materialMatrixPanel.webview.onDidReceiveMessage(async (msg) => {
                 if (!msg || typeof msg !== "object") return;
@@ -7263,70 +7273,90 @@ function createVfsController(vscode, context) {
 
         const panel = materialMatrixPanel;
         panel.title = `BF1942 Material Matrix: ${modName}`;
-        panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Loading Bf1942/Game MaterialManager scripts &amp; template usage for ${String(modName).replace(/</g, "&lt;")}...</body></html>`;
-
-        // Auto-hydrate mod symbols silently if not yet loaded (fast on cache hit) so Used By, .sm COLs & Footsteps appear immediately
-        if ((!state.symbols || !state.symbols.material_users || !state.symbols.sm_col_materials) && !opts.skipAutoIndex) {
-            try {
-                await runCheck(null, { silent: true, forceSymbolsMod: state.currentModRoot ? undefined : modName });
-            } catch (_e) { /* non-fatal */ }
+        if (!opts.preserveCurrentView) {
+            panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;">Loading Bf1942/Game MaterialManager scripts for ${String(modName).replace(/</g, "&lt;")}...</body></html>`;
         }
 
-        const loaded = await loadGameMaterialFiles();
+        // Load Game.rfa + unpacked Bf1942/Game/*.con IMMEDIATELY (fast, ~0.2s) without blocking on full mod symbol indexing!
+        let loaded = null;
+        try {
+            loaded = await loadGameMaterialFiles();
+        } catch (err) {
+            if (!materialMatrixDisposed && panel === materialMatrixPanel) {
+                panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;"><h3>Failed to load MaterialManager scripts</h3><p>${String(err && err.message ? err.message : err).replace(/</g, "&lt;")}</p></body></html>`;
+            }
+            return;
+        }
         if (materialMatrixDisposed || panel !== materialMatrixPanel) return;
-        if (!loaded.matrixData || (loaded.matrixData.materials.length === 0 && loaded.matrixData.rules.length === 0)) {
+        if (!loaded || !loaded.matrixData || (loaded.matrixData.materials.length === 0 && loaded.matrixData.rules.length === 0)) {
             panel.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:18px;"><h3>No MaterialManager definitions found</h3><p>Configure your BF1942 game install path (with <code>Mods/bf1942/Archives/bf1942/Game.rfa</code>) or open an unpacked mod containing <code>bf1942/Game/materialManagerSettings.con</code>.</p></body></html>`;
             return;
         }
 
-        // Unpack compact material_users & material_sounds from indexed symbols
-        const materialUsers = {};
-        const rfaTable = (state.symbols && Array.isArray(state.symbols.rfa_table)) ? state.symbols.rfa_table : [];
-        const rawUsers = (state.symbols && state.symbols.material_users) || {};
-        for (const [midKey, list] of Object.entries(rawUsers)) {
-            if (!Array.isArray(list)) continue;
-            materialUsers[midKey] = list.map((item) => {
-                const [name, type, role, layer, line, absPath, rfaIdx, rfaMember] = item;
-                const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
-                return {
-                    name: name || "",
-                    type: type || "",
-                    role: role || "direct",
-                    layer: layer || "BF1942",
-                    line: line || 1,
-                    absPath: absPath || "",
-                    rfaPath,
-                    rfaMember: rfaMember || ""
-                };
-            });
-        }
-        const materialSounds = (state.symbols && state.symbols.material_sounds) || {};
-        const smColMaterials = {};
-        const rawSmCols = (state.symbols && state.symbols.sm_col_materials) || {};
-        for (const [midKey, list] of Object.entries(rawSmCols)) {
-            if (!Array.isArray(list)) continue;
-            smColMaterials[midKey] = list.map((item) => {
-                const [name, colIdx, layer, absPath, rfaIdx, rfaMember] = item;
-                const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
-                return {
-                    name: name || "",
-                    colIdx: Number(colIdx) || 0,
-                    layer: layer || "BF1942",
-                    absPath: absPath || "",
-                    rfaPath,
-                    rfaMember: rfaMember || ""
-                };
-            });
-        }
+        const renderMatrixPanelHtml = () => {
+            if (materialMatrixDisposed || panel !== materialMatrixPanel) return;
+            const materialUsers = {};
+            const rfaTable = (state.symbols && Array.isArray(state.symbols.rfa_table)) ? state.symbols.rfa_table : [];
+            const rawUsers = (state.symbols && state.symbols.material_users) || {};
+            for (const [midKey, list] of Object.entries(rawUsers)) {
+                if (!Array.isArray(list)) continue;
+                materialUsers[midKey] = list.map((item) => {
+                    const [name, type, role, layer, line, absPath, rfaIdx, rfaMember] = item;
+                    const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+                    return {
+                        name: name || "",
+                        type: type || "",
+                        role: role || "direct",
+                        layer: layer || "BF1942",
+                        line: line || 1,
+                        absPath: absPath || "",
+                        rfaPath,
+                        rfaMember: rfaMember || ""
+                    };
+                });
+            }
+            const materialSounds = (state.symbols && state.symbols.material_sounds) || {};
+            const smColMaterials = {};
+            const rawSmCols = (state.symbols && state.symbols.sm_col_materials) || {};
+            for (const [midKey, list] of Object.entries(rawSmCols)) {
+                if (!Array.isArray(list)) continue;
+                smColMaterials[midKey] = list.map((item) => {
+                    const [name, colIdx, layer, absPath, rfaIdx, rfaMember] = item;
+                    const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
+                    return {
+                        name: name || "",
+                        colIdx: Number(colIdx) || 0,
+                        layer: layer || "BF1942",
+                        absPath: absPath || "",
+                        rfaPath,
+                        rfaMember: rfaMember || ""
+                    };
+                });
+            }
 
-        panel.webview.html = buildMaterialMatrixHtml(loaded.matrixData, {
-            modName: loaded.modName,
-            initialMatId,
-            hasSymbols: Boolean(state.symbols && state.symbols.material_users),
-            materialUsers,
-            materialSounds,
-            smColMaterials
-        });
+            materialMatrixLoadedKey = curKey;
+            panel.webview.html = buildMaterialMatrixHtml(loaded.matrixData, {
+                modName: loaded.modName,
+                initialMatId,
+                hasSymbols: Boolean(state.symbols && state.symbols.material_users),
+                materialUsers,
+                materialSounds,
+                smColMaterials
+            });
+        };
+
+        renderMatrixPanelHtml();
+
+        // Hydrate Used By / .sm COL chips in the background without ever blocking the initial view!
+        if ((!state.symbols || !state.symbols.material_users || !state.symbols.sm_col_materials) && !opts.skipAutoIndex) {
+            runCheck(null, { silent: true, forceSymbolsMod: state.currentModRoot ? undefined : modName })
+                .then(() => {
+                    if (!materialMatrixDisposed && panel === materialMatrixPanel && state.symbols && state.symbols.material_users) {
+                        renderMatrixPanelHtml();
+                    }
+                })
+                .catch(() => { /* non-fatal */ });
+        }
     }
 
     const subCmdMaterialMatrix = vscode.commands.registerCommand("bf1942.openMaterialMatrix", openMaterialMatrixCommand);

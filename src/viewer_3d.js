@@ -488,34 +488,38 @@ function buildUnified3dHtml(scene) {
     .viewport-wrap {
         flex: 1 1 auto;
         position: relative;
+        display: flex;
+        flex-direction: column;
         min-width: 220px;
         min-height: 0;
         background: radial-gradient(circle at 50% 42%, #2b3038 0%, #1a1d22 100%);
     }
-    canvas#gl { width: 100%; height: 100%; display: block; cursor: grab; }
+    canvas#gl { flex: 1 1 auto; width: 100%; min-height: 0; display: block; cursor: grab; }
     canvas#gl:active { cursor: grabbing; }
     canvas#gl.paint-cursor { cursor: crosshair; }
-    .hud-tl {
-        position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; pointer-events: auto;
+    .hud-bar {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 4px 10px;
+        font-size: 10.5px;
+        color: rgba(230,235,245,0.82);
+        background: rgba(16,18,22,0.86);
+        border-top: 1px solid rgba(128,128,128,0.22);
+        min-height: 22px;
+        overflow: hidden;
     }
-    .hud-tr {
-        position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; pointer-events: auto;
+    .hud-info { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .hud-help { white-space: nowrap; opacity: 0.72; flex: 0 0 auto; }
+    @media (max-width: 960px) { .hud-help { display: none; } }
+    .tree-filters {
+        display: flex; align-items: center; gap: 3px;
+        padding: 4px 7px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.2));
     }
-    .hud-bl {
-        position: absolute; bottom: 8px; left: 10px;
-        font-size: 10.5px; color: rgba(230,235,245,0.78);
-        background: rgba(16,18,22,0.68);
-        padding: 4px 8px; border-radius: 4px;
-        pointer-events: none;
-        backdrop-filter: blur(2px);
-    }
-    .hud-br {
-        position: absolute; bottom: 8px; right: 10px;
-        font-size: 10.5px; color: rgba(230,235,245,0.72);
-        background: rgba(16,18,22,0.62);
-        padding: 3px 7px; border-radius: 4px;
-        pointer-events: none;
-    }
+    .col-pill.hidden-pill { opacity: 0.42; text-decoration: line-through; background: rgba(128,128,128,0.06); }
 
     /* Right Unified Inspector */
     .right-pane {
@@ -643,7 +647,7 @@ function buildUnified3dHtml(scene) {
 <body>
 <div class="toolbar">
     <div class="title-wrap">
-        ${isSingle ? "" : `<button class="btn btn-sm" id="btn-toggle-left" title="Toggle Parts & Helpers Hierarchy">☰</button>`}
+        ${isSingle ? "" : `<button class="btn btn-sm active" id="btn-toggle-left" title="Show/Hide Parts &amp; Helpers Hierarchy Panel">Hierarchy</button>`}
         <div class="title-col">
             <div class="title">${escapeHtml(rootName)} <span style="opacity:.6;font-weight:400">(${escapeHtml(rootType)})</span></div>
             <div class="sub">${escapeHtml(subtitle || (modName ? `Mod: ${modName}` : ""))}</div>
@@ -662,6 +666,7 @@ function buildUnified3dHtml(scene) {
             <button class="btn btn-sm" id="btn-bbox" title="Bounding Box">BBox</button>
             ${isSingle ? "" : `<button class="btn btn-sm active" id="btn-helpers" title="Toggle EntryPoint/Camera/Seat Helpers (H)">Helpers</button>`}
             ${isSingle ? "" : `<button class="btn btn-sm" id="btn-extras" title="Show Wreck / Simple / Effect Attachments">Extras</button>`}
+            ${isSingle ? "" : `<button class="btn btn-sm active" id="btn-dim-others" title="Dim unselected parts when a child part or helper is selected">Dim Others</button>`}
             ${isSingle ? "" : `<button class="btn btn-sm" id="btn-solo" title="Solo Selected Part (S)">Solo</button>`}
         </span>
         <span class="ctrl-group">
@@ -673,7 +678,7 @@ function buildUnified3dHtml(scene) {
             <button class="btn btn-sm" id="btn-reset-cam" title="Reset Camera (R)">Reset</button>
         </span>
         ${extraBtns.join("")}
-        <button class="btn btn-sm active" id="btn-toggle-right" title="Toggle Inspector">Inspector</button>
+        <button class="btn btn-sm active" id="btn-toggle-right" title="Show/Hide Inspector Panel">Inspector</button>
     </div>
 </div>
 
@@ -687,13 +692,23 @@ function buildUnified3dHtml(scene) {
         <div class="search-box">
             <input type="text" id="tree-filter" placeholder="Filter parts / helpers..." />
         </div>
+        <div class="tree-filters">
+            <button class="btn btn-sm active" data-tree-kind="all" title="Show all parts and helpers in hierarchy">All</button>
+            <button class="btn btn-sm" data-tree-kind="meshes" title="Show mesh parts only">Meshes</button>
+            <button class="btn btn-sm" data-tree-kind="helpers" title="Show helpers (EntryPoints, Cameras, Seats, Weapons, Engines)">Helpers</button>
+            <span style="flex:1"></span>
+            <button class="btn btn-sm" id="btn-tree-expand" title="Expand all branches">+</button>
+            <button class="btn btn-sm" id="btn-tree-collapse" title="Collapse all branches">−</button>
+        </div>
         <div class="tree-scroll" id="tree-scroll"></div>
     </div>`}
 
     <div class="viewport-wrap">
         <canvas id="gl"></canvas>
-        <div class="hud-bl" id="hud-info"></div>
-        <div class="hud-br" id="hud-help">L-Drag: Orbit · R-Drag: Pan · Wheel: Zoom · Click: Select · DblClick/F: Focus</div>
+        <div class="hud-bar">
+            <div class="hud-info" id="hud-info"></div>
+            <div class="hud-help" id="hud-help">L-Drag: Orbit · R-Drag: Pan · Wheel: Zoom · Click: Select · DblClick/F: Focus</div>
+        </div>
     </div>
 
     <div class="right-pane" id="right-pane">
@@ -716,13 +731,15 @@ function buildUnified3dHtml(scene) {
     const savedState = vscode.getState() || {};
     let activeTab = savedState.activeTab || (IS_SINGLE ? "materials" : "transform");
     if (IS_SINGLE && activeTab === "transform") activeTab = "materials";
-    let helpersCollapsed = Boolean(savedState.helpersCollapsed);
+    let treeSectionCollapsed = Boolean(savedState.treeSectionCollapsed);
+    let treeKindFilter = savedState.treeKindFilter || "all"; // "all" | "meshes" | "helpers"
     const collapsedNodes = new Set(Array.isArray(savedState.collapsedNodes) ? savedState.collapsedNodes : []);
 
     function persistUiState() {
         vscode.setState({
             activeTab,
-            helpersCollapsed,
+            treeSectionCollapsed,
+            treeKindFilter,
             collapsedNodes: Array.from(collapsedNodes)
         });
     }
@@ -901,7 +918,7 @@ function buildUnified3dHtml(scene) {
     let activeLod = 0;
     let activeCol = -1; // -1=Off, 0..N=specific COL, "all"=all
     let colXray = false;
-    let isolatedColMatId = null;
+    const hiddenColMatIds = new Set(); // multi-select COL filter: any matId in this set is hidden
     let showTextures = true;
     let showWireframe = false;
     let showGrid = true;
@@ -909,6 +926,7 @@ function buildUnified3dHtml(scene) {
     let showBBox = false;
     let showHelpers = !IS_SINGLE;
     let showExtras = false;
+    let dimOthers = true;
     let soloSelected = false;
 
     // COL Paint State (works in BOTH Single & Assembly on unpacked .sm!)
@@ -1392,6 +1410,9 @@ function buildUnified3dHtml(scene) {
 
         // 2. Visual LOD Meshes
         if (activeLod >= 0) {
+            // BF1942 left-handed -> WebGL right-handed negated Z, which flips triangle winding to CW!
+            gl.frontFace(gl.CW);
+            gl.cullFace(gl.BACK);
             gl.useProgram(meshProg);
             const aPos = gl.getAttribLocation(meshProg, "aPos");
             const aNorm = gl.getAttribLocation(meshProg, "aNorm");
@@ -1408,7 +1429,15 @@ function buildUnified3dHtml(scene) {
             gl.enableVertexAttribArray(aNorm);
             gl.enableVertexAttribArray(aUv);
 
-            for (let i = 0; i < PARTS.length; i++) {
+            const hasChildSelection = !IS_SINGLE && selectedIdx > 0;
+            // Draw opaque/selected parts first, dimmed parts second so alpha blending looks clean
+            const drawOrder = [];
+            for (let i = 0; i < PARTS.length; i++) drawOrder.push(i);
+            if (hasChildSelection && dimOthers) {
+                drawOrder.sort((a, b) => (a === selectedIdx ? -1 : (b === selectedIdx ? 1 : a - b)));
+            }
+
+            for (const i of drawOrder) {
                 const p = PARTS[i];
                 if (!isPartRendered(p) || !p.meshId) continue;
                 const m = SCENE.meshes[p.meshId];
@@ -1416,6 +1445,7 @@ function buildUnified3dHtml(scene) {
                 const isSel = (i === selectedIdx);
                 const isHov = (i === hoveredIdx);
                 if (soloSelected && selectedIdx >= 0 && !isSel) continue;
+                const isDimmed = Boolean(hasChildSelection && dimOthers && !isSel && !isHov);
 
                 const lod = m.lods[Math.min(activeLod, m.lods.length - 1)];
                 const mvp = m4Mul(vp, p.worldMatrixGl);
@@ -1438,16 +1468,18 @@ function buildUnified3dHtml(scene) {
                     gl.uniform3fv(uColor, diff);
                     gl.uniform1f(uLighting, rs.lighting === false ? 0.0 : 1.0);
                     let alpha = rs.transparent ? 0.65 : 1.0;
+                    if (isDimmed) alpha *= 0.34;
                     if (activeCol !== -1 && !colXray) alpha *= 0.35;
                     gl.uniform1f(uAlpha, alpha);
 
                     if (isMatHov) { gl.uniform3fv(uTint, [1.0, 0.72, 0.15]); gl.uniform1f(uTintAmt, 0.45); }
                     else if (isHov) { gl.uniform3fv(uTint, [1.0, 0.68, 0.12]); gl.uniform1f(uTintAmt, 0.38); }
-                    else if (!IS_SINGLE && isSel) { gl.uniform3fv(uTint, [0.2, 0.68, 1.0]); gl.uniform1f(uTintAmt, 0.22); }
+                    else if (!IS_SINGLE && isSel && selectedIdx > 0) { gl.uniform3fv(uTint, [0.22, 0.72, 1.0]); gl.uniform1f(uTintAmt, 0.18); }
                     else { gl.uniform3fv(uTint, [0, 0, 0]); gl.uniform1f(uTintAmt, 0.0); }
 
                     if (rs.twosided) gl.disable(gl.CULL_FACE);
                     else gl.enable(gl.CULL_FACE);
+                    gl.depthMask(!isDimmed && alpha >= 0.99);
 
                     gl.bindBuffer(gl.ARRAY_BUFFER, mat._posBuf);
                     gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
@@ -1465,10 +1497,11 @@ function buildUnified3dHtml(scene) {
                     }
                 }
             }
+            gl.depthMask(true);
             gl.disable(gl.CULL_FACE);
         }
 
-        // 3. Collision Meshes (flat-shaded faces grouped by material ID)
+        // 3. Collision Meshes (flat-shaded faces grouped by material ID; multi-select filter!)
         if (activeCol !== -1) {
             gl.useProgram(colProg);
             const aPos = gl.getAttribLocation(colProg, "aPos");
@@ -1482,12 +1515,15 @@ function buildUnified3dHtml(scene) {
             if (colXray) gl.disable(gl.DEPTH_TEST);
             gl.disable(gl.CULL_FACE);
 
+            const hasChildSel = !IS_SINGLE && selectedIdx > 0;
             for (let i = 0; i < PARTS.length; i++) {
                 const p = PARTS[i];
                 if (!isPartRendered(p) || !p.meshId) continue;
                 if (soloSelected && selectedIdx >= 0 && i !== selectedIdx) continue;
                 const m = SCENE.meshes[p.meshId];
                 if (!m || !m.cols || m.cols.length === 0) continue;
+                const isSel = (i === selectedIdx);
+                const isDimmed = Boolean(hasChildSel && dimOthers && !isSel && i !== hoveredIdx);
 
                 const colIndices = activeCol === "all" ? m.cols.map((_, ci) => ci) : [Number(activeCol)];
                 const mvp = m4Mul(vp, p.worldMatrixGl);
@@ -1498,9 +1534,9 @@ function buildUnified3dHtml(scene) {
                     const c = m.cols[ci];
                     if (!c || !c._groups) continue;
                     for (const g of c._groups) {
-                        const isIso = isolatedColMatId !== null;
-                        if (isIso && g.matId !== isolatedColMatId) continue;
-                        const alpha = isIso ? 0.92 : (colXray ? 0.48 : 0.82);
+                        if (hiddenColMatIds.has(g.matId)) continue;
+                        let alpha = colXray ? 0.52 : 0.86;
+                        if (isDimmed) alpha *= 0.28;
                         gl.uniform4f(uColor, g.color[0], g.color[1], g.color[2], alpha);
                         gl.bindBuffer(gl.ARRAY_BUFFER, g.posBuf);
                         gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
@@ -1513,7 +1549,7 @@ function buildUnified3dHtml(scene) {
             gl.enable(gl.DEPTH_TEST);
         }
 
-        // 4. Helpers (EntryPoint spheres, Cameras, Seats, Weapons, Engines — X-ray overlay)
+        // 4. Helpers (EntryPoint spheres, Cameras, Seats, Weapons, Engines — semi-transparent by default, 1.0 opacity when selected!)
         if (showHelpers && !IS_SINGLE) {
             gl.disable(gl.DEPTH_TEST);
             const helperColors = {
@@ -1523,17 +1559,34 @@ function buildUnified3dHtml(scene) {
                 weapon: [0.98, 0.35, 0.35],
                 engine: [0.8, 0.48, 0.98]
             };
+            // Draw unselected helpers first, hovered/selected helpers last on top!
+            const helperOrder = [];
             for (let i = 0; i < PARTS.length; i++) {
                 const p = PARTS[i];
-                if (!isPartRendered(p) || !p.helperKind) continue;
+                if (isPartRendered(p) && p.helperKind) helperOrder.push(i);
+            }
+            helperOrder.sort((a, b) => {
+                const sa = a === selectedIdx ? 2 : (a === hoveredIdx ? 1 : 0);
+                const sb = b === selectedIdx ? 2 : (b === hoveredIdx ? 1 : 0);
+                return sa - sb;
+            });
+            for (const i of helperOrder) {
+                const p = PARTS[i];
                 if (soloSelected && selectedIdx >= 0 && i !== selectedIdx) continue;
                 const isSel = (i === selectedIdx);
                 const isHov = (i === hoveredIdx);
-                const baseCol = isHov ? [1.0, 0.72, 0.12] : (isSel ? [1.0, 1.0, 1.0] : (helperColors[p.helperKind] || [0.8, 0.8, 0.8]));
-                const s = p.helperKind === "entrypoint" ? Math.max(0.2, p.entryRadius || 1.5) : 0.22;
+                const baseCol = isHov ? [1.0, 0.74, 0.14] : (isSel ? [1.0, 1.0, 1.0] : (helperColors[p.helperKind] || [0.8, 0.8, 0.8]));
+                const alpha = isSel ? 1.0 : (isHov ? 0.9 : 0.32);
+                const s = p.helperKind === "entrypoint" ? Math.max(0.2, p.entryRadius || 1.5) : (isSel ? 0.27 : 0.21);
                 const scaleM = new Float32Array([s,0,0,0, 0,s,0,0, 0,0,s,0, 0,0,0,1]);
                 const mvp = m4Mul(vp, m4Mul(p.worldMatrixGl, scaleM));
-                drawLines(p.helperKind === "entrypoint" ? sphereGeo : diamondGeo, mvp, [baseCol[0], baseCol[1], baseCol[2], isSel || isHov ? 1.0 : 0.75]);
+                drawLines(p.helperKind === "entrypoint" ? sphereGeo : diamondGeo, mvp, [baseCol[0], baseCol[1], baseCol[2], alpha]);
+                if (isSel && p.helperKind === "entrypoint") {
+                    // Draw small crisp center marker inside selected EntryPoint sphere
+                    const cs = Math.min(0.22, s * 0.2);
+                    const cScale = new Float32Array([cs,0,0,0, 0,cs,0,0, 0,0,cs,0, 0,0,0,1]);
+                    drawLines(diamondGeo, m4Mul(vp, m4Mul(p.worldMatrixGl, cScale)), [0.22, 0.88, 1.0, 1.0]);
+                }
             }
             gl.enable(gl.DEPTH_TEST);
         }
@@ -1547,26 +1600,49 @@ function buildUnified3dHtml(scene) {
         document.getElementById("hud-info").textContent = hudTxt;
     }
 
-    // --- Left Hierarchy Tree (Assembly Mode) ---
+    // --- Left Unified Hierarchy Tree (Parts AND Helpers in true parent-child hierarchy!) ---
     function renderTree() {
         if (IS_SINGLE) return;
         const container = document.getElementById("tree-scroll");
         if (!container) return;
         const filterQ = (document.getElementById("tree-filter").value || "").trim().toLowerCase();
 
-        const meshParts = [];
-        const helperParts = [];
+        document.querySelectorAll("[data-tree-kind]").forEach((b) => {
+            b.classList.toggle("active", b.dataset.treeKind === treeKindFilter);
+        });
+
+        let meshCount = 0;
+        let helperCount = 0;
+        const eligible = [];
         for (let i = 0; i < PARTS.length; i++) {
             const p = PARTS[i];
             if (!showExtras && p.isExtra) continue;
-            if (p.helperKind && !p.meshId) helperParts.push(p);
-            else meshParts.push(p);
+            if (p.meshId) meshCount++;
+            if (p.helperKind) helperCount++;
+            eligible.push(p);
         }
-        document.getElementById("tree-counts").textContent = meshParts.length + " parts · " + helperParts.length + " helpers";
+        document.getElementById("tree-counts").textContent = meshCount + " meshes · " + helperCount + " helpers";
 
-        container.innerHTML = "";
+        // Determine which nodes match filter / kind chip (preserving ancestors so hierarchy stays intact!)
+        const directMatch = new Set();
+        for (const p of eligible) {
+            const isHelperOnly = Boolean(p.helperKind && !p.meshId);
+            if (treeKindFilter === "meshes" && isHelperOnly) continue;
+            if (treeKindFilter === "helpers" && !p.helperKind) continue;
+            if (filterQ && !p.name.toLowerCase().includes(filterQ) && !p.type.toLowerCase().includes(filterQ)) continue;
+            directMatch.add(p._idx);
+        }
+        const shownSet = new Set(directMatch);
+        if (filterQ || treeKindFilter !== "all") {
+            for (const idx of directMatch) {
+                let par = parentIdxOf[idx];
+                while (par >= 0) {
+                    if (showExtras || !PARTS[par].isExtra) shownSet.add(par);
+                    par = parentIdxOf[par];
+                }
+            }
+        }
 
-        // Determine visibility of tree rows considering collapsed parents & search filter
         const isHiddenByCollapse = (idx) => {
             if (filterQ) return false;
             let cur = parentIdxOf[idx];
@@ -1577,31 +1653,38 @@ function buildUnified3dHtml(scene) {
             return false;
         };
 
-        // 1. Mesh / Structural Hierarchy Section
-        const partHdr = document.createElement("div");
-        partHdr.className = "sec-hdr";
-        partHdr.textContent = "▾ Parts (" + meshParts.length + ")";
-        container.appendChild(partHdr);
+        const visibleSet = new Set();
+        for (const p of eligible) {
+            if (shownSet.has(p._idx) && !isHiddenByCollapse(p._idx)) {
+                visibleSet.add(p._idx);
+            }
+        }
 
-        const partBody = document.createElement("div");
-        partBody.className = "sec-body";
-        container.appendChild(partBody);
+        container.innerHTML = "";
+        const secHdr = document.createElement("div");
+        secHdr.className = "sec-hdr";
+        secHdr.textContent = (treeSectionCollapsed ? "▸ " : "▾ ") + "Vehicle / Entity Tree (" + visibleSet.size + ")";
+        secHdr.addEventListener("click", () => {
+            treeSectionCollapsed = !treeSectionCollapsed;
+            persistUiState();
+            renderTree();
+        });
+        container.appendChild(secHdr);
 
-        // Precompute sibling "isLast" per visible child in meshParts
-        const visibleMeshSet = new Set(meshParts.filter((p) => {
-            if (isHiddenByCollapse(p._idx)) return false;
-            if (!filterQ) return true;
-            return p.name.toLowerCase().includes(filterQ) || p.type.toLowerCase().includes(filterQ);
-        }).map((p) => p._idx));
+        const secBody = document.createElement("div");
+        secBody.className = "sec-body" + (treeSectionCollapsed ? " collapsed" : "");
+        container.appendChild(secBody);
 
-        for (const p of meshParts) {
-            if (!visibleMeshSet.has(p._idx)) continue;
+        const hColors = { entrypoint: "#38bdf8", camera: "#facc15", seat: "#4ade80", weapon: "#f87171", engine: "#c084fc" };
+
+        for (const p of eligible) {
+            if (!visibleSet.has(p._idx)) continue;
             const row = document.createElement("div");
             row.className = "tree-row" + (p._idx === selectedIdx ? " selected" : "") + (!p._visible ? " hidden-part" : "");
             row.dataset.idx = String(p._idx);
 
-            // Tree connector lines
-            if (!filterQ && p.depth > 0) {
+            // Real tree connector lines for BOTH mesh parts AND helpers!
+            if (p.depth > 0) {
                 const guides = document.createElement("span");
                 guides.className = "tree-guides";
                 const ancChain = [];
@@ -1610,7 +1693,7 @@ function buildUnified3dHtml(scene) {
                 for (let g = 0; g < ancChain.length; g++) {
                     const nodeIdx = ancChain[g];
                     const par = parentIdxOf[nodeIdx];
-                    const sibs = childrenOf[par].filter((ci) => visibleMeshSet.has(ci));
+                    const sibs = childrenOf[par].filter((ci) => visibleSet.has(ci));
                     const isLast = sibs[sibs.length - 1] === nodeIdx;
                     const cell = document.createElement("span");
                     if (g === ancChain.length - 1) {
@@ -1623,7 +1706,7 @@ function buildUnified3dHtml(scene) {
                 row.appendChild(guides);
             }
 
-            const hasKids = childrenOf[p._idx].some((ci) => !(PARTS[ci].helperKind && !PARTS[ci].meshId));
+            const hasKids = childrenOf[p._idx].some((ci) => shownSet.has(ci));
             const twisty = document.createElement("span");
             twisty.className = "twisty";
             const nodeKey = p.key + ":" + p._idx;
@@ -1641,7 +1724,7 @@ function buildUnified3dHtml(scene) {
 
             const dot = document.createElement("span");
             dot.className = "part-dot";
-            dot.style.background = p.meshId ? "#38bdf8" : "#94a3b8";
+            dot.style.background = p.helperKind ? (hColors[p.helperKind] || "#cbd5e1") : (p.meshId ? "#38bdf8" : "#94a3b8");
             row.appendChild(dot);
 
             const nm = document.createElement("span");
@@ -1650,7 +1733,12 @@ function buildUnified3dHtml(scene) {
             nm.title = p.name + " (" + p.type + ")" + (p.meshName ? " · " + p.meshName : "");
             row.appendChild(nm);
 
-            if (p.meshId) {
+            if (p.helperKind) {
+                const tag = document.createElement("span");
+                tag.className = "part-tag";
+                tag.textContent = p.helperKind === "entrypoint" ? ("r=" + p.entryRadius.toFixed(1) + "m") : p.helperKind;
+                row.appendChild(tag);
+            } else if (p.meshId) {
                 const tag = document.createElement("span");
                 tag.className = "part-tag";
                 tag.textContent = ".sm";
@@ -1660,7 +1748,7 @@ function buildUnified3dHtml(scene) {
             const eye = document.createElement("button");
             eye.className = "eye-btn";
             eye.textContent = p._visible ? "👁" : "⊘";
-            eye.title = p._visible ? "Hide part" : "Show part";
+            eye.title = p._visible ? "Hide node" : "Show node";
             eye.addEventListener("click", (ev) => {
                 ev.stopPropagation();
                 p._visible = !p._visible;
@@ -1673,54 +1761,7 @@ function buildUnified3dHtml(scene) {
             row.addEventListener("mouseleave", () => { if (hoveredIdx === p._idx) { hoveredIdx = -1; requestRender(); } });
             row.addEventListener("click", () => selectPart(p._idx));
             row.addEventListener("dblclick", () => { selectPart(p._idx); focusSelectedPart(); });
-            partBody.appendChild(row);
-        }
-
-        // 2. Collapsible Helpers Section
-        if (helperParts.length > 0) {
-            const hFiltered = helperParts.filter((p) => !filterQ || p.name.toLowerCase().includes(filterQ) || p.type.toLowerCase().includes(filterQ));
-            const hHdr = document.createElement("div");
-            hHdr.className = "sec-hdr";
-            hHdr.textContent = (helpersCollapsed && !filterQ ? "▸ " : "▾ ") + "Helpers (" + hFiltered.length + ")";
-            hHdr.addEventListener("click", () => {
-                helpersCollapsed = !helpersCollapsed;
-                persistUiState();
-                renderTree();
-            });
-            container.appendChild(hHdr);
-
-            const hBody = document.createElement("div");
-            hBody.className = "sec-body" + (helpersCollapsed && !filterQ ? " collapsed" : "");
-            const hColors = { entrypoint: "#38bdf8", camera: "#facc15", seat: "#4ade80", weapon: "#f87171", engine: "#c084fc" };
-            for (const p of hFiltered) {
-                const row = document.createElement("div");
-                row.className = "tree-row" + (p._idx === selectedIdx ? " selected" : "") + (!p._visible ? " hidden-part" : "");
-                row.style.paddingLeft = "12px";
-                const dot = document.createElement("span");
-                dot.className = "part-dot";
-                dot.style.background = hColors[p.helperKind] || "#cbd5e1";
-                row.appendChild(dot);
-                const nm = document.createElement("span");
-                nm.className = "part-name";
-                nm.textContent = p.name;
-                nm.title = p.name + " (" + p.type + ")";
-                row.appendChild(nm);
-                const tag = document.createElement("span");
-                tag.className = "part-tag";
-                tag.textContent = p.helperKind === "entrypoint" ? ("r=" + p.entryRadius.toFixed(1) + "m") : p.helperKind;
-                row.appendChild(tag);
-                const eye = document.createElement("button");
-                eye.className = "eye-btn";
-                eye.textContent = p._visible ? "👁" : "⊘";
-                eye.addEventListener("click", (ev) => { ev.stopPropagation(); p._visible = !p._visible; renderTree(); requestRender(); });
-                row.appendChild(eye);
-                row.addEventListener("mouseenter", () => { hoveredIdx = p._idx; requestRender(); });
-                row.addEventListener("mouseleave", () => { if (hoveredIdx === p._idx) { hoveredIdx = -1; requestRender(); } });
-                row.addEventListener("click", () => selectPart(p._idx));
-                row.addEventListener("dblclick", () => { selectPart(p._idx); focusSelectedPart(); });
-                hBody.appendChild(row);
-            }
-            container.appendChild(hBody);
+            secBody.appendChild(row);
         }
     }
 
@@ -2049,18 +2090,34 @@ function buildUnified3dHtml(scene) {
             return;
         }
 
-        // --- Tab 3: Collision (COL) — Identical in Single & Assembly! ---
+        // --- Tab 3: Collision (COL) — Identical in Single & Assembly with Multi-Select Filter! ---
         const colCard = document.createElement("div");
         colCard.className = "card";
 
-        // Gather COL material counts for selected part (or whole vehicle if root / non-mesh part selected)
-        const targetMeshes = (m && m.cols && m.cols.length > 0)
-            ? [{ meshId: p.meshId, mesh: m, label: p.name }]
-            : Object.entries(SCENE.meshes || {}).filter(([, mm]) => mm.cols && mm.cols.length > 0).map(([mid, mm]) => ({ meshId: mid, mesh: mm, label: mm.name }));
+        // Gather COL material counts ONLY for selected part (or currently visible parts when root/non-mesh node is selected!)
+        // Respects Extras toggle AND active COL index so hidden wrecks or COL 1 don't unexpectedly mix into COL 0!
+        const targetMeshes = [];
+        if (m) {
+            targetMeshes.push({ meshId: p.meshId, mesh: m, label: p.name });
+        } else {
+            const seenMid = new Set();
+            for (const part of PARTS) {
+                if (!isPartRendered(part) || !part.meshId || seenMid.has(part.meshId)) continue;
+                const mm = SCENE.meshes[part.meshId];
+                if (mm && mm.cols && mm.cols.length > 0) {
+                    seenMid.add(part.meshId);
+                    targetMeshes.push({ meshId: part.meshId, mesh: mm, label: part.name });
+                }
+            }
+        }
 
+        const effectiveColLabel = activeCol === "all" ? "All COLs" : (activeCol >= 0 ? ("COL " + activeCol) : "COL 0");
         const agg = new Map(); // matId -> faceCount
         for (const tm of targetMeshes) {
-            const cIndices = activeCol === "all" ? tm.mesh.cols.map((_, ci) => ci) : (activeCol >= 0 ? [Number(activeCol)] : tm.mesh.cols.map((_, ci) => ci));
+            if (!tm.mesh.cols || tm.mesh.cols.length === 0) continue;
+            const cIndices = activeCol === "all"
+                ? tm.mesh.cols.map((_, ci) => ci)
+                : [activeCol >= 0 ? Number(activeCol) : 0];
             for (const ci of cIndices) {
                 const c = tm.mesh.cols[ci];
                 if (!c || !c._groups) continue;
@@ -2070,32 +2127,62 @@ function buildUnified3dHtml(scene) {
             }
         }
 
-        colCard.innerHTML = '<div class="card-hdr"><span>Collision Materials (' + (m ? escapeHtmlLocal(m.name) : "All Parts") + ')</span></div>';
+        const srcBadge = m ? (m.isUnpackedSm ? "DISK · Editable" : "RFA · Read-only") : "Visible Parts";
+        colCard.innerHTML = '<div class="card-hdr"><span>Collision (' + (m ? escapeHtmlLocal(m.name) : "All Visible") + ' · ' + effectiveColLabel + ')</span><span class="part-tag">' + srcBadge + '</span></div>';
+
+        if (m && (!m.cols || m.cols.length === 0)) {
+            colCard.innerHTML += '<div class="hint">This <code>.sm</code> mesh contains <b>0 collision meshes</b> (visual geometry only — no COL hitmesh/hull to inspect or paint).</div>';
+            host.appendChild(colCard);
+            return;
+        }
         if (agg.size === 0) {
-            colCard.innerHTML += '<div class="hint">No collision meshes found.</div>';
+            colCard.innerHTML += '<div class="hint">No collision meshes found for ' + effectiveColLabel + '. Try switching COL layer above.</div>';
             host.appendChild(colCard);
             return;
         }
 
+        const quickRow = document.createElement("div");
+        quickRow.className = "btn-row";
+        quickRow.style.marginTop = "2px";
         if (activeCol === -1) {
             const showColBtn = document.createElement("button");
             showColBtn.className = "btn btn-sm btn-accent";
             showColBtn.textContent = "Show COL 0 in Viewport";
             showColBtn.addEventListener("click", () => setColMode(0));
-            colCard.appendChild(showColBtn);
+            quickRow.appendChild(showColBtn);
         }
+        const sortedIds = Array.from(agg.keys()).sort((a, b) => a - b);
+        if (sortedIds.length > 1) {
+            const allBtn = document.createElement("button");
+            allBtn.className = "btn btn-sm";
+            allBtn.textContent = "Show All";
+            allBtn.addEventListener("click", () => { hiddenColMatIds.clear(); renderInspector(); requestRender(); });
+            const noneBtn = document.createElement("button");
+            noneBtn.className = "btn btn-sm";
+            noneBtn.textContent = "Hide All";
+            noneBtn.addEventListener("click", () => { for (const id of sortedIds) hiddenColMatIds.add(id); renderInspector(); requestRender(); });
+            quickRow.appendChild(allBtn);
+            quickRow.appendChild(noneBtn);
+        }
+        if (quickRow.children.length > 0) colCard.appendChild(quickRow);
+
+        const hintPills = document.createElement("div");
+        hintPills.className = "hint";
+        hintPills.style.marginTop = "4px";
+        hintPills.textContent = "Click pill: toggle visibility (multi-select) · Double-click: solo only";
+        colCard.appendChild(hintPills);
 
         const pillsDiv = document.createElement("div");
         pillsDiv.className = "col-pills";
         const cmDefs = SCENE.collisionMaterials || {};
-        const sortedIds = Array.from(agg.keys()).sort((a, b) => a - b);
         for (const mid of sortedIds) {
             const cnt = agg.get(mid);
             const def = cmDefs[String(mid)];
             const isUndef = Object.keys(cmDefs).length > 0 && !def;
+            const isHidden = hiddenColMatIds.has(mid);
             const pill = document.createElement("span");
-            pill.className = "col-pill" + (isolatedColMatId === mid ? " active-pill" : "") + (isUndef ? " undef-pill" : "");
-            pill.title = (def ? def.name : "Undefined in Game.rfa") + " — click to isolate " + cnt + " face(s)";
+            pill.className = "col-pill" + (isHidden ? " hidden-pill" : " active-pill") + (isUndef ? " undef-pill" : "");
+            pill.title = (def ? def.name : "Undefined in Game.rfa") + " — click to toggle, double-click to solo (" + cnt + " face(s))";
             const sw = document.createElement("span");
             sw.className = "col-swatch";
             sw.style.background = rgbCss(getColColor(mid));
@@ -2118,7 +2205,16 @@ function buildUnified3dHtml(scene) {
             pill.appendChild(mb);
             pill.addEventListener("click", () => {
                 if (activeCol === -1) setColMode(0);
-                isolatedColMatId = (isolatedColMatId === mid) ? null : mid;
+                if (hiddenColMatIds.has(mid)) hiddenColMatIds.delete(mid);
+                else hiddenColMatIds.add(mid);
+                renderInspector();
+                requestRender();
+            });
+            pill.addEventListener("dblclick", (ev) => {
+                ev.stopPropagation();
+                if (activeCol === -1) setColMode(0);
+                hiddenColMatIds.clear();
+                for (const other of sortedIds) { if (other !== mid) hiddenColMatIds.add(other); }
                 renderInspector();
                 requestRender();
             });
@@ -2132,7 +2228,9 @@ function buildUnified3dHtml(scene) {
             const st = getColEditState(p.meshId);
             const edCard = document.createElement("div");
             edCard.className = "card";
-            edCard.innerHTML = '<div class="card-hdr"><span>Edit Unpacked .sm Collision</span><span class="part-tag">' + st.edits.size + ' pending</span></div>';
+            edCard.innerHTML =
+                '<div class="card-hdr"><span>Edit Unpacked .sm Collision</span><span class="part-tag">' + st.edits.size + ' pending</span></div>' +
+                '<div class="hint" style="margin-bottom:6px">Enable <b>Paint COL Faces</b> to click individual collision triangles in 3D and assign a new Game.rfa material ID, or use <b>Remap</b> for bulk replacement.</div>';
 
             // Target material dropdown
             const matOpts = Object.entries(cmDefs)
@@ -2351,8 +2449,27 @@ function buildUnified3dHtml(scene) {
     wireToggle("btn-axes", () => showAxes, (v) => { showAxes = v; });
     wireToggle("btn-bbox", () => showBBox, (v) => { showBBox = v; });
     wireToggle("btn-helpers", () => showHelpers, (v) => { showHelpers = v; });
-    wireToggle("btn-extras", () => showExtras, (v) => { showExtras = v; });
+    wireToggle("btn-extras", () => showExtras, (v) => { showExtras = v; renderInspector(); });
+    wireToggle("btn-dim-others", () => dimOthers, (v) => { dimOthers = v; });
     wireToggle("btn-solo", () => soloSelected, (v) => { soloSelected = v; });
+
+    document.querySelectorAll("[data-tree-kind]").forEach((b) => {
+        b.addEventListener("click", () => {
+            treeKindFilter = b.dataset.treeKind;
+            persistUiState();
+            renderTree();
+        });
+    });
+    const btnTreeExp = document.getElementById("btn-tree-expand");
+    if (btnTreeExp) btnTreeExp.addEventListener("click", () => { collapsedNodes.clear(); treeSectionCollapsed = false; persistUiState(); renderTree(); });
+    const btnTreeCol = document.getElementById("btn-tree-collapse");
+    if (btnTreeCol) btnTreeCol.addEventListener("click", () => {
+        for (let i = 0; i < PARTS.length; i++) {
+            if (childrenOf[i].length > 0 && PARTS[i].depth > 0) collapsedNodes.add(PARTS[i].key + ":" + i);
+        }
+        persistUiState();
+        renderTree();
+    });
 
     const btnFocus = document.getElementById("btn-focus");
     if (btnFocus) btnFocus.addEventListener("click", focusSelectedPart);
@@ -2361,7 +2478,9 @@ function buildUnified3dHtml(scene) {
 
     const btnLeft = document.getElementById("btn-toggle-left");
     if (btnLeft) btnLeft.addEventListener("click", () => {
-        document.getElementById("left-pane").classList.toggle("collapsed");
+        const lp = document.getElementById("left-pane");
+        lp.classList.toggle("collapsed");
+        btnLeft.classList.toggle("active", !lp.classList.contains("collapsed"));
         requestRender();
     });
     const btnRight = document.getElementById("btn-toggle-right");
@@ -2427,6 +2546,7 @@ function buildUnified3dHtml(scene) {
             } else if (!IS_SINGLE) {
                 const hitIdx = pick3dAt(e.clientX, e.clientY);
                 if (hitIdx >= 0) selectPart(hitIdx);
+                else if (PARTS.length > 0 && selectedIdx !== 0) selectPart(0);
             }
         }
     });
@@ -2456,7 +2576,8 @@ function buildUnified3dHtml(scene) {
         else if (k === "s") { const b = document.getElementById("btn-solo"); if (b) b.click(); }
         else if (k === "escape") {
             if (paintMode) { paintMode = false; canvas.classList.remove("paint-cursor"); renderInspector(); requestRender(); }
-            else if (isolatedColMatId !== null) { isolatedColMatId = null; renderInspector(); requestRender(); }
+            else if (hiddenColMatIds.size > 0) { hiddenColMatIds.clear(); renderInspector(); requestRender(); }
+            else if (!IS_SINGLE && selectedIdx !== 0 && PARTS.length > 0) { selectPart(0); }
         }
     });
 
