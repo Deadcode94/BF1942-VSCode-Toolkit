@@ -7385,8 +7385,11 @@ function createVfsController(vscode, context) {
         },
         execTool,
         getEffectiveConfig,
+        outputChannel,
         getActiveMod: () => state.activeMod,
         getCurrentModRoot: () => state.currentModRoot,
+        getCurrentLevelName: () => state.currentLevelName,
+        getCurrentLevelDir: () => state.currentLevelDir,
         buildCliArgs: (cfg, modName, modRootPath = null) => buildCommonCliArgs(cfg, modName, modRootPath),
         listLevelsInMod: (modFolder) => {
             const cfg = getEffectiveConfig();

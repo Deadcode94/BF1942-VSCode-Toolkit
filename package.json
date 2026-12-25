@@ -220,6 +220,30 @@
                 "category": "BF1942"
             },
             {
+                "command": "bf1942.launchDebugger",
+                "title": "Debug: Launch Level in BF1942_r.exe...",
+                "category": "BF1942",
+                "icon": "$(debug-start)"
+            },
+            {
+                "command": "bf1942.launchDebuggerLastMap",
+                "title": "Debug: Run Last Map (BF1942_r.exe)",
+                "category": "BF1942",
+                "icon": "$(debug-restart)"
+            },
+            {
+                "command": "bf1942.inspectLatestDebugLog",
+                "title": "Debug: Inspect Latest BF1942_r.exe Log",
+                "category": "BF1942",
+                "icon": "$(output)"
+            },
+            {
+                "command": "bf1942.stopDebugger",
+                "title": "Debug: Stop Running BF1942_r.exe",
+                "category": "BF1942",
+                "icon": "$(debug-stop)"
+            },
+            {
                 "command": "bf1942.selectMod",
                 "title": "Select Active Mod / Dev Environment...",
                 "category": "BF1942",
@@ -377,19 +401,34 @@
                     "group": "3_pack@2"
                 },
                 {
+                    "command": "bf1942.launchDebugger",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "4_debug@1"
+                },
+                {
+                    "command": "bf1942.launchDebuggerLastMap",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "4_debug@2"
+                },
+                {
+                    "command": "bf1942.inspectLatestDebugLog",
+                    "when": "view == bf1942.modExplorer",
+                    "group": "4_debug@3"
+                },
+                {
                     "command": "bf1942.filterProblemsByLevel",
                     "when": "view == bf1942.modExplorer",
-                    "group": "4_settings@1"
+                    "group": "5_settings@1"
                 },
                 {
                     "command": "bf1942.clearAuditProblems",
                     "when": "view == bf1942.modExplorer && bf1942.hasAuditProblems",
-                    "group": "4_settings@2"
+                    "group": "5_settings@2"
                 },
                 {
                     "command": "bf1942.configurePaths",
                     "when": "view == bf1942.modExplorer",
-                    "group": "4_settings@3"
+                    "group": "5_settings@3"
                 },
                 {
                     "command": "bf1942.activeLevelCheck",
@@ -584,6 +623,16 @@
                     "type": "boolean",
                     "default": true,
                     "description": "Show a clickable CodeLens banner at line 1 of BF1942 scripts indicating which file runs or references it (e.g. 'run by Init.con:63', engine entry point, or unreferenced)."
+                },
+                "bf1942.debuggerExePath": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional path to BF1942_r.exe (or folder containing it) if stored outside bf1942.gameInstallPath."
+                },
+                "bf1942.debuggerExtraArgs": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Optional extra command-line arguments appended when launching BF1942_r.exe (e.g. +fullscreen 0 or +overlayPath \"C:\\Temp\\bf42_dev\")."
                 }
             }
         },

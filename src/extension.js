@@ -7,6 +7,7 @@ const quickFixes = require("./quick_fixes");
 const vfsIntegration = require("./vfs_integration");
 const rfaInspector = require("./rfa_inspector");
 const rfaPacker = require("./rfa_packer");
+const debugRunner = require("./debug_runner");
 const modExplorer = require("./mod_explorer");
 
 let cachedDocs = null;
@@ -2721,6 +2722,7 @@ function activate(context) {
     rfaInspector.registerRfaInspector(vscode, context, vfsCtrl);
     const packerHooks = rfaPacker.registerRfaPacker(vscode, context, vfsCtrl);
     vfsCtrl.attachPackerHooks(packerHooks);
+    debugRunner.registerDebugRunner(vscode, context, vfsCtrl);
     modExplorer.registerModExplorer(vscode, context, vfsCtrl, {
         extractConOutline,
         extractSscOutline,
