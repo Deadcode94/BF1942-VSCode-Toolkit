@@ -1,6 +1,8 @@
 # Vanilla Battlefield 1942 — AI & Pathfinding
 
-> **Scope:** Deep, archive-verified reference of Battlefield 1942's bot AI and pathfinding architecture in vanilla `Mods/bf1942/` (v1.61): global behavioural planning (`Game.rfa/Bf1942/Game/AI*`, `ai.rfa`), per-object AI plugins & weapon scoring (`Objects.rfa/*/AI/`), bot name pools (`Game.rfa/common/*Names.con`), per-level Strategic AI (SAI) & multi-resolution A* search maps across all 21 official maps, and `aiMeshes.rfa`.
+> **Provenance:** `[EXE]` Retail `BF1942.exe` v1.61 command tables (`data/mdt-docs.json`) + `[RFA]` vanilla `Mods/bf1942/` archives (`Game.rfa`, `ai.rfa`, `Objects.rfa`, `aiMeshes.rfa`, and all 21 official level `.rfa`s) + `[MDT]` DICE AI design PDFs (`BasicAI.pdf`, `StrategyAI1.pdf`, `VehicleAI.pdf`, intent cross-checked against retail `[EXE]`).
+>
+> **Scope:** Deep, binary- and archive-verified reference of Battlefield 1942's bot AI and pathfinding architecture in vanilla `Mods/bf1942/` (v1.61): global behavioural planning (`Game.rfa/Bf1942/Game/AI*`, `ai.rfa`), per-object AI plugins & weapon scoring (`Objects.rfa/*/AI/`), bot name pools (`Game.rfa/common/*Names.con`), per-level Strategic AI (SAI) & multi-resolution A* search maps across all 21 official maps, retail-verified AI command tables, strategy state-machine grammar, and `aiMeshes.rfa`.
 >
 > **Companion files:**
 > - [01-architecture-and-archives.md](./01-architecture-and-archives.md) — Engine boot, `.rfa` layering, and `Objects.rfa` census
@@ -244,3 +246,111 @@ ai.addSearchMap <name> <waterHeight> <waterDepth> <maxSlope> <brush> <lowClipLev
   - **`LandingCraft3`**: `waterHeight=1`, **`waterDepth=1.4m`**, **`brush=4.0m`** (shallow draft & tight radius allowing LCVPs to run right onto beaches!), `minSearchLevel=2`.
 - **`Pathfinding/*.raw`** (`10`–`31` files per map): Pre-baked hierarchical quadtree/multi-resolution navigation grids (`*level0map.raw`, `*level1map.raw`, `*level2map.raw`, `*info.raw`, `car.raw`, `infantery.raw`, `tank*`, `boat*`, `landingcraft*`) loaded by `ai.loadMaps`.
 - **`aiMeshes.rfa`** (`180` files = `90` `*_a1.sm` + `90` `*_a1.rs`): Simplified low-poly AI obstruction meshes for buildings, bridges, and bunkers used offline when baking level pathfinding grids so complex architectural trim never traps bots.
+
+---
+
+## 5. Retail-Verified AI Command Reference (`[EXE]`)
+
+Every command below is confirmed registered in retail `BF1942.exe` v1.61 (`[EXE]`), with vanilla `.rfa` usage counts (`[RFA]`):
+
+### 5.1 `aiStrategy.*` (Strategic AI Conditions, Prerequisites & Strategies — 43 `[EXE]` commands)
+| Command | Vanilla Uses | Signature / Purpose |
+| :--- | ---: | :--- |
+| `aiStrategy.createConstantCondition` | `305` | `<name> <CompareType> <Compare> <Side> <Conditional> <float>` — compares one world metric against a constant. |
+| `aiStrategy.createHomogenousCondition` | `5` | `<name> <CompareType> <Compare> <Side> <Conditional>` — compares friendly vs. enemy values of the same metric. |
+| `aiStrategy.createHeterogeneousCondition` | `0` | `<name> <CompareType> <Compare> <Side> <Cond1> <Cond2>` — compares two different metrics. |
+| `aiStrategy.createAreaCondition` | `1` | `<name> <strategicArea> <Owned\|Hostile\|Neutral>` — checks one area's status (**requires `completeConditions`**). |
+| `aiStrategy.setConditionStrength` | `311` | `Required \| RequiredPositive \| RequiredNegative \| Advisory \| AdvisoryPositive \| AdvisoryNegative` |
+| `aiStrategy.setIsAbortCondition` | `30` | `<0\|1>` — evaluates condition only while strategy is active; aborts immediately when tripped. |
+| `aiStrategy.TargetValue` | `5` | `<float>` — threshold offset for comparison (default `0.0`). |
+| `aiStrategy.completeConditions` | `0` | Must run *after* `StrategicAreas.con` whenever `createAreaCondition` is used (else CTD). |
+| `aiStrategy.createPrerequisite` | `245` | `<name>` — creates a prerequisite container. |
+| `aiStrategy.addCondition` | `329` | `<condName> [weight]` — adds weighted condition to active prerequisite (default weight `1.0`). |
+| `aiStrategy.setPrerequisiteWeight` | `1` | `<float>` — scales overall prerequisite output. |
+| `aiStrategy.createStrategy` | `248` | `<name>` — creates a named strategy. |
+| `aiStrategy.Aggression` | `248` | `<0.0..1.0>` — fraction of team resources devoted to offensive orders. |
+| `aiStrategy.NumberOfAttacks` | `248` | `<int>` — **maximum** simultaneous attacks allowed. |
+| `aiStrategy.NumberOfDefences` | `248` | `<int>` — **minimum** simultaneous defences required. |
+| `aiStrategy.TimeLimit` | `114` | `<seconds>` — optional decay timer encouraging strategy rotation. |
+| `aiStrategy.setPrerequisite` | `248` | `<prereqName>` — binds prerequisite evaluator to active strategy. |
+| `aiStrategy.setStrategicObjectsModifier` | `1,199` | `<Flag> <mult> [Owned\|Hostile\|Neutral]` — skews strategic area temperature by flag. |
+| `aiStrategy.addSpecificObjectModifier` | `0` | `<areaName> <mult>` — skews one specific area's temperature (**requires `completeStrategies`**). |
+| `aiStrategy.completeStrategies` | `0` | Must run *after* `StrategicAreas.con` whenever `addSpecificObjectModifier` is used (else CTD). |
+| `aiStrategy.addRequiredPrecedingStrategy` / `addProhibitedPrecedingStrategy` | `0` | `<strategyName>` — state-machine transition guards requiring/forbidding a prior strategy. |
+| `aiStrategy.setTreeModifier` / `setTreeModifierCombatStrength` | `10` / `6` | `<node> [strengthType] <float>` — tunes SAI temperature-tree weights. |
+| `aiStrategy.setActiveCondition` / `setActivePrerequisite` / `setActiveStrategy` | `0` | `<name>` — re-selects an existing entry for overrides. |
+| `aiStrategy.forceStrategy` / `enableDebug` / `list*` / `get*` | `0` | Live console debugging & inspection (`forceStrategy <name> <side>`). |
+
+### 5.2 `aiSettings.*`, `aiStrategicArea.*`, `AIBotManager.*`, `aiLandingZone.*` & Core `ai.*` (`[EXE]`)
+| Class | Key Retail Commands (`[EXE]`) | Purpose |
+| :--- | :--- | :--- |
+| **`aiSettings.*`** *(47 cmds)* | `setNSides`, `setMaxNBots`, `setNBehaviours`, `setBehaviour`, `setNVehiclesTypes`, `setVehicle`, `setVehicleBehaviour`, `setVehicleDefaultBehaviour`, `createVehicleGroup`, `addVehicleToVehicleGroup`, `createBehaviourModifiers`, `setBehaviourModifier`, `setBasicBotWeights`, `activeBehaviourModifiers`, `activateDefaultInterpreter`, `addInterpreterEntry`, `createUCConstant`/`CreateUCLinear`/`CreateUCXInverse`, `createLODManager`, `lodEnable`, `setInformationGridDimension`, `setWorldMapSize`, `setViewDistance`, `setBotSkill`, `setRespawnAllowed`, `setSAIUpdateFrequency` | Global AI configuration, vehicle groups (`air`/`land`), behaviour weights, BAP interpreters, utility curves, and map dimensions. |
+| **`aiStrategicArea.*`** *(48 cmds)* | `create <name> <x1/z1> <x2/z2> <priority> [cat]`, `setActive`, `setSide`, `setTakeable <side> <bool>`, `addNeighbour`, `addObjectTypeFlag`, `setOrderPosition <type> <x/z>`, `addAllowedVehicleGroup`, `addAllowedUnit`, `addExpelledUnit`, `vehicleSearchRadius`, `attachLandingZone`, `addLandingZoneUnit`, `createNewCategory`, `setBasicTemperature`, `setAreaObjectiveRelation`, `showNeighbours`, `drawVehicleSearchRadi` | Defines tactical map graph, adjacency edges, vehicle waypoints, amphibious landing zones, and area flags. |
+| **`AIBotManager.*`** *(27 cmds)* | `setSystemQuotient`, `setSensingQuotient`, `setLodLevelTicks`, `setLodLevelPriority`, `setDecisionMakingInterleave`, `setPlannedDecisionMakingThreshold`, `setUnplannedDecisionMakingThreshold`, `enableBotScriptDebugger` | Controls AI CPU time-slicing budgets and LOD update cadence. |
+| **`aiLandingZone.*`** *(6 cmds)* | `createLandingZone <name> <minX/Z> <maxX/Z> <dir>`, `activeZone`, `minCorner`, `maxCorner`, `beachDirection`, `listZones` | Declares beach drop-off zones attached to `aiStrategicArea`s for `LandingCraft` bots. |
+| **`ai.*`** *(114 cmds — core runtime)* | `init <bots>`, `saiEnable`, `saiMapXDimension`, `saiMapYDimension`, `createSAI`, `addSAIStrategy <side> <strat>`, `numAStarResources`, `addSearchMap`, `addSearchType`, `setSmoothing`, `setMapSpawnPoints`, `loadMaps`, `addBot`, `addUnspawnedBot`, `botGiveOrder`, `showBotStats`, `showStrategicAreas`, `compileAIMeshes`, `createAllMaps` | Bootstraps SAI, registers team strategies, builds/loads pathfinding grids, and runs live bot inspection. |
+| **`aiTemplate.*` / `weaponTemplate.*` / `aiRadio.*`** | `aiTemplate.create`/`active`/`addPlugIn`/`addType`/`basicTemp`/`commonKnowledge`/`degeneration`/`allowedTimeDiff`/`secondary`; `weaponTemplate.create`/`active`/`minRange`/`maxRange`/`burst`/`indirect`/`isThrown`/`healing`/`deviation`/`exitVelocity`/`setStrength`/`setSoundSphereRadius`/`weaponActivate`/`weaponFire`/`useAimerOnly`; `aiRadio.subscribeToMessage` | Per-object AI wiring, combat strength scoring, acoustic spheres, and radio reactions. |
+
+---
+
+## 6. Verified SAI Strategy State-Machine Grammar (`[RFA]` / `[EXE]`)
+
+A complete SAI strategy flows through **three linked blocks** (`Conditions.con` → `Prerequisites.con` → `Strategies.con`) registered per team in `AI.con` via `ai.addSAIStrategy 1|2 <name>` (real excerpt from `El_Alamein.rfa`):
+
+```con
+rem 1. Conditions.con — evaluate world state (Crisp: -1/0/+1, Fuzzy: continuous)
+aiStrategy.createConstantCondition timeCond Fuzzy EqualSmaller Friendly StartTime 200
+aiStrategy.setConditionStrength AdvisoryNegative
+aiStrategy.setIsAbortCondition 1
+
+aiStrategy.createConstantCondition flankCond Crisp EqualGreater Enemy Front 2
+aiStrategy.setConditionStrength Required
+
+rem 2. Prerequisites.con — combine weighted conditions (<= 0 means strategy invalid)
+aiStrategy.createPrerequisite flankPrereq
+aiStrategy.addCondition flankCond 5.0
+
+rem 3. Strategies.con — skew StrategicArea temperatures & resource split
+aiStrategy.createStrategy flank
+aiStrategy.Aggression 0.65
+aiStrategy.NumberOfAttacks 1
+aiStrategy.NumberOfDefences 1
+aiStrategy.TimeLimit 400
+aiStrategy.setPrerequisite flankPrereq
+aiStrategy.setStrategicObjectsModifier Centre 2.0 Owned
+aiStrategy.setStrategicObjectsModifier ControlPoint 2.0
+aiStrategy.setStrategicObjectsModifier Flank 5.0 Hostile
+aiStrategy.setStrategicObjectsModifier Front 10.0 Owned
+aiStrategy.setStrategicObjectsModifier Safe 0.25 Owned
+
+rem 4. AI.con — bind strategy to Team 1 (Axis) and/or Team 2 (Allies)
+ai.addSAIStrategy 1 flank
+ai.addSAIStrategy 2 flank
+```
+
+### Valid Enums (`StrategyAI1.pdf` + `[RFA]`)
+- **`CompareType`:** `Crisp` (`-1.0 / 0.0 / +1.0`), `Fuzzy` (continuous), `FuzzySqr` (signed square).
+- **`Compare`:** `Equal`, `EqualGreater`, `EqualSmaller`, `Quotient`, `QuotientGreater`, `QuotientSmaller` (`Difference*` aliases `Equal*`).
+- **`ConditionSide`:** `Friendly`, `Enemy`, `Both` (friendly vs. enemy).
+- **Dynamic Area Flags** *(computed automatically at runtime by SAI — do not manually assign in `StrategicAreas.con`)*: `Front` (has non-friendly neighbour), `Safe` (all neighbours friendly), `Enemy`, `Neutral`, `UnReachable`.
+- **Static Area Flags** *(assigned via `aiStrategicArea.addObjectTypeFlag`)*: `Base`, `Close`, `Centre`, `Flank`, `Remote`, `Route`, `Bridge`, `ChokePoint`, `StrongPoint`, `ControlPoint`, `AirField`, `SupplyPoint`, `AirSpawner`, `LandSpawner`, `NavalSpawner`, `SoldierSpawner`, `North`, `South`, `East`, `West`.
+- **Notable Spelling Quirks (`[EXE]`):** `Infantery` (not `Infantry`) is required in `setOrderPosition Infantery ...` and `Conditional` enums.
+
+---
+
+## 7. Practical Coop / Pathmap Rules & `[INVALID]` Pitfalls
+
+### 7.1 Crash-Prevention & Architecture Rules (`BasicAI.pdf`, `StrategyAI1.pdf`, Community Coop Workflow)
+- **Fallback strategy mandatory (CTD prevention):** Every team must *always* have at least one strategy whose prerequisite evaluates `> 0`. If all strategies return `<= 0` simultaneously, the SAI can CTD. Always keep a low-weight fallback condition using `UnitConstant` (always returns `1.0`).
+- **Required completion calls (CTD prevention):** Call `aiStrategy.completeConditions` after loading `StrategicAreas.con` whenever `createAreaCondition` is used, and `aiStrategy.completeStrategies` whenever `addSpecificObjectModifier` is used.
+- **2D Pathmap Ceiling & 8-bit Painting Rules:** BF1942's hierarchical A* operates on a **strictly 2D bitmap** (1 pixel per XZ cell) — bots cannot navigate stacked multi-story floors directly above one another. When editing `Level0Map8bit.raw` (for conversion via `Import_Pathfind.exe` / `genpathmaps`), **pure black (`0`) = passable** and **pure white (`255`) = impassable**; always paint with a hard 1 px non-anti-aliased square brush (blurry/grey edges trap bots).
+- **Time-Slicing Starvation Symptoms (`BasicAI.pdf`):** Because all AI subsystems are CPU time-sliced, bots freezing in place, ignoring visible enemies, failing to enter vehicles, or holding stale steering inputs is often **CPU budget starvation** (tune `AIBotManager.SetSystemQuotient` / `ai.numAStarResources` or reduce bot count) rather than a broken `.con` script.
+- **Per-Level Debug Console Flag (`[EXE]`):** `game.aiPathfindingDebuggingActive 1` and `ai.showStrategicAreas 1` visualize live pathmaps and strategic areas in `BF1942_r.exe`.
+
+### 7.2 `[INVALID]` / Unsupported AI Commands (Do Not Use)
+Verified absent from retail `BF1942.exe` (`data/mdt-docs.json` `unsupported`):
+- **`ai.setSmoothin`** *(typo of `ai.setSmoothing` — accidentally shipped 28× in vanilla `Battle_of_the_Bulge` `AIPathFinding.con`, silently ignored by retail `BF1942.exe`)*.
+- **`ai.setNSearchTypes`** *(deprecated pre-release command left in 2 vanilla files; ignored)*.
+- **`aiRadio.playerRadioModifier`**, **`aiTemplatePlugIn.maxWireLength`**, **`aiTemplatePlugIn.minAlt`**, **`aiTemplatePlugIn.wireActivate`**, **`weaponTemplate.precision`** *(Battlefield Vietnam-only — absent in BF1942)*.
+- **Non-existent community/LLM hallucinations:** `aiStrategy.createTimeCondition`, `aiStrategy.setStrategy`, `aiSettings.setUnitWeights` (none exist in `BF1942.exe` or `BF1942_r.exe`).
+
