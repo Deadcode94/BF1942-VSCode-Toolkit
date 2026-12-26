@@ -637,6 +637,9 @@ function buildAuditReportHtml(report) {
     .lvl-arch { font-size: 11px; color: var(--vscode-descriptionForeground); }
     .lvl-counts { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 12px; }
     .btn-scope-target,
+    .btn-scope-file,
+    .btn-open-file,
+    .btn-issue-action,
     .btn-open-target {
         padding: 2px 7px;
         font-size: 11px;
@@ -648,13 +651,19 @@ function buildAuditReportHtml(report) {
         flex: 0 0 auto;
         white-space: nowrap;
     }
-    .btn-scope-target {
+    .btn-scope-target,
+    .btn-scope-file,
+    .btn-issue-action {
         color: var(--vscode-textLink-foreground, #3794ff);
     }
-    .btn-open-target {
+    .btn-open-target,
+    .btn-open-file {
         color: var(--vscode-foreground);
     }
     .btn-scope-target:hover,
+    .btn-scope-file:hover,
+    .btn-open-file:hover,
+    .btn-issue-action:hover,
     .btn-open-target:hover {
         background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.25));
         border-color: var(--vscode-focusBorder, #007fd4);
@@ -813,6 +822,7 @@ function buildAuditReportHtml(report) {
         <div class="view-toggle" role="group" aria-label="Group results by">
             <button class="view-btn" id="view-level" data-view="level" title="Group findings by level / archive with collapsible issue-type subgroups">${escapeHtml(viewGroupLabel)}</button>
             <button class="view-btn" id="view-code" data-view="code" title="Group findings across the whole report by diagnostic issue type">By Issue Type</button>
+            <button class="view-btn" id="view-file" data-view="file" title="Group findings by individual file with per-file counts and quick Filter">By File</button>
         </div>
     </div>
 
@@ -914,7 +924,7 @@ function buildAuditReportHtml(report) {
             if (typeof prev.codeBarOpen === "boolean") {
                 codeBarOpenState = prev.codeBarOpen;
             }
-            if (prev.viewMode === "level" || prev.viewMode === "code") {
+            if (prev.viewMode === "level" || prev.viewMode === "code" || prev.viewMode === "file") {
                 viewMode = prev.viewMode;
             }
             if (prev.enabledSevs && typeof prev.enabledSevs === "object") {
@@ -1337,6 +1347,19 @@ function buildAuditReportHtml(report) {
             (infoCount > 0 ? '<span class="badge-info">' + infoCount + ' info</span>' : '');
     }
 
+    function renderIssueActionBtn(code) {
+        if (code === "UNDEFINED_COL_MATERIAL" || code === "UNDEFINED_MATERIAL_GROUP") {
+            return '<button type="button" class="btn-issue-action" data-act="materialMatrix" title="Open Game.rfa Material &amp; Damage Explorer">Material Explorer &#8599;</button>';
+        }
+        if (code === "MISSING_TEMPLATE" || code === "UNKNOWN_CHILD_TEMPLATE") {
+            return '<button type="button" class="btn-issue-action" data-act="browseSymbols" title="Search indexed templates in BF1942 Symbols Browser">Symbols Browser &#8599;</button>';
+        }
+        if (code === "CROSS_LEVEL_DEPENDENCY" && DATA.depGraph && DATA.depGraph.length > 0) {
+            return '<button type="button" class="btn-issue-action" data-act="depMatrix" title="Expand and jump to the Cross-Level Dependency Matrix">Dependency Matrix &#8593;</button>';
+        }
+        return "";
+    }
+
     function renderByLevel(root) {
         const blocks = [];
         let matchedLevels = 0;
@@ -1389,6 +1412,7 @@ function buildAuditReportHtml(report) {
                 const mixedSev = grp.sevs.size > 1;
                 const subOpenAttr = autoOpenSub ? " open" : "";
                 const rowsHtml = renderDiagRowsHtml(grp.items, gk, mixedSev, false);
+                const actBtn = renderIssueActionBtn(grp.code);
                 subHtml +=
                     '<details class="code-subgroup"' + subOpenAttr + '>' +
                         '<summary>' +
@@ -1396,7 +1420,7 @@ function buildAuditReportHtml(report) {
                             '<span class="sev-pill sev-' + esc(grp.topSev) + '">' + sevShort + '</span>' +
                             '<span class="sub-name">' + esc(grp.code) + '</span>' +
                             '<span class="sub-cnt">(' + grp.items.length + ')</span>' +
-                            (mixedSev ? '<span class="lvl-counts">' + renderCountsBadges(grp.errors, grp.warnings, grp.infos) + '</span>' : '') +
+                            ((mixedSev || actBtn) ? '<span class="lvl-counts">' + (mixedSev ? renderCountsBadges(grp.errors, grp.warnings, grp.infos) : '') + actBtn + '</span>' : '') +
                         '</summary>' +
                         '<div class="sub-rows">' + rowsHtml + '</div>' +
                     '</details>';
@@ -1541,11 +1565,123 @@ function buildAuditReportHtml(report) {
                         '<span class="sev-pill sev-' + esc(grp.topSev) + '">' + sevShort + '</span>' +
                         '<span class="lvl-name">' + esc(grp.code) + '</span>' +
                         '<span class="lvl-arch">' + esc(scopeLabel) + '</span>' +
-                        '<span class="lvl-counts">' + renderCountsBadges(grp.errors, grp.warnings, grp.infos) + '</span>' +
+                        '<span class="lvl-counts">' + renderCountsBadges(grp.errors, grp.warnings, grp.infos) + renderIssueActionBtn(grp.code) + '</span>' +
                     '</summary>' +
                     '<div class="diag-list">' + bodyHtml + '</div>' +
                 '</details>'
             );
+        }
+        root.innerHTML = blocks.join("");
+    }
+
+    function renderByFile(root) {
+        const byFile = new Map();
+        for (let li = 0; li < DATA.levels.length; li++) {
+            const lvl = DATA.levels[li];
+            for (let di = 0; di < lvl.diagnostics.length; di++) {
+                const d = lvl.diagnostics[di];
+                if (!matchesFilter(lvl, d)) continue;
+                const sk = sevKeyOf(d);
+                const fKey = d.absPath
+                    ? ("disk::" + d.absPath.toLowerCase())
+                    : (d.rfaPath && d.rfaMember
+                        ? ("rfa::" + d.rfaPath.toLowerCase() + "::" + d.rfaMember.toLowerCase())
+                        : ("rel::" + lvl.level.toLowerCase() + "::" + d.shortFile.toLowerCase()));
+                let grp = byFile.get(fKey);
+                if (!grp) {
+                    grp = {
+                        key: fKey,
+                        shortFile: d.shortFile,
+                        levelName: lvl.level,
+                        firstLi: li,
+                        firstDi: di,
+                        absPath: d.absPath || "",
+                        rfaPath: d.rfaPath || "",
+                        rfaMember: d.rfaMember || "",
+                        isMesh: fileExtOf(d) === ".sm",
+                        items: [],
+                        errors: 0,
+                        warnings: 0,
+                        infos: 0
+                    };
+                    byFile.set(fKey, grp);
+                }
+                grp.items.push({ d, di, li, levelName: lvl.level });
+                if (sk === "ERROR") grp.errors++;
+                else if (sk === "WARN") grp.warnings++;
+                else grp.infos++;
+            }
+        }
+
+        if (byFile.size === 0) {
+            const noneSelected = !enabledSevs.ERROR && !enabledSevs.WARN && !enabledSevs.INFO;
+            const zeroInScope = DATA.scope && (DATA.totalErrors + DATA.totalWarnings === 0) && (!DATA.levels || DATA.levels.length === 0);
+            root.innerHTML = '<div class="empty-state">' + (zeroInScope
+                ? ('No findings in <code>' + esc(DATA.scope.label) + '</code> &mdash; this target passed validation cleanly!')
+                : (noneSelected
+                    ? 'No severities selected &mdash; toggle Errors, Warnings, or Info above.'
+                    : 'No findings match the current filter.')) + '</div>';
+            return;
+        }
+
+        const sortedFiles = Array.from(byFile.values()).sort((a, b) =>
+            (b.errors - a.errors) || (b.warnings - a.warnings) || (b.items.length - a.items.length) || a.shortFile.localeCompare(b.shortFile)
+        );
+        const alreadySingleFile = Boolean(DATA.scope && DATA.scope.kind === "file");
+        const blocks = [];
+        const fileLimit = expandedLimits["__files__"] ? sortedFiles.length : 120;
+        const visibleFiles = sortedFiles.slice(0, fileLimit);
+
+        for (let fi = 0; fi < visibleFiles.length; fi++) {
+            const grp = visibleFiles[fi];
+            const outerOpen = (sortedFiles.length <= 6 || Boolean(searchTerm) || selectedCodes.size > 0) ? " open" : "";
+            const canOpen = Boolean((grp.rfaPath && grp.rfaMember) || grp.absPath);
+            const showFilter = canOpen && (!alreadySingleFile || sortedFiles.length > 1);
+            const filterBtn = showFilter
+                ? '<button type="button" class="btn-scope-file" data-li="' + grp.firstLi + '" data-di="' + grp.firstDi + '" title="Filter this Audit Report to only this file (0ms)">Filter Problems</button>'
+                : '';
+            const openBtn = canOpen
+                ? '<button type="button" class="btn-open-file" data-li="' + grp.firstLi + '" data-di="' + grp.firstDi + '" title="' + (grp.isMesh ? 'Open .sm mesh in 3D Studio' : 'Open file in editor') + '">' + (grp.isMesh ? 'Open 3D' : 'Open File') + '</button>'
+                : '';
+            const gk = "file:" + fi;
+            const limit = expandedLimits[gk] ? grp.items.length : INITIAL_PER_GROUP;
+            const visibleRows = grp.items.slice(0, limit);
+            let rowsHtml = "";
+            for (const item of visibleRows) {
+                const d = item.d;
+                const sevShort = d.severity === "ERROR" ? "ERR" : (d.severity === "WARN" ? "WARN" : "INFO");
+                const lineText = grp.isMesh ? esc(d.code) : (esc(d.code) + " :" + esc(d.line));
+                const locHtml = canOpen
+                    ? '<a class="loc-link" href="#" data-li="' + item.li + '" data-di="' + item.di + '" title="' + (grp.isMesh ? 'Open .sm mesh in 3D Studio' : ('Open at line ' + esc(d.line))) + '">' + lineText + '</a>'
+                    : '<span class="loc-plain">' + lineText + '</span>';
+                rowsHtml +=
+                    '<div class="diag-row">' +
+                        '<span class="sev-pill sev-' + esc(d.severity) + '">' + sevShort + '</span>' +
+                        locHtml +
+                        '<span class="diag-msg">&mdash; ' + esc(d.message) + '</span>' +
+                    '</div>';
+            }
+            if (grp.items.length > limit) {
+                rowsHtml += '<div class="more-bar"><button class="btn-show-more" data-gk="' + esc(gk) + '">Show all ' + grp.items.length + ' findings (+' + (grp.items.length - limit) + ' more)</button></div>';
+            }
+            blocks.push(
+                '<details class="level-card"' + outerOpen + '>' +
+                    '<summary>' +
+                        '<span class="lvl-arrow">&#9654;</span>' +
+                        '<span class="lvl-name">' + esc(grp.shortFile) + '</span>' +
+                        '<span class="lvl-arch">' + esc(grp.levelName) + ' · ' + grp.items.length + (grp.items.length === 1 ? ' finding' : ' findings') + '</span>' +
+                        '<span class="lvl-counts">' +
+                            renderCountsBadges(grp.errors, grp.warnings, grp.infos) +
+                            filterBtn +
+                            openBtn +
+                        '</span>' +
+                    '</summary>' +
+                    '<div class="diag-list">' + rowsHtml + '</div>' +
+                '</details>'
+            );
+        }
+        if (sortedFiles.length > fileLimit) {
+            blocks.push('<div class="more-bar"><button class="btn-show-more" data-gk="__files__">Show all ' + sortedFiles.length + ' files (+' + (sortedFiles.length - fileLimit) + ' more)</button></div>');
         }
         root.innerHTML = blocks.join("");
     }
@@ -1555,6 +1691,8 @@ function buildAuditReportHtml(report) {
         if (!root) return;
         if (viewMode === "code") {
             renderByCode(root);
+        } else if (viewMode === "file") {
+            renderByFile(root);
         } else {
             renderByLevel(root);
         }
@@ -1577,6 +1715,63 @@ function buildAuditReportHtml(report) {
     }
 
     document.getElementById("results-root").addEventListener("click", (ev) => {
+        const issueActBtn = ev.target.closest(".btn-issue-action");
+        if (issueActBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const act = issueActBtn.getAttribute("data-act");
+            if (act === "depMatrix") {
+                const depDet = document.getElementById("dep-details");
+                if (depDet) {
+                    depDet.open = true;
+                    depsOpenState = true;
+                    saveUiState();
+                    depDet.scrollIntoView({ behavior: "smooth", block: "start" });
+                }
+            } else if (act) {
+                vscode.postMessage({ type: "openToolAction", action: act });
+            }
+            return;
+        }
+        const scopeFileBtn = ev.target.closest(".btn-scope-file");
+        if (scopeFileBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const li = Number(scopeFileBtn.getAttribute("data-li"));
+            const di = Number(scopeFileBtn.getAttribute("data-di"));
+            const lvl = DATA.levels[li];
+            const d = lvl && lvl.diagnostics[di];
+            if (d) {
+                vscode.postMessage({
+                    type: "scopeToFile",
+                    shortFile: d.shortFile,
+                    absPath: d.absPath,
+                    rfaPath: d.rfaPath,
+                    rfaMember: d.rfaMember
+                });
+            }
+            return;
+        }
+        const openFileBtn = ev.target.closest(".btn-open-file");
+        if (openFileBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const li = Number(openFileBtn.getAttribute("data-li"));
+            const di = Number(openFileBtn.getAttribute("data-di"));
+            const lvl = DATA.levels[li];
+            const d = lvl && lvl.diagnostics[di];
+            if (d) {
+                vscode.postMessage({
+                    type: "openLocation",
+                    rfaPath: d.rfaPath,
+                    rfaMember: d.rfaMember,
+                    absPath: d.absPath,
+                    line: d.line,
+                    levelDiagnostics: lvl.diagnostics
+                });
+            }
+            return;
+        }
         const scopeBtn = ev.target.closest(".btn-scope-target");
         if (scopeBtn) {
             ev.preventDefault();
@@ -1689,7 +1884,7 @@ function buildAuditReportHtml(report) {
     for (const vb of document.querySelectorAll(".view-btn[data-view]")) {
         vb.addEventListener("click", () => {
             const next = vb.getAttribute("data-view");
-            if (next === "level" || next === "code") {
+            if (next === "level" || next === "code" || next === "file") {
                 viewMode = next;
                 syncFilterChips();
                 saveUiState();
@@ -1723,7 +1918,49 @@ function buildAuditReportHtml(report) {
         for (const el of document.querySelectorAll("#results-root details")) el.open = false;
     });
     document.getElementById("btn-md").addEventListener("click", () => {
-        vscode.postMessage({ type: "exportMarkdown" });
+        const filteredResults = [];
+        let totErr = 0;
+        let totWarn = 0;
+        for (const lvl of DATA.levels) {
+            const matched = [];
+            let lErr = 0;
+            let lWarn = 0;
+            for (const d of lvl.diagnostics) {
+                if (!matchesFilter(lvl, d)) continue;
+                matched.push({
+                    code: d.code,
+                    severity: d.severity,
+                    file: d.shortFile,
+                    line: d.line,
+                    message: d.message,
+                    abs_path: d.absPath,
+                    rfa_path: d.rfaPath,
+                    rfa_member: d.rfaMember
+                });
+                if (d.severity === "ERROR") lErr++;
+                else if (d.severity === "WARN") lWarn++;
+            }
+            if (matched.length > 0) {
+                totErr += lErr;
+                totWarn += lWarn;
+                filteredResults.push({
+                    level: lvl.level,
+                    archives: lvl.archives || [],
+                    errors: lErr,
+                    warnings: lWarn,
+                    diagnostics: matched
+                });
+            }
+        }
+        vscode.postMessage({
+            type: "exportMarkdown",
+            filtered: {
+                results: filteredResults,
+                total_errors: totErr,
+                total_warnings: totWarn,
+                levels_with_issues: filteredResults.length
+            }
+        });
     });
 
     syncFilterChips();
@@ -1778,10 +2015,14 @@ function attachAuditReportPanel(vscode, panel, report, callbacks) {
             await callbacks.applyAuditScope(msg.scope || null);
         } else if (msg.type === "scopeToGroup" && callbacks && typeof callbacks.scopeToGroup === "function") {
             await callbacks.scopeToGroup(msg);
+        } else if (msg.type === "scopeToFile" && callbacks && typeof callbacks.scopeToFile === "function") {
+            await callbacks.scopeToFile(msg);
+        } else if (msg.type === "openToolAction" && callbacks && typeof callbacks.openToolAction === "function") {
+            await callbacks.openToolAction(msg.action);
         } else if (msg.type === "revalidateMod" && callbacks && typeof callbacks.revalidateMod === "function") {
             await callbacks.revalidateMod();
         } else if (msg.type === "exportMarkdown" && callbacks && typeof callbacks.exportMarkdown === "function") {
-            await callbacks.exportMarkdown();
+            await callbacks.exportMarkdown(msg.filtered || null);
         }
     });
     const viewDisp = panel.onDidChangeViewState((e) => {

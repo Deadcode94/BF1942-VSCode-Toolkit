@@ -582,8 +582,36 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
     // Selected target displayed in Pane 2 ("Files"): a Level, Packed Archive, or Unpacked Mod Folder.
     // When null, Pane 2 automatically mirrors the active level from vfsCtrl (if any).
     let selectedTarget = null;
+    let filesShowOnlyIssues = false;
     let lastContextModKey = "";
     let lastContextLevelKey = "";
+
+    function syncFilesIssuesOnlyContext() {
+        vscode.commands.executeCommand("setContext", "bf1942.filesShowOnlyIssues", Boolean(filesShowOnlyIssues));
+    }
+    syncFilesIssuesOnlyContext();
+
+    function nodeHasIssues(node) {
+        if (!node) return false;
+        if (node.kind === "diskFolder" && node.fsPath) {
+            const st = diskDirDiagStats.get(path.resolve(node.fsPath).toLowerCase());
+            return Boolean(st && (st.errors > 0 || st.warnings > 0));
+        }
+        if (node.kind === "diskFile" && node.fsPath) {
+            const list = diskFileDiags.get(path.resolve(node.fsPath).toLowerCase());
+            return Boolean(list && list.length > 0);
+        }
+        if (node.kind === "rfaFolder" && node.vNode && node.meta) {
+            const st = rfaFolderDiagStats.get(`${node.meta.scopeId}::${String(node.vNode.fullPath || "").toLowerCase()}`);
+            return Boolean(st && (st.errors > 0 || st.warnings > 0));
+        }
+        if (node.kind === "rfaFile" && node.rfaPath && node.rawPath) {
+            const key = `${path.resolve(node.rfaPath).toLowerCase()}::${String(node.rawPath).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`;
+            const list = rfaFileDiags.get(key);
+            return Boolean(list && list.length > 0);
+        }
+        return true;
+    }
 
     function getEffectiveTarget() {
         if (selectedTarget) {
@@ -629,7 +657,9 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             }
         }
         if (node.kind === "unpackedModFolder" && t.kind === "folder" && t.fsPath && node.fsPath) {
-            return path.resolve(t.fsPath).toLowerCase() === path.resolve(node.fsPath).toLowerCase();
+            const tLow = path.resolve(t.fsPath).toLowerCase();
+            const nLow = path.resolve(node.fsPath).toLowerCase();
+            return tLow === nLow || tLow.startsWith(nLow + path.sep);
         }
         return false;
     }
@@ -815,6 +845,34 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
     }
 
     function buildCommonTreeItem(node) {
+        if (node.kind === "parentStepUp") {
+            const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
+            item.id = node.id;
+            item.description = node.description || "";
+            item.tooltip = `Step up to parent folder: ${node.fsPath}`;
+            item.iconPath = new vscode.ThemeIcon("arrow-up");
+            item.contextValue = "parentStepUp";
+            item.command = {
+                command: "bf1942.selectTarget",
+                title: "Go Up to Parent Folder",
+                arguments: [{
+                    kind: "unpackedModFolder",
+                    label: node.parentLabel,
+                    fsPath: node.fsPath,
+                    modName: node.modName
+                }]
+            };
+            return item;
+        }
+        if (node.kind === "issuesOnlyEmpty") {
+            const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
+            item.id = node.id;
+            item.description = node.description || "";
+            item.tooltip = "Click to show all files and folders again";
+            item.iconPath = new vscode.ThemeIcon("check", new vscode.ThemeColor("charts.green"));
+            item.command = { command: "bf1942.filesShowAllItems", title: "Show All Files" };
+            return item;
+        }
         if (node.kind === "modHeader") {
             const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
             item.id = node.id;
@@ -1326,26 +1384,45 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         getTreeItem(node) { return buildCommonTreeItem(node); },
 
         async getChildren(element) {
+            const filterItems = (items) => {
+                if (!filesShowOnlyIssues) return items;
+                return items.filter((n) => n.kind === "parentStepUp" || nodeHasIssues(n));
+            };
+            const finishRoot = (items, stepUpNode = null) => {
+                const filtered = filterItems(items);
+                const out = stepUpNode ? [stepUpNode, ...filtered] : filtered;
+                if (filesShowOnlyIssues && filtered.length === 0) {
+                    const emptyNode = {
+                        id: "actLvl::issuesOnlyEmpty",
+                        kind: "issuesOnlyEmpty",
+                        label: "No issues in this target",
+                        description: "Click to show all files"
+                    };
+                    return stepUpNode ? [stepUpNode, emptyNode] : [emptyNode];
+                }
+                return out;
+            };
+
             if (!element) {
                 const target = getEffectiveTarget();
                 if (!target) return [];
                 if (target.kind === "level") {
                     if (target.levelDir && fs.existsSync(target.levelDir)) {
                         const name = target.levelName || path.basename(target.levelDir);
-                        return readDiskChildren(target.levelDir, null, { levelName: name, levelDir: target.levelDir }, "actLvl");
+                        return finishRoot(readDiskChildren(target.levelDir, null, { levelName: name, levelDir: target.levelDir }, "actLvl"));
                     }
                     if (target.levelName) {
                         const tMod = target.modName || vfsCtrl.getActiveMod() || "bf1942";
                         const tree = await loadMergedLevelTree(tMod, target.levelName, target.levelRfa);
                         if (!tree) return [];
-                        return wrapVirtualChildren(tree, null, {
+                        return finishRoot(wrapVirtualChildren(tree, null, {
                             scopeId: `packedLvl::${tMod.toLowerCase()}::${target.levelName.toLowerCase()}`,
                             isLevel: true,
                             levelName: target.levelName,
                             modName: tMod,
                             layer: "LEVEL",
                             defaultRfaPath: target.levelRfa || ""
-                        }, "actLvl");
+                        }, "actLvl"));
                     }
                 } else if (target.kind === "archive" && target.rfaPath) {
                     const paths = Array.isArray(target.rfaPaths) && target.rfaPaths.length > 0 ? target.rfaPaths : [target.rfaPath];
@@ -1359,7 +1436,7 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                     const scopeKey = isStack
                         ? `packedArch::${target.stackKey || getArchiveStackKey(paths[0])}`
                         : `packedArch::${path.resolve(paths[0]).toLowerCase()}`;
-                    return wrapVirtualChildren(tree, null, {
+                    return finishRoot(wrapVirtualChildren(tree, null, {
                         scopeId: scopeKey,
                         isLevel: false,
                         levelName: "",
@@ -1367,17 +1444,38 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                         layer,
                         defaultRfaPath: target.rfaPath,
                         rfaPaths: paths
-                    }, "actLvl");
+                    }, "actLvl"));
                 } else if (target.kind === "folder" && target.fsPath && fs.existsSync(target.fsPath)) {
-                    return readDiskChildren(target.fsPath, null, null, "actLvl");
+                    let stepUpNode = null;
+                    const { modRoot } = getDisplayMeta();
+                    if (modRoot && fs.existsSync(modRoot)) {
+                        const rootNorm = path.resolve(modRoot);
+                        const curNorm = path.resolve(target.fsPath);
+                        const parentNorm = path.dirname(curNorm);
+                        const relParent = path.relative(rootNorm, parentNorm).replace(/\\/g, "/");
+                        const parentLow = relParent.toLowerCase();
+                        // Offer ".. (Up to ...)" whenever parent is still inside modRoot and not raw "bf1942"
+                        if (relParent && !relParent.startsWith("..") && parentLow !== "bf1942") {
+                            stepUpNode = {
+                                id: `actLvl::stepUp::${parentNorm.toLowerCase()}`,
+                                kind: "parentStepUp",
+                                label: "..",
+                                description: `Up to ${relParent}`,
+                                parentLabel: relParent,
+                                fsPath: parentNorm,
+                                modName: target.modName || vfsCtrl.getActiveMod() || "bf1942"
+                            };
+                        }
+                    }
+                    return finishRoot(readDiskChildren(target.fsPath, null, null, "actLvl"), stepUpNode);
                 }
                 return [];
             }
             if (element.kind === "diskFolder") {
-                return readDiskChildren(element.fsPath, element, element.levelInfo, "actLvl");
+                return filterItems(readDiskChildren(element.fsPath, element, element.levelInfo, "actLvl"));
             }
             if (element.kind === "rfaFolder") {
-                return wrapVirtualChildren(element.vNode, element, element.meta, "actLvl");
+                return filterItems(wrapVirtualChildren(element.vNode, element, element.meta, "actLvl"));
             }
             return [];
         }
@@ -1471,26 +1569,27 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         vscode.commands.executeCommand("setContext", "bf1942.activeTargetIsPacked", isPacked);
         vscode.commands.executeCommand("setContext", "bf1942.activeTargetIsDisk", isDisk);
 
+        const issuesSuffix = filesShowOnlyIssues ? " · Issues Only" : "";
         if (target && target.kind === "level") {
             const lbl = target.levelName || (target.levelDir ? path.basename(target.levelDir) : "");
             activeLevelView.title = `Level: ${lbl}`;
             const scoped = Boolean(problemsScope && String(problemsScope.levelName || "").toLowerCase() === lbl.toLowerCase());
-            activeLevelView.description = scoped
+            activeLevelView.description = (scoped
                 ? "Problems Filtered"
-                : (target.levelDir ? "Unpacked" : `Packed · ${target.modName || modName}`);
+                : (target.levelDir ? "Unpacked" : `Packed · ${target.modName || modName}`)) + issuesSuffix;
         } else if (target && target.kind === "archive") {
             const layerCount = Array.isArray(target.rfaPaths) ? target.rfaPaths.length : 1;
             const modLbl = target.modName || "bf1942";
             activeLevelView.title = `Archive: ${target.name}`;
-            activeLevelView.description = layerCount > 1
+            activeLevelView.description = (layerCount > 1
                 ? `${modLbl} · merged (${layerCount} .rfa)`
-                : (target.isSingleLayer ? `${modLbl} · single layer` : modLbl);
+                : (target.isSingleLayer ? `${modLbl} · single layer` : modLbl)) + issuesSuffix;
         } else if (target && target.kind === "folder") {
             activeLevelView.title = `Folder: ${target.name}`;
-            activeLevelView.description = target.modName ? `${target.modName} · Unpacked` : "Unpacked";
+            activeLevelView.description = (target.modName ? `${target.modName} · Unpacked` : "Unpacked") + issuesSuffix;
         } else {
             activeLevelView.title = "Files";
-            activeLevelView.description = "";
+            activeLevelView.description = filesShowOnlyIssues ? "Issues Only" : "";
         }
 
         const activeDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
@@ -1720,9 +1819,11 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         syncHeaders();
         modChangeEmitter.fire();
         activeLevelEmitter.fire();
-        try {
-            await vscode.commands.executeCommand("bf1942.activeLevel.focus");
-        } catch (_e) { /* view focus is best-effort */ }
+        if (node._focusFilesView) {
+            try {
+                await vscode.commands.executeCommand("bf1942.activeLevel.focus");
+            } catch (_e) { /* view focus is best-effort */ }
+        }
     }
 
     async function selectLevelQuickPickCommand() {
@@ -1781,6 +1882,18 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
     }
 
     const subSelectTarget = vscode.commands.registerCommand("bf1942.selectTarget", selectTargetCommand);
+    const subFilesToggleIssues = vscode.commands.registerCommand("bf1942.filesToggleIssuesOnly", () => {
+        filesShowOnlyIssues = true;
+        syncFilesIssuesOnlyContext();
+        syncHeaders();
+        activeLevelEmitter.fire();
+    });
+    const subFilesShowAll = vscode.commands.registerCommand("bf1942.filesShowAllItems", () => {
+        filesShowOnlyIssues = false;
+        syncFilesIssuesOnlyContext();
+        syncHeaders();
+        activeLevelEmitter.fire();
+    });
     const subSelectLevel = vscode.commands.registerCommand("bf1942.selectLevel", selectLevelQuickPickCommand);
     const subRefresh = vscode.commands.registerCommand("bf1942.refreshModExplorer", () => refresh(true));
     const subReveal = vscode.commands.registerCommand("bf1942.revealInExplorer", revealActiveFileCommand);
@@ -2102,7 +2215,7 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         modBrowserView, activeLevelView, fileOutlineView,
         modChangeEmitter, activeLevelEmitter, outlineEmitter, diagDecoEmitter,
         subExplorerDiagDeco, subDiagWatcher, subCtx, subModFiles, subActiveEd, subTextEdit,
-        subSelectTarget, subSelectLevel, subRefresh, subReveal, subJumpOutline,
+        subSelectTarget, subFilesToggleIssues, subFilesShowAll, subSelectLevel, subRefresh, subReveal, subJumpOutline,
         subActiveLevelCheck, subActiveLevelFilter, subActiveLevelOpenVfs, subActiveLevelRevealFolder, subActiveLevelOpenAudit,
         subExplorerFilterLevel, subExplorerFilterTarget, subExplorerOpenAudit, subOpenNodeVfs, subInspectArchiveLayer, subCheckNode, subRevealFolder
     );

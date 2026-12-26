@@ -729,21 +729,52 @@ function buildUnified3dHtml(scene) {
     const SCENE = ${safeJson};
     const IS_SINGLE = SCENE.mode === "single";
 
-    // Restore persisted lightweight UI preferences
+    // Restore persisted UI & viewport state (preserves camera, toggles & selection across live .con/.rs reloads!)
+    const sceneKey = String(SCENE.mode || "") + ":" + String(SCENE.title || "");
     const savedState = vscode.getState() || {};
+    const sameScene = savedState.sceneKey === sceneKey;
     let activeTab = savedState.activeTab || (IS_SINGLE ? "materials" : "transform");
     if (IS_SINGLE && activeTab === "transform") activeTab = "materials";
     let treeSectionCollapsed = Boolean(savedState.treeSectionCollapsed);
     let treeKindFilter = savedState.treeKindFilter || "all"; // "all" | "meshes" | "helpers"
     const collapsedNodes = new Set(Array.isArray(savedState.collapsedNodes) ? savedState.collapsedNodes : []);
 
-    function persistUiState() {
-        vscode.setState({
-            activeTab,
-            treeSectionCollapsed,
-            treeKindFilter,
-            collapsedNodes: Array.from(collapsedNodes)
-        });
+    let uiPersistTimer = null;
+    function persistUiState(immediate) {
+        const writeNow = () => {
+            uiPersistTimer = null;
+            const selPart = (typeof selectedIdx === "number" && selectedIdx >= 0 && PARTS && PARTS[selectedIdx]) ? PARTS[selectedIdx] : null;
+            vscode.setState({
+                sceneKey,
+                activeTab,
+                treeSectionCollapsed,
+                treeKindFilter,
+                collapsedNodes: Array.from(collapsedNodes),
+                cam: (typeof cam !== "undefined" && cam) ? { yaw: cam.yaw, pitch: cam.pitch, dist: cam.dist, target: cam.target.slice() } : null,
+                activeLod: typeof activeLod === "number" ? activeLod : 0,
+                activeCol: typeof activeCol !== "undefined" ? activeCol : -1,
+                colTransparent: typeof colTransparent === "boolean" ? colTransparent : false,
+                colWireframe: typeof colWireframe === "boolean" ? colWireframe : true,
+                colXray: typeof colXray === "boolean" ? colXray : false,
+                showTextures: typeof showTextures === "boolean" ? showTextures : true,
+                showWireframe: typeof showWireframe === "boolean" ? showWireframe : false,
+                showGrid: typeof showGrid === "boolean" ? showGrid : true,
+                showAxes: typeof showAxes === "boolean" ? showAxes : true,
+                showBBox: typeof showBBox === "boolean" ? showBBox : false,
+                showHelpers: typeof showHelpers === "boolean" ? showHelpers : !IS_SINGLE,
+                showExtras: typeof showExtras === "boolean" ? showExtras : false,
+                dimOthers: typeof dimOthers === "boolean" ? dimOthers : true,
+                soloSelected: typeof soloSelected === "boolean" ? soloSelected : false,
+                selectedPartKey: selPart ? (String(selPart.key || "") + "#" + String(selPart.depth || 0)) : ""
+            });
+        };
+        if (immediate) {
+            if (uiPersistTimer) clearTimeout(uiPersistTimer);
+            writeNow();
+        } else {
+            if (uiPersistTimer) clearTimeout(uiPersistTimer);
+            uiPersistTimer = setTimeout(writeNow, 150);
+        }
     }
 
     // --- Typed Array Decoding ---
@@ -929,26 +960,30 @@ function buildUnified3dHtml(scene) {
         origRsByMesh[mid] = JSON.parse(JSON.stringify(m.rsMaterials || {}));
     }
 
-    // --- Viewer State ---
+    // --- Viewer State (restored seamlessly on same-scene live .con/.rs auto-refresh) ---
     let selectedIdx = PARTS.length > 0 ? 0 : -1;
+    if (sameScene && savedState.selectedPartKey) {
+        const hitIdx = PARTS.findIndex((p) => (String(p.key || "") + "#" + String(p.depth || 0)) === savedState.selectedPartKey);
+        if (hitIdx >= 0) selectedIdx = hitIdx;
+    }
     let hoveredIdx = -1;
     let hoveredMatKey = "";
-    let activeLod = 0;
-    let activeCol = -1; // -1=Off, 0..N=specific COL, "all"=all
-    let colTransparent = false; // Default: opaque COL faces
-    let colWireframe = true;    // Default: crisp wireframe edges on COL faces
-    let colXray = false;
+    let activeLod = (sameScene && typeof savedState.activeLod === "number") ? savedState.activeLod : 0;
+    let activeCol = (sameScene && savedState.activeCol !== undefined) ? savedState.activeCol : -1;
+    let colTransparent = (sameScene && typeof savedState.colTransparent === "boolean") ? savedState.colTransparent : false;
+    let colWireframe = (sameScene && typeof savedState.colWireframe === "boolean") ? savedState.colWireframe : true;
+    let colXray = (sameScene && typeof savedState.colXray === "boolean") ? savedState.colXray : false;
     let povPartIdx = -1;        // >= 0 when locked to a Camera helper's exact POV
     const hiddenColMatIds = new Set(); // multi-select COL filter: any matId in this set is hidden
-    let showTextures = true;
-    let showWireframe = false;
-    let showGrid = true;
-    let showAxes = true;
-    let showBBox = false;
-    let showHelpers = !IS_SINGLE;
-    let showExtras = false;
-    let dimOthers = true;
-    let soloSelected = false;
+    let showTextures = (sameScene && typeof savedState.showTextures === "boolean") ? savedState.showTextures : true;
+    let showWireframe = (sameScene && typeof savedState.showWireframe === "boolean") ? savedState.showWireframe : false;
+    let showGrid = (sameScene && typeof savedState.showGrid === "boolean") ? savedState.showGrid : true;
+    let showAxes = (sameScene && typeof savedState.showAxes === "boolean") ? savedState.showAxes : true;
+    let showBBox = (sameScene && typeof savedState.showBBox === "boolean") ? savedState.showBBox : false;
+    let showHelpers = (sameScene && typeof savedState.showHelpers === "boolean") ? savedState.showHelpers : !IS_SINGLE;
+    let showExtras = (sameScene && typeof savedState.showExtras === "boolean") ? savedState.showExtras : false;
+    let dimOthers = (sameScene && typeof savedState.dimOthers === "boolean") ? savedState.dimOthers : true;
+    let soloSelected = (sameScene && typeof savedState.soloSelected === "boolean") ? savedState.soloSelected : false;
 
     // COL Select / Paint State (works in BOTH Single & Assembly on unpacked .sm!)
     let paintMode = false;
@@ -1296,7 +1331,15 @@ function buildUnified3dHtml(scene) {
     // --- Camera State ---
     const defTarget = [SCENE.center[0], SCENE.center[1], -SCENE.center[2]];
     const defDist = Math.max(1.8, SCENE.radius * 2.65);
-    const cam = { yaw: 0.72, pitch: 0.38, dist: defDist, target: defTarget.slice() };
+    const savedCam = (sameScene && savedState.cam && typeof savedState.cam === "object") ? savedState.cam : null;
+    const cam = {
+        yaw: (savedCam && Number.isFinite(savedCam.yaw)) ? savedCam.yaw : 0.72,
+        pitch: (savedCam && Number.isFinite(savedCam.pitch)) ? savedCam.pitch : 0.38,
+        dist: (savedCam && Number.isFinite(savedCam.dist) && savedCam.dist > 0.1) ? savedCam.dist : defDist,
+        target: (savedCam && Array.isArray(savedCam.target) && savedCam.target.length === 3 && savedCam.target.every(Number.isFinite))
+            ? savedCam.target.slice()
+            : defTarget.slice()
+    };
     let lastVpMat = m4Identity();
 
     function getCamEye() {
@@ -2064,6 +2107,7 @@ function buildUnified3dHtml(scene) {
             selRow.classList.add("selected");
             selRow.scrollIntoView({ block: "nearest" });
         }
+        persistUiState(true);
         renderInspector();
         requestRender();
     }
@@ -2841,6 +2885,7 @@ function buildUnified3dHtml(scene) {
         b.addEventListener("click", () => {
             activeLod = Number(b.dataset.lod);
             document.querySelectorAll("[data-lod]").forEach((x) => x.classList.toggle("active", x === b));
+            persistUiState(true);
             renderInspector();
             requestRender();
         });
@@ -2849,15 +2894,16 @@ function buildUnified3dHtml(scene) {
         b.addEventListener("click", () => {
             const v = b.dataset.col;
             setColMode(v === "all" ? "all" : Number(v));
+            persistUiState(true);
         });
     });
     document.querySelectorAll("[data-cam]").forEach((b) => {
-        b.addEventListener("click", () => setCamPreset(b.dataset.cam));
+        b.addEventListener("click", () => { setCamPreset(b.dataset.cam); persistUiState(true); });
     });
     document.querySelectorAll(".tab-btn").forEach((b) => {
         b.addEventListener("click", () => {
             activeTab = b.dataset.tab;
-            persistUiState();
+            persistUiState(true);
             renderInspector();
         });
     });
@@ -2865,9 +2911,11 @@ function buildUnified3dHtml(scene) {
     const wireToggle = (id, getter, setter) => {
         const el = document.getElementById(id);
         if (!el) return;
+        el.classList.toggle("active", getter());
         el.addEventListener("click", () => {
             setter(!getter());
             el.classList.toggle("active", getter());
+            persistUiState(true);
             renderTree();
             requestRender();
         });
@@ -2970,6 +3018,7 @@ function buildUnified3dHtml(scene) {
             cam.target[1] += dy * s;
         }
         requestRender();
+        persistUiState(false);
     });
     window.addEventListener("mouseup", (e) => {
         if (!dragMode) return;
@@ -2980,8 +3029,8 @@ function buildUnified3dHtml(scene) {
                 handleColFaceClick(e.clientX, e.clientY);
             } else if (!IS_SINGLE) {
                 const hitIdx = pick3dAt(e.clientX, e.clientY);
-                if (hitIdx >= 0) selectPart(hitIdx);
-                else if (PARTS.length > 0 && selectedIdx !== 0) selectPart(0);
+                if (hitIdx >= 0) { selectPart(hitIdx); persistUiState(true); }
+                else if (PARTS.length > 0 && selectedIdx !== 0) { selectPart(0); persistUiState(true); }
             }
         }
     });
@@ -2989,15 +3038,17 @@ function buildUnified3dHtml(scene) {
         if (paintMode) return;
         if (!IS_SINGLE) {
             const hitIdx = pick3dAt(e.clientX, e.clientY);
-            if (hitIdx >= 0) selectPart(hitIdx);
+            if (hitIdx >= 0) { selectPart(hitIdx); persistUiState(true); }
         }
         focusSelectedPart();
+        persistUiState(false);
     });
     canvas.addEventListener("wheel", (e) => {
         e.preventDefault();
         if (povPartIdx >= 0) exitCameraPov(true);
         cam.dist = Math.max(0.25, Math.min(SCENE.radius * 25, cam.dist * (e.deltaY > 0 ? 1.12 : 0.89)));
         requestRender();
+        persistUiState(false);
     }, { passive: false });
 
     window.addEventListener("resize", requestRender);
@@ -3056,6 +3107,13 @@ function buildUnified3dHtml(scene) {
             const el2 = document.getElementById("sm-col-status");
             if (el2) { el2.textContent = msg.ok ? ("Saved " + msg.patchedFaces + " COL face(s) to .sm!") : (msg.error || "Save failed"); el2.className = "status-msg " + (msg.ok ? "ok" : "err"); }
         }
+    });
+
+    // Sync initial LOD/COL button active states if restored from savedState
+    document.querySelectorAll("[data-lod]").forEach((x) => x.classList.toggle("active", Number(x.dataset.lod) === activeLod));
+    document.querySelectorAll("[data-col]").forEach((x) => {
+        const v = x.dataset.col === "all" ? "all" : Number(x.dataset.col);
+        x.classList.toggle("active", v === activeCol);
     });
 
     // Initial render

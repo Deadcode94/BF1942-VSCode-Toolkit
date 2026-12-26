@@ -88,6 +88,18 @@
                 "icon": "$(folder-opened)"
             },
             {
+                "command": "bf1942.filesToggleIssuesOnly",
+                "title": "Show Only Files & Folders with Issues",
+                "category": "BF1942",
+                "icon": "$(error)"
+            },
+            {
+                "command": "bf1942.filesShowAllItems",
+                "title": "Showing Only Issues — Click to Show All Files",
+                "category": "BF1942",
+                "icon": "$(list-flat)"
+            },
+            {
                 "command": "bf1942.selectLevel",
                 "title": "Select Active Level...",
                 "category": "BF1942",
@@ -521,6 +533,16 @@
                     "command": "bf1942.clearProblemsScope",
                     "when": "view == bf1942.activeLevel && bf1942.hasProblemsScope",
                     "group": "navigation@2b"
+                },
+                {
+                    "command": "bf1942.filesToggleIssuesOnly",
+                    "when": "view == bf1942.activeLevel && !bf1942.filesShowOnlyIssues",
+                    "group": "navigation@2c"
+                },
+                {
+                    "command": "bf1942.filesShowAllItems",
+                    "when": "view == bf1942.activeLevel && bf1942.filesShowOnlyIssues",
+                    "group": "navigation@2c"
                 },
                 {
                     "command": "bf1942.selectLevel",

@@ -441,6 +441,9 @@ describe("audit_report webview HTML & scope/file-type filters", () => {
         assert.match(html, /id="ext-filter-row"/);
         assert.match(html, /Filter Problems/);
         assert.match(html, /&#8598; Show Files/);
+        assert.match(html, /id="view-file"/);
+        assert.match(html, /Material Explorer &#8599;/);
+        assert.match(html, /Symbols Browser &#8599;/);
         assert.match(html, /Open \.sm mesh in 3D Studio/);
 
         const scriptMatch = html.match(/<script nonce="[a-f0-9]+">([\s\S]*?)<\/script>/);
@@ -608,5 +611,35 @@ describe("audit_snapshot.js — Mod Fingerprint, Diff & Disk Persistence", () =>
         } finally {
             fs.rmSync(tmpBase, { recursive: true, force: true });
         }
+    });
+});
+
+describe("vfs_integration.js — Material ID Hover Token Parser", () => {
+    const { parseMaterialIdHoverToken } = require("../../src/vfs_integration");
+
+    it("detects numeric material IDs on ObjectTemplate, MaterialManager, and SoldierSound lines", () => {
+        const hit1 = parseMaterialIdHoverToken("ObjectTemplate.setMaterial 45", 28);
+        assert.deepEqual(hit1, { matId: 45, start: 27, end: 29, role: "Object / Projectile Material" });
+
+        const hit2 = parseMaterialIdHoverToken("ObjectTemplate.material2 709", 26);
+        assert.equal(hit2.matId, 709);
+        assert.equal(hit2.role, "Splash Damage Material");
+
+        const hit3 = parseMaterialIdHoverToken("MaterialManager.attGroup 10", 26);
+        assert.equal(hit3.matId, 10);
+        assert.equal(hit3.role, "Attacker Group ID");
+
+        const hit4 = parseMaterialIdHoverToken("MaterialManager.setCell 52 1.5 e_ExplSmall", 25);
+        assert.equal(hit4.matId, 52);
+        assert.equal(hit4.role, "Defender Group ID");
+
+        const hit5 = parseMaterialIdHoverToken("SoldierSound.addMaterialToSound 12 Grass", 33);
+        assert.equal(hit5.matId, 12);
+        assert.equal(hit5.role, "Footstep Sound Material");
+
+        // Cursor outside number or on comment must return null
+        assert.equal(parseMaterialIdHoverToken("ObjectTemplate.setMaterial 45", 5), null);
+        assert.equal(parseMaterialIdHoverToken("rem ObjectTemplate.setMaterial 45", 32), null);
+        assert.equal(parseMaterialIdHoverToken("MaterialManager.setCell 52 1.5", 29), null);
     });
 });

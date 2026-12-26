@@ -1352,23 +1352,45 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                     try { webviewPanel.webview.html = html; } catch (_e) { /* disposed */ }
                 };
 
-                setHtml(buildLoadingHtml(fileName, "Parsing 3D mesh & resolving materials..."));
-                let raw = null;
-                try {
-                    raw = await fs.promises.readFile(absPath);
-                } catch (err) {
-                    setHtml(buildErrorHtml(fileName, `Failed to read .sm file: ${err && err.message ? err.message : String(err)}`));
-                    return;
-                }
-                if (!alive) return;
-                if (!raw || raw.length === 0) {
-                    setHtml(buildErrorHtml(fileName, "Empty .sm file."));
-                    return;
-                }
-                const res = await buildMeshPreviewForPayload(payload, raw, () => alive);
-                if (!res || !alive) return;
-                rsPayload = res.rsPayload;
-                setHtml(res.html);
+                const loadAndRenderMesh = async (showLoading) => {
+                    if (showLoading) {
+                        setHtml(buildLoadingHtml(fileName, "Parsing 3D mesh & resolving materials..."));
+                    }
+                    let raw = null;
+                    try {
+                        raw = await fs.promises.readFile(absPath);
+                    } catch (err) {
+                        setHtml(buildErrorHtml(fileName, `Failed to read .sm file: ${err && err.message ? err.message : String(err)}`));
+                        return;
+                    }
+                    if (!alive) return;
+                    if (!raw || raw.length === 0) {
+                        setHtml(buildErrorHtml(fileName, "Empty .sm file."));
+                        return;
+                    }
+                    const res = await buildMeshPreviewForPayload(payload, raw, () => alive);
+                    if (!res || !alive) return;
+                    rsPayload = res.rsPayload;
+                    setHtml(res.html);
+                };
+
+                // Live auto-refresh this 3D Studio tab whenever its paired .rs shader is saved on disk!
+                const rsSaveSub = vscode.workspace.onDidSaveTextDocument((doc) => {
+                    if (!alive || !doc || !doc.uri || doc.uri.scheme !== "file") return;
+                    const savedLow = path.resolve(doc.uri.fsPath).toLowerCase();
+                    if (!savedLow.endsWith(".rs")) return;
+                    const matchedPairedRs = Boolean(rsPayload && rsPayload.absPath && path.resolve(rsPayload.absPath).toLowerCase() === savedLow);
+                    const matchedStem = path.basename(savedLow, ".rs") === path.basename(absPath, path.extname(absPath)).toLowerCase();
+                    if (matchedPairedRs || matchedStem) {
+                        loadAndRenderMesh(false).catch(() => {});
+                    }
+                });
+                webviewPanel.onDidDispose(() => {
+                    alive = false;
+                    try { rsSaveSub.dispose(); } catch (_e) { /* ignore */ }
+                });
+
+                await loadAndRenderMesh(true);
             }
         };
         return vscode.window.registerCustomEditorProvider("bf1942.smPreview", provider, {

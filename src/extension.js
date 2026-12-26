@@ -2749,7 +2749,10 @@ function activate(context) {
                 const md = new vscode.MarkdownString(extHit.markdown);
                 if (extHit.trusted) md.isTrusted = true;
                 if (extHit.supportHtml) md.supportHtml = true;
-                return new vscode.Hover(md);
+                const rng = (typeof extHit.start === "number" && typeof extHit.end === "number")
+                    ? new vscode.Range(position.line, extHit.start, position.line, extHit.end)
+                    : undefined;
+                return new vscode.Hover(md, rng);
             }
             return null;
         }

@@ -39,6 +39,35 @@ const RE_MOD_PROP = /^game\.(?:set)?(customgamename|customgameversion|customgame
 
 // --- Pure Helper Functions (unit-testable without VS Code) ---
 
+/**
+ * Detect a numeric BF1942 MaterialManager ID under the cursor on a .con line.
+ * Supports ObjectTemplate.setMaterial/setMaterial2/addWorkOnMaterial,
+ * MaterialManager.material/materialAttGroup/materialDefGroup/attGroup/defGroup/setCell,
+ * and SoldierSound.addMaterialToSound.
+ */
+function parseMaterialIdHoverToken(lineText, charIndex) {
+    if (typeof lineText !== "string" || typeof charIndex !== "number") return null;
+    if (/^\s*rem(?:\s|$)/i.test(lineText)) return null;
+    const m = /^\s*(ObjectTemplate\.(?:set)?material2?|ObjectTemplate\.addWorkOnMaterial|MaterialManager\.(?:material(?:AttGroup|DefGroup)?|attGroup|defGroup|setCell)|SoldierSound\.addMaterialToSound)\s+(\d+)/i.exec(lineText);
+    if (!m) return null;
+    const cmdLow = m[1].toLowerCase();
+    const numStr = m[2];
+    const start = m[0].length - numStr.length;
+    const end = m[0].length;
+    if (charIndex < start || charIndex > end) return null;
+    const matId = parseInt(numStr, 10);
+    if (!Number.isInteger(matId) || matId < 0) return null;
+    let role = "Material ID";
+    if (cmdLow.endsWith("material2")) role = "Splash Damage Material";
+    else if (cmdLow.endsWith("addworkonmaterial")) role = "Emitter Trigger Material";
+    else if (cmdLow.startsWith("objecttemplate.")) role = "Object / Projectile Material";
+    else if (cmdLow.endsWith("attgroup")) role = "Attacker Group ID";
+    else if (cmdLow.endsWith("defgroup") || cmdLow.endsWith("setcell")) role = "Defender Group ID";
+    else if (cmdLow.startsWith("soldiersound.")) role = "Footstep Sound Material";
+    else role = "Material Definition";
+    return { matId, start, end, role };
+}
+
 function findEntryCaseInsensitive(dirPath, targetName, wantDir) {
     if (!dirPath || !fs.existsSync(dirPath)) return null;
     const wanted = targetName.toLowerCase();
@@ -2549,6 +2578,9 @@ function createVfsController(vscode, context) {
         rel = rel.replace(/\\/g, "/").replace(/^\/+/, "");
         if (!rel || isIgnoredModWatchPath(rel)) return;
         const key = rel.toLowerCase();
+        if (key.includes("bf1942/game/")) {
+            materialHoverCache = null;
+        }
         state.modStaleFilesMap.set(key, prefix ? `${prefix}${rel}` : rel);
         state.modValidationStale = true;
         if (state.modWatchStaleTimer) clearTimeout(state.modWatchStaleTimer);
@@ -6812,7 +6844,8 @@ function createVfsController(vscode, context) {
                             kind: "packedLevel",
                             levelName: target.cleanName,
                             topRfaPath: target.rfaPaths[0] || "",
-                            modName: target.modName
+                            modName: target.modName,
+                            _focusFilesView: true
                         });
                         return;
                     }
@@ -6821,7 +6854,8 @@ function createVfsController(vscode, context) {
                             kind: "unpackedLevel",
                             levelName: target.cleanName,
                             fsPath: target.levelDir,
-                            modName: target.modName
+                            modName: target.modName,
+                            _focusFilesView: true
                         });
                         return;
                     }
@@ -6829,7 +6863,8 @@ function createVfsController(vscode, context) {
                         kind: "packedLevel",
                         levelName: target.cleanName,
                         topRfaPath: "",
-                        modName: target.modName
+                        modName: target.modName,
+                        _focusFilesView: true
                     });
                     return;
                 }
@@ -6840,7 +6875,8 @@ function createVfsController(vscode, context) {
                         label: path.basename(target.rfaPaths[0]),
                         rfaPath: target.rfaPaths[0],
                         rfaPaths: target.rfaPaths,
-                        modName: target.modName
+                        modName: target.modName,
+                        _focusFilesView: true
                     });
                     return;
                 }
@@ -6849,7 +6885,8 @@ function createVfsController(vscode, context) {
                         kind: "unpackedModFolder",
                         label: target.rawName || path.basename(target.dirPath),
                         fsPath: target.dirPath,
-                        modName: target.modName
+                        modName: target.modName,
+                        _focusFilesView: true
                     });
                     return;
                 }
@@ -6874,6 +6911,27 @@ function createVfsController(vscode, context) {
                     presentAuditReport(full, panel, null);
                 } else {
                     presentAuditReport(buildScopedAuditPayload(full, scopeObj), panel, scopeObj);
+                }
+            },
+            scopeToFile: async (fMsg) => {
+                if (!fMsg || typeof fMsg !== "object") return;
+                const full = state.lastModAuditPayload || payload || buildFallbackAuditPayloadFromState();
+                if (!full) return;
+                const sf = String(fMsg.shortFile || "");
+                const baseName = sf ? sf.split(/[\\/]/).pop() : "File";
+                const fileScope = fMsg.absPath
+                    ? { kind: "file", label: baseName, absPath: fMsg.absPath }
+                    : (fMsg.rfaPath && fMsg.rfaMember
+                        ? { kind: "file", label: baseName, rfaPath: fMsg.rfaPath, rfaMember: fMsg.rfaMember }
+                        : null);
+                if (!fileScope) return;
+                presentAuditReport(buildScopedAuditPayload(full, fileScope), panel, fileScope);
+            },
+            openToolAction: async (action) => {
+                if (action === "materialMatrix") {
+                    await vscode.commands.executeCommand("bf1942.openMaterialMatrix");
+                } else if (action === "browseSymbols") {
+                    await vscode.commands.executeCommand("bf1942.browseSymbols");
                 }
             },
             revalidateMod: async () => {
@@ -6919,8 +6977,16 @@ function createVfsController(vscode, context) {
                     vscode.window.showInformationMessage("BF1942: Re-run 'Validate Entire Mod' to load the full mod report after a reload.");
                 }
             },
-            exportMarkdown: async () => {
-                const md = formatAuditMarkdownReport(payload);
+            exportMarkdown: async (filtered) => {
+                const mdPayload = filtered && Array.isArray(filtered.results)
+                    ? Object.assign({}, payload, {
+                        results: filtered.results,
+                        total_errors: Number(filtered.total_errors) || 0,
+                        total_warnings: Number(filtered.total_warnings) || 0,
+                        levels_with_issues: Number(filtered.levels_with_issues) || filtered.results.length
+                    })
+                    : payload;
+                const md = formatAuditMarkdownReport(mdPayload);
                 const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
                 await vscode.window.showTextDocument(doc, { preview: false });
             }
@@ -8048,6 +8114,49 @@ function createVfsController(vscode, context) {
     }
 
     let materialMatrixLoadedKey = "";
+    let materialHoverCache = null; // { key, byId: Map<number, mat>, attIds: Set<number>, defIds: Set<number>, modName }
+    let materialHoverInFlight = null;
+
+    async function getMaterialHoverIndex() {
+        const cfg = getEffectiveConfig();
+        const modName = state.activeMod || "bf1942";
+        const key = `${modName.toLowerCase()}::${(state.currentModRoot || "").toLowerCase()}::${(cfg.gameInstallPath || "").toLowerCase()}`;
+        if (materialHoverCache && materialHoverCache.key === key) {
+            return materialHoverCache;
+        }
+        if (materialHoverInFlight && materialHoverInFlight.key === key) {
+            return await materialHoverInFlight.promise;
+        }
+        const promise = (async () => {
+            try {
+                const res = await collectMaterialMatrixData();
+                const md = res && res.matrixData;
+                const byId = new Map();
+                const attIds = new Set();
+                const defIds = new Set();
+                if (md && Array.isArray(md.materials)) {
+                    for (const m of md.materials) {
+                        byId.set(m.id, m);
+                        attIds.add(m.id);
+                        defIds.add(m.id);
+                        if (Number.isInteger(m.attGroup)) attIds.add(m.attGroup);
+                        if (Number.isInteger(m.defGroup)) defIds.add(m.defGroup);
+                    }
+                }
+                const entry = { key, byId, attIds, defIds, modName: (res && res.modName) || modName };
+                materialHoverCache = entry;
+                return entry;
+            } catch (_e) {
+                return null;
+            } finally {
+                if (materialHoverInFlight && materialHoverInFlight.key === key) {
+                    materialHoverInFlight = null;
+                }
+            }
+        })();
+        materialHoverInFlight = { key, promise };
+        return await promise;
+    }
 
     async function openMaterialMatrixCommand(opts = {}) {
         const initialMatId = (opts && opts.matId !== undefined && opts.matId !== null && Number.isFinite(Number(opts.matId)))
@@ -8681,6 +8790,59 @@ function createVfsController(vscode, context) {
             });
         },
         async getExternalHover(lineText, charIndex) {
+            // 1. MaterialManager / ObjectTemplate numeric material ID hover card (Game.rfa)
+            const matTok = parseMaterialIdHoverToken(lineText, charIndex);
+            if (matTok) {
+                const matIdx = await getMaterialHoverIndex();
+                if (matIdx && matIdx.byId.size > 0) {
+                    const mat = matIdx.byId.get(matTok.matId);
+                    const openArg = encodeURIComponent(JSON.stringify({ matId: matTok.matId }));
+                    const openCmd = `[$(table) Open #${matTok.matId} in Material Explorer](command:bf1942.openMaterialMatrix?${openArg})`;
+                    if (mat) {
+                        const layerLbl = mat.layer === "DISK" ? `${matIdx.modName} · Unpacked` : (mat.layer || "Game.rfa");
+                        const title = `**Material #${mat.id}${mat.name ? ` — \`${mat.name}\`` : ""}** (${matTok.role})`;
+                        const metaParts = [];
+                        if (mat.category) metaParts.push(`Category: **${mat.category}**`);
+                        metaParts.push(`Layer: \`${layerLbl}\``);
+                        const statParts = [];
+                        if (Number.isFinite(mat.damage) && mat.damage !== 0) statParts.push(`Base Damage: \`${mat.damage}\``);
+                        if (Number.isFinite(mat.friction)) statParts.push(`Friction: \`${mat.friction}\``);
+                        if (Number.isFinite(mat.elasticity)) statParts.push(`Elasticity: \`${mat.elasticity}\``);
+                        if (Number.isFinite(mat.resistance)) statParts.push(`Resistance: \`${mat.resistance}\``);
+                        if (Number.isInteger(mat.attGroup) && mat.attGroup !== mat.id) statParts.push(`AttGroup: \`#${mat.attGroup}\``);
+                        if (Number.isInteger(mat.defGroup) && mat.defGroup !== mat.id) statParts.push(`DefGroup: \`#${mat.defGroup}\``);
+                        const bodyLines = [
+                            title,
+                            metaParts.join(" · "),
+                            statParts.length > 0 ? statParts.join(" · ") : null,
+                            mat.sourceFile ? `Defined in \`${mat.sourceFile}:${mat.sourceLine || 1}\`` : null,
+                            openCmd
+                        ].filter(Boolean);
+                        return {
+                            markdown: bodyLines.join("\n\n"),
+                            trusted: true,
+                            start: matTok.start,
+                            end: matTok.end
+                        };
+                    }
+                    const isGroupOnly = matIdx.attIds.has(matTok.matId) || matIdx.defIds.has(matTok.matId);
+                    if (isGroupOnly) {
+                        return {
+                            markdown: `**Material Group #${matTok.matId}** (${matTok.role})\n\nShared attacker/defender group referenced by \`MaterialManager.materialAttGroup\` / \`materialDefGroup\`.\n\n${openCmd}`,
+                            trusted: true,
+                            start: matTok.start,
+                            end: matTok.end
+                        };
+                    }
+                    return {
+                        markdown: `**⚠ Material #${matTok.matId} — Undefined in Game.rfa** (${matTok.role})\n\nNot registered by any \`MaterialManager.material\` / group in the active \`${matIdx.modName}\` + vanilla cascade.\n\n[$(table) Open Material Explorer](command:bf1942.openMaterialMatrix)`,
+                        trusted: true,
+                        start: matTok.start,
+                        end: matTok.end
+                    };
+                }
+            }
+
             const hit = findExternalSymbolLocations(state.symbols, lineText, charIndex);
             if (hit && hit.locs && hit.locs.length > 0) {
                 const kindLabel = hit.kind.replace(/_/g, " ");
@@ -9715,6 +9877,7 @@ module.exports = {
     unpackSymbolLocation,
     lookupExternalTemplateType,
     findExternalSymbolLocations,
+    parseMaterialIdHoverToken,
     resolveLooseBinkTexturePath,
     findExternalAssetLocation,
     findLooseMusicAsset,
