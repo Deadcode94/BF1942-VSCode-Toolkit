@@ -175,3 +175,53 @@ Both topics already have strong empirical docs in `docs/knowledge/vanilla-bf1942
   2. **New Section — Retail-Verified AI Command Reference (`[EXE]` / `[DBG]`):** Grouped compact tables for `aiStrategy.*`, `aiSettings.*`, `ai.*`, `aiPathfinding.*`, `aiTemplate.*`, `aiTemplatePlugIn.*`, and `weaponTemplate.*` with exact argument signatures, cross-file link targets (condition names, prerequisite names, strategy names, strategic area names), and vanilla usage counts.
   3. **Strategy State-Machine Grammar & Verified Example:** Exact lifecycle (`createStrategy` → `setConditionStrength` / `setPrerequisite` / `addCondition` / `addAggression` / `setIsValidModifier` → `ai.addSAIStrategy`) illustrated with a real vanilla `Strategies.con` excerpt (`[RFA]`).
   4. **`[INVALID]` / `[DBG]` Pitfalls Callout:** Explicitly list debug-only AI inspection commands vs. non-existent commands (e.g. `aiStrategy.createTimeCondition`, `aiStrategy.setStrategy`, `aiSettings.setUnitWeights`) so neither modders nor LLMs hallucinate them.
+
+---
+
+## 8. Planned UX & Workflow Polish Backlog (`Stage 3.5F+`)
+
+> **Status:** Planned Backlog (Deferred for careful edge-case review — full mod re-validation remains the deterministic default until incremental invalidation is fully proven).
+
+### 8.1 Audit Report UX (`src/audit_report.js`, `src/vfs_integration.js`)
+- **Stale-Report Banner & Status Bar Hint:**
+  - Show a subtle `• stale` cue in the bottom Status Bar when mod files are modified after a full validation, and a yellow in-webview banner inside the Audit Report tab (`Files changed since this audit — [Re-validate Mod]`) that refreshes the same tab in-place.
+- **`By File` Grouping View:**
+  - Add a 3rd view toggle alongside `By Area / Level` and `By Issue Type` showing every affected file with its finding count (e.g. `landspeeder_m1.sm (3)`) plus per-file `Filter Problems` scoping.
+- **Context Action Links on Issue Subgroups (High-Signal Only):**
+  - `UNDEFINED_COL_MATERIAL` / `UNDEFINED_MATERIAL_GROUP` → **`Material Explorer ↗`**
+  - `MISSING_TEMPLATE` / `UNKNOWN_CHILD_TEMPLATE` → **`Symbols Browser ↗`**
+  - `CROSS_LEVEL_DEPENDENCY` → **`Dependency Matrix ↑`** (expands & scrolls to the top dependency table)
+- **Filtered Markdown Export:**
+  - Make `Open as Markdown` export the currently active scope, severity, file-type, and issue-type filters instead of always dumping the full unfiltered payload.
+
+### 8.2 Mod Browser & Files Sidebar UX (`src/mod_explorer.js`)
+- **`Show Only Issues` Toggle in `Files` (Panel 2):**
+  - Toolbar toggle (`$(error)`) on the `Files` sidebar header that hides clean files/folders and shows only branches with errors or warnings.
+- **Active-Folder Highlight & Flicker Fix:**
+  - Prevent Panel 1 focus-stealing flicker on folder click (`bf1942.activeLevel.focus` timing) and keep the parent top-level folder (e.g. `objects`) marked active when Panel 2 is browsing a subfolder inside it (e.g. `Objects/Vehicles/Sea/Amphibian`).
+- **`.. (Parent Folder)` Step-Up in `Files` (Panel 2):**
+  - When viewing a nested subfolder (e.g. via `↖ Show Files` from the Audit Report), allow stepping up one folder at a time directly from Panel 2.
+
+### 8.3 Editor & 3D Studio Live Polish (`src/extension.js`, `src/viewer_3d.js`, `src/vfs_integration.js`)
+- **Live Auto-Refresh of 3D Studio on `.con` / `.rs` Save:**
+  - Automatically reload the open 3D Studio scene when saving an edited `.con` or `.rs` referenced by the displayed entity/mesh, while preserving camera angle, visibility toggles (LOD/COL/Helpers), and selected part.
+- **Material ID Hover Card in `.con` Files:**
+  - Hovering any numeric material ID on `setMaterial`, `attGroup`, `defGroup`, or `setCell` shows the resolved `Game.rfa` material name/role + a clickable link to open that ID in the Material Explorer.
+
+### 8.4 Deterministic Incremental Audit Refresh (Needs Full Dependency Proof Before Implementation)
+Goal: avoid unnecessary full multi-level re-scans on trivial local edits **without ever risking stale or missed cross-file diagnostics**.
+
+**Initial Dependency Tier Analysis (To Be Exhaustively Audited Before Building):**
+1. **In-place edit of a `.sm` mesh** (e.g. painting COL material IDs in 3D Studio): cannot define templates or materials; potentially safe to re-check only that `.sm`'s COL material IDs against the cached `Game.rfa` material set.
+2. **In-place edit of a file inside a single level (`bf1942/levels/<MapA>/...`)**: only safe to splice `<MapA>` if **no other level** references `<MapA>` in `dependency_graph` AND no file was created/deleted/renamed.
+3. **In-place edit of an existing `.ssc` or `.rs` file**: `.con` files reference `.ssc`/`.rs` by filename only (not internal symbols), so content-only edits may only affect that file — **except** creating/deleting/renaming the file, or `.ssc` `#include` chains where editing an included base `.ssc` (e.g. `impact.ssc`) affects every `.ssc` that `#include`s it!
+4. **Any mod-wide `.con` script** (`objects/`, `bf1942/game/`, `menu/`, `Init.con`) or **any file creation/deletion/rename**: can invalidate templates, materials, or asset paths across any level or `.sm` mesh — **must trigger/prompt full re-validation**.
+
+**Open Edge Cases to Verify Before Ever Enabling Incremental Splicing:**
+- `.ssc` `#include` reverse-dependency fan-out (editing a shared included `.ssc` like `Common/Sounds/impact.ssc` affects all parent `.ssc` files).
+- `.rs` shader files referenced by multiple `.sm` meshes (e.g. if `.sm` validation ever inspects `.rs` subshader count/names).
+- Cross-level references where Map B references a previously missing file in Map A (not yet in `dependency_graph` if the ref failed before, or already flagged as `CROSS_LEVEL_DEPENDENCY`).
+- Case-insensitive overrides across VFS layers (creating a local file that shadows a vanilla `.rfa` file).
+- External edits outside VS Code (Git checkout/pull/merge, Battlecraft saves, external texture/mesh tools) requiring filesystem watchers or explicit full re-validation.
+
+**Decision:** Keep **full mod re-validation** as the sole deterministic source of truth for now, and revisit incremental splicing only after every reverse-dependency edge case above has an explicit, tested invalidation rule.
