@@ -4729,12 +4729,17 @@ class BF42Analyzer:
         return rec
 
     def validate_references(self, target_layers: Tuple[str, ...] = ("LEVEL", "FILE")) -> None:
-        """Validates all references originating from LEVEL or standalone FILE layers."""
+        """Validates all references originating strictly from the requested target_layers."""
         has_base = bool(self.vfs.base_files)
         missing_ref_sev = "ERROR" if has_base else "WARN"
+        target_layer_set = set(target_layers)
+        target_prefixes = tuple(f"[{ly}]" for ly in target_layers) + tuple(f"[{ly}:" for ly in target_layers)
+
+        def _in_target_layer(disp_path: str) -> bool:
+            return not target_prefixes or disp_path.startswith(target_prefixes)
 
         for tpl_key, disp, line_no, abs_str, rfa_str, rfa_mem in self.placed_objects:
-            if tpl_key not in self.object_templates:
+            if tpl_key not in self.object_templates and _in_target_layer(disp):
                 self.diagnostics.append(
                     Diagnostic("MISSING_TEMPLATE", missing_ref_sev, disp, line_no, f"Placed object references unknown ObjectTemplate '{tpl_key}'.", abs_str, rfa_str, rfa_mem)
                 )
@@ -4744,25 +4749,25 @@ class BF42Analyzer:
                 continue
 
             for child_key, disp, line_no, rel, abs_str, rfa_str, rfa_mem in rec.children:
-                if child_key not in self.object_templates:
+                if child_key not in self.object_templates and _in_target_layer(disp):
                     self.diagnostics.append(
                         Diagnostic("MISSING_TEMPLATE", missing_ref_sev, disp, line_no, f"Missing template '{child_key}' referenced via {rel} in '{rec.name}'.", abs_str, rfa_str, rfa_mem)
                     )
 
             for geom_key, disp, line_no, abs_str, rfa_str, rfa_mem in rec.geometries:
-                if geom_key not in self.geometry_templates:
+                if geom_key not in self.geometry_templates and _in_target_layer(disp):
                     self.diagnostics.append(
                         Diagnostic("MISSING_GEOMETRY", "WARN", disp, line_no, f"GeometryTemplate '{geom_key}' not found in indexed .con files (used by '{rec.name}').", abs_str, rfa_str, rfa_mem)
                     )
 
             for net_key, disp, line_no, abs_str, rfa_str, rfa_mem in rec.networkables:
-                if net_key not in self.networkable_infos:
+                if net_key not in self.networkable_infos and _in_target_layer(disp):
                     self.diagnostics.append(
                         Diagnostic("MISSING_NETWORKABLE", "WARN", disp, line_no, f"NetworkableInfo '{net_key}' not found via NetworkableInfo.createNewInfo (used by '{rec.name}').", abs_str, rfa_str, rfa_mem)
                     )
 
             for lod_key, disp, line_no, abs_str, rfa_str, rfa_mem in rec.lod_selectors:
-                if lod_key not in self.lod_selectors:
+                if lod_key not in self.lod_selectors and _in_target_layer(disp):
                     self.diagnostics.append(
                         Diagnostic("MISSING_LOD_SELECTOR", "WARN", disp, line_no, f"LodSelectorTemplate '{lod_key}' not found (used by '{rec.name}').", abs_str, rfa_str, rfa_mem)
                     )
@@ -4773,18 +4778,19 @@ class BF42Analyzer:
                 in_level = src_entry.layer == "LEVEL"
                 resolved = self.vfs.resolve_relative_entry(src_entry, raw_ssc, in_level=in_level, allow_con_suffix=False)
                 if resolved is None:
-                    self.diagnostics.append(
-                        Diagnostic(
-                            "MISSING_SOUND_SCRIPT",
-                            "WARN",
-                            disp,
-                            line_no,
-                            f"Sound script '{raw_ssc}' not found in VFS (used by '{rec.name}').",
-                            src_entry.abs_path_str(),
-                            str(src_entry.rfa_path.resolve()) if src_entry.rfa_path else "",
-                            src_entry.rfa_member or "",
+                    if src_entry.layer in target_layer_set:
+                        self.diagnostics.append(
+                            Diagnostic(
+                                "MISSING_SOUND_SCRIPT",
+                                "WARN",
+                                disp,
+                                line_no,
+                                f"Sound script '{raw_ssc}' not found in VFS (used by '{rec.name}').",
+                                src_entry.abs_path_str(),
+                                str(src_entry.rfa_path.resolve()) if src_entry.rfa_path else "",
+                                src_entry.rfa_member or "",
+                            )
                         )
-                    )
                 else:
                     self._record_file_caller_entry(resolved, src_entry, line_no, "loadSoundScript")
 
@@ -4792,18 +4798,19 @@ class BF42Analyzer:
             in_level = src_entry.layer == "LEVEL"
             resolved = self.vfs.resolve_relative_entry(src_entry, raw_ssc, in_level=in_level, allow_con_suffix=False)
             if resolved is None:
-                self.diagnostics.append(
-                    Diagnostic(
-                        "MISSING_SOUND_SCRIPT",
-                        "WARN",
-                        disp,
-                        line_no,
-                        f"Environment sound script '{raw_ssc}' not found in VFS (EnvironmentSound.load).",
-                        src_entry.abs_path_str(),
-                        str(src_entry.rfa_path.resolve()) if src_entry.rfa_path else "",
-                        src_entry.rfa_member or "",
+                if src_entry.layer in target_layer_set:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "MISSING_SOUND_SCRIPT",
+                            "WARN",
+                            disp,
+                            line_no,
+                            f"Environment sound script '{raw_ssc}' not found in VFS (EnvironmentSound.load).",
+                            src_entry.abs_path_str(),
+                            str(src_entry.rfa_path.resolve()) if src_entry.rfa_path else "",
+                            src_entry.rfa_member or "",
+                        )
                     )
-                )
             else:
                 self._record_file_caller_entry(resolved, src_entry, line_no, "EnvironmentSound.load")
 
@@ -4815,9 +4822,10 @@ class BF42Analyzer:
                     continue
                 for mesh_ref, disp, line_no, abs_str, rfa_str, rfa_mem in rec.mesh_files:
                     if not self.vfs.has_mesh(mesh_ref):
-                        self.diagnostics.append(
-                            Diagnostic("MISSING_MESH", "WARN", disp, line_no, f"Mesh file '{mesh_ref}' not found in standardmesh/treemesh/aimeshes (used by GeometryTemplate '{rec.name}').", abs_str, rfa_str, rfa_mem)
-                        )
+                        if _in_target_layer(disp):
+                            self.diagnostics.append(
+                                Diagnostic("MISSING_MESH", "WARN", disp, line_no, f"Mesh file '{mesh_ref}' not found in standardmesh/treemesh/aimeshes (used by GeometryTemplate '{rec.name}').", abs_str, rfa_str, rfa_mem)
+                            )
                     else:
                         # Record caller for matching .rs shader file if present in VFS
                         stem = os.path.splitext(mesh_ref.replace("\\", "/").lstrip("/"))[0].lower()

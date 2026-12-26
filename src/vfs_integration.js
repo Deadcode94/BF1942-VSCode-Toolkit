@@ -3154,7 +3154,7 @@ function createVfsController(vscode, context) {
             if (!fileUri) continue;
 
             const key = fileUri.toString();
-            if (!byUri.has(key)) byUri.set(key, { uri: fileUri, list: [] });
+            if (!byUri.has(key)) byUri.set(key, { uri: fileUri, list: [], seen: new Set() });
 
             const lineIdx = Math.max(0, (d.line || 1) - 1);
             const range = new vscode.Range(lineIdx, 0, lineIdx, 200);
@@ -3162,10 +3162,17 @@ function createVfsController(vscode, context) {
             if (d.severity === "ERROR") sev = vscode.DiagnosticSeverity.Error;
             else if (d.severity === "INFO") sev = vscode.DiagnosticSeverity.Information;
 
-            const diag = new vscode.Diagnostic(range, d.message || d.code || "BF1942 issue", sev);
+            const msg = d.message || d.code || "BF1942 issue";
+            const code = d.code || "BF42";
+            const dedupKey = `${lineIdx}::${sev}::${code}::${msg}`;
+            const bucket = byUri.get(key);
+            if (bucket.seen.has(dedupKey)) continue;
+            bucket.seen.add(dedupKey);
+
+            const diag = new vscode.Diagnostic(range, msg, sev);
             diag.source = sourceLabel;
-            diag.code = d.code || "BF42";
-            byUri.get(key).list.push(diag);
+            diag.code = code;
+            bucket.list.push(diag);
         }
         return byUri;
     }
