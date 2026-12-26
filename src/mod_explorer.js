@@ -2092,10 +2092,16 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         })
         : { dispose: () => {} };
 
+    const subModFiles = typeof vfsCtrl.onDidChangeModFiles === "function"
+        ? vfsCtrl.onDidChangeModFiles(() => {
+            refresh(false);
+        })
+        : { dispose: () => {} };
+
     context.subscriptions.push(
         modBrowserView, activeLevelView, fileOutlineView,
         modChangeEmitter, activeLevelEmitter, outlineEmitter, diagDecoEmitter,
-        subExplorerDiagDeco, subDiagWatcher, subCtx, subActiveEd, subTextEdit,
+        subExplorerDiagDeco, subDiagWatcher, subCtx, subModFiles, subActiveEd, subTextEdit,
         subSelectTarget, subSelectLevel, subRefresh, subReveal, subJumpOutline,
         subActiveLevelCheck, subActiveLevelFilter, subActiveLevelOpenVfs, subActiveLevelRevealFolder, subActiveLevelOpenAudit,
         subExplorerFilterLevel, subExplorerFilterTarget, subExplorerOpenAudit, subOpenNodeVfs, subInspectArchiveLayer, subCheckNode, subRevealFolder

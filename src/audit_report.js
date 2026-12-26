@@ -69,6 +69,15 @@ function prepareAuditViewData(report) {
                 : []
         }
         : null;
+    const rawFresh = report && report.freshness && typeof report.freshness === "object" ? report.freshness : null;
+    const freshness = rawFresh
+        ? {
+            isStale: Boolean(rawFresh.isStale),
+            changedCount: Number(rawFresh.changedCount) || 0,
+            samplePaths: Array.isArray(rawFresh.samplePaths) ? rawFresh.samplePaths.map((s) => String(s || "")).filter(Boolean) : [],
+            savedAt: Number(rawFresh.savedAt) || 0
+        }
+        : null;
     return {
         auditKind,
         mod: String((report && report.mod) || "bf1942"),
@@ -83,6 +92,7 @@ function prepareAuditViewData(report) {
         totalErrors: Number(report && report.total_errors) || 0,
         totalWarnings: Number(report && report.total_warnings) || 0,
         scope,
+        freshness,
         depGraph,
         levels
     };
@@ -238,6 +248,64 @@ function buildAuditReportHtml(report) {
     .stat-val { font-size: 18px; font-weight: 600; margin-top: 2px; }
     .stat-err { color: var(--vscode-errorForeground, #f14c4c); }
     .stat-warn { color: var(--vscode-editorWarning-foreground, #cca700); }
+    .fresh-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 1px 8px;
+        border-radius: 10px;
+        font-size: 11px;
+        font-weight: 600;
+    }
+    .fresh-pill-ok {
+        background: rgba(63, 185, 80, 0.16);
+        color: var(--vscode-testing-iconPassed, #3fb950);
+        border: 1px solid rgba(63, 185, 80, 0.45);
+    }
+    .fresh-pill-stale {
+        background: rgba(204, 167, 0, 0.18);
+        color: var(--vscode-editorWarning-foreground, #cca700);
+        border: 1px solid rgba(204, 167, 0, 0.55);
+    }
+    .stale-banner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 12px;
+        margin-bottom: 12px;
+        border-radius: 4px;
+        background: rgba(204, 167, 0, 0.14);
+        border: 1px solid var(--vscode-editorWarning-foreground, #cca700);
+        font-size: 12px;
+    }
+    .stale-banner-left {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+    }
+    .stale-title {
+        font-weight: 600;
+        color: var(--vscode-editorWarning-foreground, #cca700);
+    }
+    .stale-files {
+        font-family: var(--vscode-editor-font-family, monospace);
+        font-size: 11px;
+        color: var(--vscode-descriptionForeground);
+    }
+    .btn-revalidate {
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+        border-color: var(--vscode-button-background);
+        font-weight: 600;
+        flex: 0 0 auto;
+    }
+    .btn-revalidate:hover {
+        background: var(--vscode-button-hoverBackground, var(--vscode-button-background));
+    }
     .scope-banner {
         display: flex;
         flex-wrap: wrap;
@@ -713,16 +781,20 @@ function buildAuditReportHtml(report) {
             <div class="meta">
                 <span>Mode: <strong>${escapeHtml(viewData.modeLabel)}</strong></span>
                 <span>Source: <code>${escapeHtml(viewData.source)}</code></span>
+                <span id="freshness-pill"></span>
             </div>
         </div>
         <div class="actions">
-            <button id="btn-problems" title="Pin currently filtered findings into VS Code's Problems panel (persists as you click through files and updates live on save)">Send Filtered to Problems</button>
+            <button id="btn-revalidate" title="Re-validate entire mod and refresh this Audit Report in-place">Re-validate</button>
+            <button id="btn-problems" title="Pin currently filtered findings into VS Code's Problems panel">Send Filtered to Problems</button>
             <button id="btn-clear-problems" title="Clear pinned BF1942 Audit findings from the Problems panel">Clear Audit Problems</button>
             <button id="btn-expand">Expand All</button>
             <button id="btn-collapse">Collapse All</button>
             <button id="btn-md" title="Open this report as a Markdown document">Open as Markdown</button>
         </div>
     </div>
+
+    <div id="stale-banner-host"></div>
 
     ${scopeBannerHtml}
 
@@ -924,6 +996,8 @@ function buildAuditReportHtml(report) {
         } else if (m.type === "restoreScroll") {
             isPanelHidden = false;
             restoreScroll();
+        } else if (m.type === "freshnessUpdate") {
+            renderFreshnessUi(m.freshness || null);
         }
     });
     vscode.postMessage({ type: "ready" });
@@ -967,6 +1041,48 @@ function buildAuditReportHtml(report) {
             .replace(/</g, "&lt;")
             .replace(/>/g, "&gt;")
             .replace(/"/g, "&quot;");
+    }
+
+    function renderFreshnessUi(fresh) {
+        const pillHost = document.getElementById("freshness-pill");
+        const bannerHost = document.getElementById("stale-banner-host");
+        if (!fresh) {
+            if (pillHost) pillHost.innerHTML = "";
+            if (bannerHost) bannerHost.innerHTML = "";
+            return;
+        }
+        if (fresh.isStale) {
+            const cnt = Number(fresh.changedCount) || 0;
+            const samples = Array.isArray(fresh.samplePaths) ? fresh.samplePaths : [];
+            const preview = samples.slice(0, 3).join(", ") + (samples.length > 3 ? (" +" + (samples.length - 3) + " more") : "");
+            const fullTip = samples.length > 0 ? ("Changed files:\\n" + samples.join("\\n")) : "Mod files changed since this audit";
+            if (pillHost) {
+                pillHost.innerHTML = '<span class="fresh-pill fresh-pill-stale" title="' + esc(fullTip) + '">&#9679; Out of date' + (cnt > 0 ? (' (' + cnt + ')') : '') + '</span>';
+            }
+            if (bannerHost) {
+                const countLabel = cnt > 0 ? (cnt + (cnt === 1 ? " file changed" : " files changed")) : "Mod files changed";
+                bannerHost.innerHTML =
+                    '<div class="stale-banner" title="' + esc(fullTip) + '">' +
+                        '<div class="stale-banner-left">' +
+                            '<span class="stale-title">Out of date &mdash; ' + esc(countLabel) + ' since this audit</span>' +
+                            (preview ? ('<span class="stale-files">' + esc(preview) + '</span>') : '') +
+                        '</div>' +
+                        '<button type="button" id="btn-stale-revalidate" class="btn-revalidate">Re-validate Mod</button>' +
+                    '</div>';
+                const revalBtn = document.getElementById("btn-stale-revalidate");
+                if (revalBtn) {
+                    revalBtn.addEventListener("click", () => {
+                        vscode.postMessage({ type: "revalidateMod" });
+                    });
+                }
+            }
+        } else {
+            const timeText = fresh.savedAt ? (" (saved " + new Date(fresh.savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + ")") : "";
+            if (pillHost) {
+                pillHost.innerHTML = '<span class="fresh-pill fresh-pill-ok" title="Matches all files currently on disk' + esc(timeText) + '">&#9679; Up to date</span>';
+            }
+            if (bannerHost) bannerHost.innerHTML = "";
+        }
     }
 
     function renderExtFilterBar() {
@@ -1582,6 +1698,12 @@ function buildAuditReportHtml(report) {
         });
     }
 
+    const revalHeaderBtn = document.getElementById("btn-revalidate");
+    if (revalHeaderBtn) {
+        revalHeaderBtn.addEventListener("click", () => {
+            vscode.postMessage({ type: "revalidateMod" });
+        });
+    }
     document.getElementById("btn-problems").addEventListener("click", () => {
         const filteredAll = [];
         for (const lvl of DATA.levels) {
@@ -1605,6 +1727,7 @@ function buildAuditReportHtml(report) {
     });
 
     syncFilterChips();
+    renderFreshnessUi(DATA.freshness || null);
     renderDeps();
     renderExtFilterBar();
     renderCodeFilterBar();
@@ -1655,6 +1778,8 @@ function attachAuditReportPanel(vscode, panel, report, callbacks) {
             await callbacks.applyAuditScope(msg.scope || null);
         } else if (msg.type === "scopeToGroup" && callbacks && typeof callbacks.scopeToGroup === "function") {
             await callbacks.scopeToGroup(msg);
+        } else if (msg.type === "revalidateMod" && callbacks && typeof callbacks.revalidateMod === "function") {
+            await callbacks.revalidateMod();
         } else if (msg.type === "exportMarkdown" && callbacks && typeof callbacks.exportMarkdown === "function") {
             await callbacks.exportMarkdown();
         }

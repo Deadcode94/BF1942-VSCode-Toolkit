@@ -2,7 +2,7 @@
     "name": "bf1942-toolkit",
     "displayName": "Battlefield 1942 Toolkit",
     "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts, sound scripts, and shaders.",
-    "version": "0.10.6",
+    "version": "0.10.7",
     "publisher": "local-dev",
     "license": "MIT",
     "engines": {

@@ -4,6 +4,15 @@ const cp = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { showAuditReportPanel, attachAuditReportPanel } = require("./audit_report");
+const {
+    isIgnoredModWatchPath,
+    buildSnapshotKey,
+    computeModFingerprint,
+    diffModFingerprints,
+    saveAuditSnapshot,
+    loadAuditSnapshot,
+    deleteAuditSnapshot
+} = require("./audit_snapshot");
 const { createConfigPanelController } = require("./config_panel");
 const { createMediaPreviewController } = require("./media_preview");
 const { createSymbolsBrowserController } = require("./symbols_browser");
@@ -2246,6 +2255,8 @@ function createVfsController(vscode, context) {
     statusBarItem.command = "bf1942.selectMod";
 
     const cacheDir = path.join(context.globalStorageUri.fsPath, "cache");
+    const auditSnapshotDir = path.join(context.globalStorageUri.fsPath, "audit-snapshots");
+    const modFilesChangeEmitter = new vscode.EventEmitter();
     const toolPath = path.join(context.extensionPath, "Scripts", "tools", "bf42_tool.py");
     const localFallback = loadLocalPathsFallback(context.extensionPath);
     let packerHooks = null;
@@ -2267,6 +2278,15 @@ function createVfsController(vscode, context) {
         allModDiagnostics: null,
         lastModAuditPayload: null,
         activeAuditPanel: null,
+        activeAuditScope: null,
+        auditSnapshotKey: "",
+        auditSnapshotSavedAt: 0,
+        auditSnapshotFingerprint: null,
+        modStaleFilesMap: new Map(), // lowRelPath -> displayString
+        modWatcher: null,
+        modWatcherRoot: "",
+        modWatchStructTimer: null,
+        modWatchStaleTimer: null,
         problemsScope: null, // null = all mod problems | { levelName, levelDir, modName }
         modValidationStale: false,
         isBusy: false,
@@ -2488,14 +2508,177 @@ function createVfsController(vscode, context) {
         Promise.resolve(context.globalState.update("bf1942.lastSession", snapshot)).catch(() => {});
     }
 
+    function getCurrentSnapshotKeyObj() {
+        const cfg = getEffectiveConfig();
+        return buildSnapshotKey({
+            modName: state.activeMod || "bf1942",
+            modRoot: state.currentModRoot || null,
+            gameInstallPath: cfg.gameInstallPath || ""
+        });
+    }
+
+    function getAuditFreshnessSummary() {
+        if (!state.lastModAuditPayload) return null;
+        const samples = Array.from(state.modStaleFilesMap.values());
+        return {
+            isStale: Boolean(state.modValidationStale),
+            changedCount: samples.length,
+            samplePaths: samples.slice(0, 20),
+            savedAt: state.auditSnapshotSavedAt || 0
+        };
+    }
+
+    function pushFreshnessToOpenAuditPanel() {
+        if (!state.activeAuditPanel) return;
+        try {
+            state.activeAuditPanel.webview.postMessage({
+                type: "freshnessUpdate",
+                freshness: getAuditFreshnessSummary()
+            });
+        } catch (_e) {
+            // panel may be disposed
+        }
+    }
+
+    function markModFileChanged(absOrRelPath, prefix = "") {
+        if (!state.lastModAuditPayload) return;
+        let rel = String(absOrRelPath || "");
+        if (state.currentModRoot && path.isAbsolute(rel)) {
+            rel = path.relative(state.currentModRoot, rel);
+        }
+        rel = rel.replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!rel || isIgnoredModWatchPath(rel)) return;
+        const key = rel.toLowerCase();
+        state.modStaleFilesMap.set(key, prefix ? `${prefix}${rel}` : rel);
+        state.modValidationStale = true;
+        if (state.modWatchStaleTimer) clearTimeout(state.modWatchStaleTimer);
+        state.modWatchStaleTimer = setTimeout(() => {
+            state.modWatchStaleTimer = null;
+            pushFreshnessToOpenAuditPanel();
+            updateStatusBar();
+        }, 120);
+    }
+
+    function disposeModFileWatcher() {
+        if (state.modWatcher) {
+            try { state.modWatcher.dispose(); } catch (_e) { /* ignore */ }
+            state.modWatcher = null;
+        }
+        state.modWatcherRoot = "";
+    }
+
+    function syncModFileWatcher() {
+        const wantedRoot = (state.currentModRoot && fs.existsSync(state.currentModRoot))
+            ? path.resolve(state.currentModRoot)
+            : "";
+        if (wantedRoot.toLowerCase() === String(state.modWatcherRoot || "").toLowerCase()) {
+            return;
+        }
+        disposeModFileWatcher();
+        if (!wantedRoot || !vscode.workspace || typeof vscode.workspace.createFileSystemWatcher !== "function") {
+            return;
+        }
+        try {
+            const pattern = new vscode.RelativePattern(wantedRoot, "**/*");
+            const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+            const scheduleStructRefresh = () => {
+                if (state.modWatchStructTimer) clearTimeout(state.modWatchStructTimer);
+                state.modWatchStructTimer = setTimeout(() => {
+                    state.modWatchStructTimer = null;
+                    modFilesChangeEmitter.fire({ kind: "structure" });
+                }, 250);
+            };
+            const handleEvent = (uri, kind) => {
+                if (!uri || uri.scheme !== "file" || !uri.fsPath) return;
+                const rel = path.relative(wantedRoot, uri.fsPath).replace(/\\/g, "/");
+                if (!rel || rel.startsWith("..") || isIgnoredModWatchPath(rel)) return;
+                if (kind === "create") {
+                    markModFileChanged(rel, "+ ");
+                    scheduleStructRefresh();
+                } else if (kind === "delete") {
+                    markModFileChanged(rel, "- ");
+                    // Clean up any stale diagnostics pointing directly at the deleted file URI
+                    try {
+                        diagnosticCollection.delete(uri);
+                        auditDiagnosticCollection.delete(uri);
+                    } catch (_e) { /* ignore */ }
+                    scheduleStructRefresh();
+                } else if (kind === "change") {
+                    markModFileChanged(rel, "");
+                }
+            };
+            watcher.onDidCreate((u) => handleEvent(u, "create"));
+            watcher.onDidDelete((u) => handleEvent(u, "delete"));
+            watcher.onDidChange((u) => handleEvent(u, "change"));
+            state.modWatcher = watcher;
+            state.modWatcherRoot = wantedRoot;
+        } catch (_err) {
+            // ignore watcher setup error on unsupported roots
+        }
+    }
+
+    function restoreSavedAuditSnapshotForActiveMod() {
+        if (!state.initialized) return;
+        const keyObj = getCurrentSnapshotKeyObj();
+        if (state.auditSnapshotKey === keyObj.sig) return;
+
+        const saved = loadAuditSnapshot(auditSnapshotDir, keyObj);
+        if (saved && saved.payload) {
+            const currentFp = computeModFingerprint(keyObj);
+            const diff = diffModFingerprints(saved.fingerprint, currentFp);
+            const allDiags = [];
+            for (const r of (saved.payload.results || [])) {
+                if (Array.isArray(r.diagnostics)) {
+                    for (const d of r.diagnostics) allDiags.push(d);
+                }
+            }
+            state.lastModAuditPayload = saved.payload;
+            state.auditSnapshotKey = keyObj.sig;
+            state.auditSnapshotSavedAt = Number(saved.savedAt) || 0;
+            state.auditSnapshotFingerprint = saved.fingerprint || null;
+            state.modStaleFilesMap = new Map();
+            for (const p of diff.samplePaths) {
+                const cleanKey = p.replace(/^[+-]\s+/, "").toLowerCase();
+                state.modStaleFilesMap.set(cleanKey, p);
+            }
+            state.modValidationStale = diff.isStale;
+            applyAuditDiagnosticList(allDiags, { preserveStale: true });
+            outputChannel.appendLine(
+                `[BF1942] Restored AuditSnapshot for '${keyObj.modName}' (${allDiags.length} finding(s), ${diff.isStale ? `out of date: ${diff.changedCount} changed` : "up to date"})`
+            );
+            pushFreshnessToOpenAuditPanel();
+            return;
+        }
+
+        // Switched to another mod with no saved snapshot: clear in-memory pinned problems
+        // without deleting the previous mod's persisted snapshot on disk.
+        if (state.auditSnapshotKey && state.auditSnapshotKey !== keyObj.sig) {
+            auditDiagnosticCollection.clear();
+            state.allModDiagnostics = null;
+            state.lastModAuditPayload = null;
+            state.activeAuditScope = null;
+            state.problemsScope = null;
+            state.hasAuditProblems = false;
+            state.modValidationStale = false;
+            state.modStaleFilesMap = new Map();
+            state.auditSnapshotSavedAt = 0;
+            state.auditSnapshotFingerprint = null;
+            state.auditSnapshotKey = keyObj.sig;
+            syncAuditProblemsContext();
+        }
+    }
+
     function notifyContextIfChanged() {
         const cfg = getEffectiveConfig();
         const scopeTag = state.problemsScope ? `${state.problemsScope.key || state.problemsScope.levelName || ""}` : "";
-        const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${state.currentLevelDir || ""}::${state.currentLevelName || ""}::${state.currentLevelRfa || ""}::${cfg.gameInstallPath || ""}::${state.modValidationStale ? "1" : "0"}::${scopeTag}`;
+        const staleCount = state.modStaleFilesMap ? state.modStaleFilesMap.size : 0;
+        const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${state.currentLevelDir || ""}::${state.currentLevelName || ""}::${state.currentLevelRfa || ""}::${cfg.gameInstallPath || ""}::${state.modValidationStale ? `1:${staleCount}` : "0"}::${scopeTag}`;
         if (sig !== lastEmittedContextSig) {
             lastEmittedContextSig = sig;
             if (state.initialized) {
                 persistLastSession();
+                syncModFileWatcher();
+                restoreSavedAuditSnapshotForActiveMod();
             }
             contextChangeEmitter.fire();
         }
@@ -2540,7 +2723,10 @@ function createVfsController(vscode, context) {
         } else if (state.currentLevelName) {
             envLabel = `${state.activeMod} · ${state.currentLevelName}`;
         }
-        statusBarItem.text = `$(layers) BF1942: ${envLabel}${badge}${state.problemsScope ? ` $(filter)${state.problemsScope.label || state.problemsScope.levelName || ""}` : ""}`;
+        const staleTag = (state.lastModAuditPayload && state.modValidationStale)
+            ? ` · stale${state.modStaleFilesMap.size > 0 ? ` (${state.modStaleFilesMap.size})` : ""}`
+            : "";
+        statusBarItem.text = `$(layers) BF1942: ${envLabel}${badge}${staleTag}${state.problemsScope ? ` $(filter)${state.problemsScope.label || state.problemsScope.levelName || ""}` : ""}`;
         const storageSum = packerHooks && typeof packerHooks.getStorageStatusSummary === "function"
             ? packerHooks.getStorageStatusSummary()
             : null;
@@ -2552,16 +2738,23 @@ function createVfsController(vscode, context) {
         const summaryTip = state.lastSummary
             ? `Last Check: ${state.lastSummary.errors || 0} error(s), ${state.lastSummary.warnings || 0} warning(s)${state.lastSummary.infos ? `, ${state.lastSummary.infos} info` : ""}`
             : null;
+        const staleSamples = Array.from(state.modStaleFilesMap.values());
+        const stalePreview = staleSamples.length > 0
+            ? ` (${staleSamples.slice(0, 4).join(", ")}${staleSamples.length > 4 ? ` +${staleSamples.length - 4} more` : ""})`
+            : "";
+        const auditTip = state.lastModAuditPayload
+            ? (state.modValidationStale
+                ? `Audit Snapshot: Out of date — ${staleSamples.length || "mod"} file(s) changed${stalePreview}. Click to Re-validate Mod.`
+                : `Audit Snapshot: Up to date (${state.allModDiagnostics ? state.allModDiagnostics.length : 0} finding(s))`)
+            : (state.hasAuditProblems
+                ? "Pinned Mod / Audit Problems: Active (run 'BF1942: Clear Audit Problems' to dismiss)"
+                : null);
         const tipLines = [
             `Active Mod: ${state.activeMod}`,
             state.currentModRoot ? `Unpacked Mod Root: ${state.currentModRoot}` : null,
             state.currentLevelName ? `Active Level: ${state.currentLevelName}` : (state.currentModRoot ? "Editing Mod Objects / Game Scripts" : "Standalone Script Mode"),
             summaryTip,
-            state.hasAuditProblems
-                ? (state.modValidationStale
-                    ? "Mod Validation: Shared file edited — click Validate Entire Mod to refresh all dependent levels"
-                    : "Pinned Mod / Audit Problems: Active (run 'BF1942: Clear Audit Problems' to dismiss)")
-                : null,
+            auditTip,
             backupTip,
             getWorkspaceDevEnvOverride() ? "Dev Environment: Manual Override" : "Dev Environment: Auto-Detected",
             "Click for BF1942 Quick Actions, Mod Switcher & Settings"
@@ -2877,21 +3070,32 @@ function createVfsController(vscode, context) {
         if (!options.keepScope) {
             state.problemsScope = null;
         }
-        state.modValidationStale = false;
+        if (!options.preserveStale) {
+            state.modValidationStale = false;
+            state.modStaleFilesMap = new Map();
+        }
         const res = renderAuditCollectionFromState();
         return res.fileCount;
     }
 
     function clearAuditProblemsCommand() {
+        const keyObj = getCurrentSnapshotKeyObj();
+        deleteAuditSnapshot(auditSnapshotDir, keyObj);
         auditDiagnosticCollection.clear();
         state.allModDiagnostics = null;
         state.lastModAuditPayload = null;
+        state.activeAuditScope = null;
+        state.auditSnapshotKey = "";
+        state.auditSnapshotSavedAt = 0;
+        state.auditSnapshotFingerprint = null;
+        state.modStaleFilesMap = new Map();
         state.problemsScope = null;
         state.hasAuditProblems = false;
         state.modValidationStale = false;
         syncAuditProblemsContext();
         updateStatusBar();
-        vscode.window.showInformationMessage("BF1942: Cleared pinned Audit Problems.");
+        pushFreshnessToOpenAuditPanel();
+        vscode.window.showInformationMessage("BF1942: Cleared pinned Audit Problems and saved Audit Snapshot.");
     }
 
     function clearProblemsScopeCommand() {
@@ -3219,11 +3423,15 @@ function createVfsController(vscode, context) {
         });
     }
 
-    function presentAuditReport(payload, explicitPanel = null) {
+    function presentAuditReport(payload, explicitPanel = null, scopeObj = null) {
+        const payloadWithFreshness = Object.assign({}, payload, {
+            freshness: getAuditFreshnessSummary()
+        });
+        state.activeAuditScope = scopeObj || (payload && payload.scope ? state.activeAuditScope : null);
         const targetPanel = explicitPanel || state.activeAuditPanel;
         if (targetPanel) {
             try {
-                attachAuditReportPanel(vscode, targetPanel, payload, makeAuditReportCallbacks(payload, targetPanel));
+                attachAuditReportPanel(vscode, targetPanel, payloadWithFreshness, makeAuditReportCallbacks(payloadWithFreshness, targetPanel));
                 targetPanel.reveal(vscode.ViewColumn.Active);
                 return targetPanel;
             } catch (err) {
@@ -3233,7 +3441,7 @@ function createVfsController(vscode, context) {
                 }
             }
         }
-        const panel = showAuditReportPanel(vscode, payload, (p) => makeAuditReportCallbacks(payload, p));
+        const panel = showAuditReportPanel(vscode, payloadWithFreshness, (p) => makeAuditReportCallbacks(payloadWithFreshness, p));
         state.activeAuditPanel = panel;
         panel.onDidDispose(() => {
             if (state.activeAuditPanel === panel) {
@@ -3279,10 +3487,11 @@ function createVfsController(vscode, context) {
             return;
         }
 
-        const reportToShow = resolved && typeof resolved === "object"
+        const isScopedTarget = Boolean(resolved && typeof resolved === "object");
+        const reportToShow = isScopedTarget
             ? buildScopedAuditPayload(basePayload, resolved)
             : basePayload;
-        presentAuditReport(reportToShow);
+        presentAuditReport(reportToShow, null, isScopedTarget ? resolved : null);
     }
 
     async function filterProblemsToLevelCommand(explicitScope = null) {
@@ -3400,87 +3609,16 @@ function createVfsController(vscode, context) {
     function applyDiagnosticsFromPayload(payload, options = {}) {
         const diags = Array.isArray(payload.diagnostics) ? payload.diagnostics : [];
         if (options.fromSave && state.hasAuditProblems) {
-            const freshByUri = buildDiagnosticsByUri(diags, "BF1942 Audit");
+            // Keep the canonical mod AuditSnapshot intact (no silent drift between Problems and Audit Report).
+            // Clear stale pinned audit squigglies only on the actively edited/saved file so live diagnostics
+            // take over cleanly, and mark the mod snapshot out-of-date for deterministic Re-validation.
             const savedUri = options.savedDocUri || null;
-            const curLevelNorm = state.currentLevelDir
-                ? path.resolve(state.currentLevelDir).toLowerCase() + path.sep
-                : "";
-            const savedInLevel = Boolean(
-                curLevelNorm &&
-                savedUri &&
-                savedUri.scheme === "file" &&
-                path.resolve(savedUri.fsPath).toLowerCase().startsWith(curLevelNorm)
-            );
-
-            // Also keep cached allModDiagnostics in sync so Mod Browser rollups & level filtering stay accurate
-            if (Array.isArray(state.allModDiagnostics)) {
-                if (savedInLevel) {
-                    const lvlScope = { levelDir: state.currentLevelDir, levelName: state.currentLevelName || path.basename(state.currentLevelDir) };
-                    state.allModDiagnostics = state.allModDiagnostics
-                        .filter((d) => !diagnosticMatchesLevelScope(d, lvlScope))
-                        .concat(diags);
-                } else if (savedUri && savedUri.scheme === "file") {
-                    const savedNorm = path.resolve(savedUri.fsPath).toLowerCase();
-                    const freshForSaved = diags.filter((d) => {
-                        const a = String(d.abs_path || d.absPath || "");
-                        return a && path.resolve(a).toLowerCase() === savedNorm;
-                    });
-                    state.allModDiagnostics = state.allModDiagnostics
-                        .filter((d) => {
-                            const a = String(d.abs_path || d.absPath || "");
-                            return !a || path.resolve(a).toLowerCase() !== savedNorm;
-                        })
-                        .concat(freshForSaved);
-                    if (state.currentModRoot) {
-                        state.modValidationStale = true;
-                    }
-                }
-                renderAuditCollectionFromState();
-                applyDiagnosticList(diags, { bypassScope: Boolean(options.bypassScope) });
-                return;
+            if (savedUri && savedUri.scheme === "file") {
+                auditDiagnosticCollection.delete(savedUri);
+                markModFileChanged(savedUri.fsPath, "");
             }
-
-            if (savedInLevel) {
-                const toDelete = [];
-                auditDiagnosticCollection.forEach((u) => {
-                    if (u.scheme === "file" && path.resolve(u.fsPath).toLowerCase().startsWith(curLevelNorm)) {
-                        toDelete.push(u);
-                    }
-                });
-                for (const u of toDelete) {
-                    auditDiagnosticCollection.delete(u);
-                }
-                for (const { uri, list } of freshByUri.values()) {
-                    if (uri.scheme === "file" && path.resolve(uri.fsPath).toLowerCase().startsWith(curLevelNorm)) {
-                        auditDiagnosticCollection.set(uri, list);
-                    } else if (hasDiagnosticsForUri(auditDiagnosticCollection, uri)) {
-                        auditDiagnosticCollection.set(uri, list);
-                    }
-                }
-            } else {
-                if (savedUri && hasDiagnosticsForUri(auditDiagnosticCollection, savedUri)) {
-                    const hit = freshByUri.get(savedUri.toString());
-                    if (hit && hit.list.length > 0) {
-                        auditDiagnosticCollection.set(savedUri, hit.list);
-                    } else {
-                        auditDiagnosticCollection.delete(savedUri);
-                    }
-                }
-                for (const { uri, list } of freshByUri.values()) {
-                    if (hasDiagnosticsForUri(auditDiagnosticCollection, uri)) {
-                        auditDiagnosticCollection.set(uri, list);
-                    }
-                }
-                if (savedUri && savedUri.scheme === "file" && state.currentModRoot) {
-                    state.modValidationStale = true;
-                }
-            }
-            let remaining = 0;
-            auditDiagnosticCollection.forEach(() => { remaining++; });
-            state.hasAuditProblems = remaining > 0;
-            if (!state.hasAuditProblems) state.modValidationStale = false;
-            syncAuditProblemsContext();
-            updateStatusBar();
+            applyDiagnosticList(diags, { bypassScope: true });
+            return;
         }
         applyDiagnosticList(diags, { bypassScope: Boolean(options.bypassScope) });
     }
@@ -3807,15 +3945,25 @@ function createVfsController(vscode, context) {
                 action: "quick-diff-level"
             });
         }
-        if (state.hasAuditProblems) {
+        if (state.lastModAuditPayload && state.modValidationStale) {
+            const cnt = state.modStaleFilesMap.size;
+            items.push({
+                label: `$(sync) Re-validate Entire Mod (${cnt > 0 ? `${cnt} file(s) changed` : "out of date"})`,
+                description: "Refresh Audit Report, Problems & Sidebar badges atomically",
+                action: "quick-revalidate-mod"
+            });
+        }
+        if (state.hasAuditProblems || state.lastModAuditPayload) {
             items.push({
                 label: "$(checklist) Open Mod Audit Report",
-                description: "Inspect cached mod findings with file-type & issue filters (0ms)",
+                description: state.modValidationStale
+                    ? "Inspect cached snapshot (out of date — Re-validate inside)"
+                    : "Inspect up-to-date mod findings with file-type & issue filters (0ms)",
                 action: "quick-open-audit"
             });
             items.push({
                 label: "$(clear-all) Clear Audit Problems",
-                description: "Dismiss pinned audit findings from Problems panel",
+                description: "Dismiss pinned audit findings & saved snapshot",
                 action: "quick-clear-audit"
             });
         }
@@ -3889,6 +4037,10 @@ function createVfsController(vscode, context) {
         }
         if (chosen.action === "quick-diff-level") {
             await vscode.commands.executeCommand("bf1942.diffLevel");
+            return;
+        }
+        if (chosen.action === "quick-revalidate-mod") {
+            await validateModCommand({ autoOpenAudit: Boolean(state.activeAuditPanel), initialTarget: state.activeAuditScope });
             return;
         }
         if (chosen.action === "quick-open-audit") {
@@ -6135,10 +6287,21 @@ function createVfsController(vscode, context) {
         );
 
         if (auditPayload) {
-            if (auditPayload.audit_kind === "full-mod" || !state.lastModAuditPayload) {
+            if (auditPayload.audit_kind === "full-mod") {
+                const keyObj = getCurrentSnapshotKeyObj();
+                const fp = computeModFingerprint(keyObj);
+                state.lastModAuditPayload = auditPayload;
+                state.auditSnapshotKey = keyObj.sig;
+                state.auditSnapshotSavedAt = Date.now();
+                state.auditSnapshotFingerprint = fp;
+                state.modValidationStale = false;
+                state.modStaleFilesMap = new Map();
+                saveAuditSnapshot(auditSnapshotDir, keyObj, auditPayload, fp);
+                updateStatusBar();
+            } else if (!state.lastModAuditPayload) {
                 state.lastModAuditPayload = auditPayload;
             }
-            presentAuditReport(auditPayload);
+            presentAuditReport(auditPayload, null, null);
         }
     }
 
@@ -6273,8 +6436,20 @@ function createVfsController(vscode, context) {
                         for (const d of r.diagnostics) allDiags.push(d);
                     }
                 }
-                const fileCount = applyAuditDiagnosticList(allDiags);
+                const keyObj = buildSnapshotKey({
+                    modName: chosenMod,
+                    modRoot: chosenModRoot,
+                    gameInstallPath: cfg.gameInstallPath || ""
+                });
+                const fp = computeModFingerprint(keyObj);
                 state.lastModAuditPayload = payload;
+                state.auditSnapshotKey = keyObj.sig;
+                state.auditSnapshotSavedAt = Date.now();
+                state.auditSnapshotFingerprint = fp;
+                state.modValidationStale = false;
+                state.modStaleFilesMap = new Map();
+                saveAuditSnapshot(auditSnapshotDir, keyObj, payload, fp);
+                const fileCount = applyAuditDiagnosticList(allDiags);
                 const errCount = Number(payload.total_errors) || 0;
                 const warnCount = Number(payload.total_warnings) || 0;
                 const scriptsScanned = Number(payload.scripts_scanned) || 0;
@@ -6299,10 +6474,11 @@ function createVfsController(vscode, context) {
 
         if (completed) {
             const { payload, fileCount, errCount, warnCount, scriptsScanned, totalLevels, topCodes } = completed;
-            if (autoOpenAudit) {
-                const reportToShow = initialTarget ? buildScopedAuditPayload(payload, initialTarget) : payload;
-                presentAuditReport(reportToShow);
-                return;
+            if (autoOpenAudit || state.activeAuditPanel) {
+                const scopeToKeep = initialTarget || state.activeAuditScope || null;
+                const reportToShow = scopeToKeep ? buildScopedAuditPayload(payload, scopeToKeep) : payload;
+                presentAuditReport(reportToShow, state.activeAuditPanel, scopeToKeep);
+                if (autoOpenAudit) return;
             }
             const hasFindings = (errCount + warnCount) > 0 || fileCount > 0;
             const topSuffix = topCodes.length > 0 ? ` — Top: ${topCodes.join(", ")}` : "";
@@ -6686,7 +6862,7 @@ function createVfsController(vscode, context) {
                 const target = resolveAuditGroupTarget(nav, full);
                 if (!target || !target.scope) return;
                 const scoped = buildScopedAuditPayload(full, target.scope);
-                presentAuditReport(scoped, panel);
+                presentAuditReport(scoped, panel, target.scope);
             },
             applyAuditScope: async (scopeObj) => {
                 const full = state.lastModAuditPayload || buildFallbackAuditPayloadFromState();
@@ -6695,10 +6871,16 @@ function createVfsController(vscode, context) {
                     return;
                 }
                 if (!scopeObj) {
-                    presentAuditReport(full, panel);
+                    presentAuditReport(full, panel, null);
                 } else {
-                    presentAuditReport(buildScopedAuditPayload(full, scopeObj), panel);
+                    presentAuditReport(buildScopedAuditPayload(full, scopeObj), panel, scopeObj);
                 }
+            },
+            revalidateMod: async () => {
+                await validateModCommand({
+                    autoOpenAudit: true,
+                    initialTarget: state.activeAuditScope || null
+                });
             },
             sendToProblems: async (diags) => {
                 const list = Array.isArray(diags) ? diags : [];
@@ -6732,7 +6914,7 @@ function createVfsController(vscode, context) {
             clearAuditScope: async () => {
                 const full = state.lastModAuditPayload || buildFallbackAuditPayloadFromState();
                 if (full) {
-                    presentAuditReport(full, panel);
+                    presentAuditReport(full, panel, null);
                 } else {
                     vscode.window.showInformationMessage("BF1942: Re-run 'Validate Entire Mod' to load the full mod report after a reload.");
                 }
@@ -8218,7 +8400,8 @@ function createVfsController(vscode, context) {
     }
 
     context.subscriptions.push(
-        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter,
+        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter, modFilesChangeEmitter,
+        { dispose: disposeModFileWatcher },
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
@@ -8302,6 +8485,7 @@ function createVfsController(vscode, context) {
 
     return {
         onDidChangeContext: contextChangeEmitter.event,
+        onDidChangeModFiles: modFilesChangeEmitter.event,
         isModValidationStale: () => Boolean(state.modValidationStale),
         getCurrentLevelName: () => state.currentLevelName,
         getCurrentLevelRfa: () => state.currentLevelRfa,

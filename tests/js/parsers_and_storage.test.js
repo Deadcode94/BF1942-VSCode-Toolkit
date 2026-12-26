@@ -475,4 +475,138 @@ describe("audit_report webview HTML & scope/file-type filters", () => {
         assert.doesNotThrow(() => attachAuditReportPanel(fakeVscode, frozenPanel, sampleReport, {}));
         assert.equal(disposedCount, 2, "previous message + viewState disposables must be disposed on re-attach");
     });
+
+    it("renders Up-to-Date and Out-of-Date freshness banners and handles live freshnessUpdate messages", () => {
+        const vm = require("vm");
+        const report = {
+            audit_kind: "full-mod",
+            mod: "GCMod",
+            source: "C:/mods/GCMod",
+            mode: "all",
+            total_errors: 0,
+            total_warnings: 0,
+            freshness: {
+                isStale: true,
+                changedCount: 2,
+                samplePaths: ["objects/Vehicles/Air/alpha/Objects.con", "+ animations/AnimationsTL-21.con"],
+                savedAt: Date.now()
+            },
+            results: []
+        };
+        const html = buildAuditReportHtml(report);
+        assert.match(html, /id="freshness-pill"/);
+        assert.match(html, /id="stale-banner-host"/);
+        assert.match(html, /id="btn-revalidate"/);
+
+        const scriptMatch = html.match(/<script nonce="[a-f0-9]+">([\s\S]*?)<\/script>/);
+        assert.ok(scriptMatch);
+        const posted = [];
+        const winListeners = {};
+        const els = {};
+        const makeEl = (id) => ({
+            id, innerHTML: "", textContent: "", className: "", scrollTop: 0, clientHeight: 500, open: true,
+            classList: { toggle() {} },
+            setAttribute() {},
+            getAttribute() { return null; },
+            addEventListener() {},
+            querySelectorAll() { return []; }
+        });
+        for (const id of [
+            "report-scroll", "results-root", "search", "btn-revalidate", "btn-problems",
+            "btn-clear-problems", "btn-expand", "btn-collapse", "btn-md", "dep-section",
+            "ext-filter-row", "code-filter-section", "cnt-err", "cnt-warn", "cnt-info",
+            "freshness-pill", "stale-banner-host"
+        ]) {
+            els[id] = makeEl(id);
+        }
+        const sandbox = {
+            console, Map, Set, Array, Object, Number, String, Boolean, Math, JSON, Date, setTimeout, clearTimeout,
+            requestAnimationFrame: (fn) => fn(),
+            acquireVsCodeApi: () => ({ postMessage: (m) => posted.push(m), getState: () => null, setState() {} }),
+            window: { addEventListener: (ev, fn) => { (winListeners[ev] ||= []).push(fn); } },
+            document: {
+                visibilityState: "visible",
+                addEventListener() {},
+                getElementById: (id) => els[id] || null,
+                querySelectorAll: () => []
+            }
+        };
+        vm.runInNewContext(scriptMatch[1], sandbox);
+        assert.match(els["freshness-pill"].innerHTML, /Out of date \(2\)/);
+        assert.match(els["stale-banner-host"].innerHTML, /Re-validate Mod/);
+        assert.match(els["stale-banner-host"].innerHTML, /AnimationsTL-21\.con/);
+
+        // Simulate live push when Re-validate finishes
+        for (const fn of (winListeners.message || [])) {
+            fn({ data: { type: "freshnessUpdate", freshness: { isStale: false, changedCount: 0, samplePaths: [], savedAt: Date.now() } } });
+        }
+        assert.match(els["freshness-pill"].innerHTML, /Up to date/);
+        assert.equal(els["stale-banner-host"].innerHTML, "");
+    });
+});
+
+describe("audit_snapshot.js — Mod Fingerprint, Diff & Disk Persistence", () => {
+    const {
+        isIgnoredModWatchPath,
+        buildSnapshotKey,
+        computeModFingerprint,
+        diffModFingerprints,
+        saveAuditSnapshot,
+        loadAuditSnapshot,
+        deleteAuditSnapshot
+    } = require("../../src/audit_snapshot");
+
+    it("ignores non-mod VCS/build/log paths and tracks all mod asset types", () => {
+        assert.equal(isIgnoredModWatchPath(".git/index.lock"), true);
+        assert.equal(isIgnoredModWatchPath("build/GCMod.rfa"), true);
+        assert.equal(isIgnoredModWatchPath("Logs/debug.log"), true);
+        assert.equal(isIgnoredModWatchPath("objects/foo.con.bak"), true);
+        assert.equal(isIgnoredModWatchPath("objects/Vehicles/Air/alpha/Objects.con"), false);
+        assert.equal(isIgnoredModWatchPath("animations/AnimationsTL-21.con"), false);
+        assert.equal(isIgnoredModWatchPath("standardmesh/landspeeder_m1.sm"), false);
+    });
+
+    it("detects edits, additions, and deletions across restarts and persists snapshots cleanly", () => {
+        const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "bf42-snap-"));
+        try {
+            const modRoot = path.join(tmpBase, "mod");
+            const snapDir = path.join(tmpBase, "snapshots");
+            fs.mkdirSync(path.join(modRoot, "objects"), { recursive: true });
+            fs.mkdirSync(path.join(modRoot, "animations"), { recursive: true });
+            fs.mkdirSync(path.join(modRoot, ".git"), { recursive: true });
+            fs.writeFileSync(path.join(modRoot, "objects", "Objects.con"), "ObjectTemplate.create SimpleObject Foo\n");
+            fs.writeFileSync(path.join(modRoot, "animations", "Anim.con"), "rem anim\n");
+            fs.writeFileSync(path.join(modRoot, ".git", "HEAD"), "ref: refs/heads/main\n");
+
+            const keyObj = buildSnapshotKey({ modName: "GCMod", modRoot });
+            const fp1 = computeModFingerprint({ modName: "GCMod", modRoot });
+            assert.equal(fp1.fileCount, 2, "must ignore .git/ files and count both objects/ and animations/");
+
+            const samplePayload = { ok: true, audit_kind: "full-mod", mod: "GCMod", results: [] };
+            assert.equal(saveAuditSnapshot(snapDir, keyObj, samplePayload, fp1), true);
+
+            const loaded = loadAuditSnapshot(snapDir, keyObj);
+            assert.ok(loaded);
+            assert.equal(loaded.payload.mod, "GCMod");
+            assert.equal(diffModFingerprints(loaded.fingerprint, computeModFingerprint({ modName: "GCMod", modRoot })).isStale, false);
+
+            // Modify, add, and delete files — also touch .git/HEAD (must be ignored)
+            fs.writeFileSync(path.join(modRoot, ".git", "HEAD"), "ref: refs/heads/dev\n");
+            fs.writeFileSync(path.join(modRoot, "objects", "Objects.con"), "ObjectTemplate.create SimpleObject FooBarBaz\n");
+            fs.writeFileSync(path.join(modRoot, "animations", "NewAnim.baf"), "binary");
+            fs.unlinkSync(path.join(modRoot, "animations", "Anim.con"));
+
+            const diff = diffModFingerprints(loaded.fingerprint, computeModFingerprint({ modName: "GCMod", modRoot }));
+            assert.equal(diff.isStale, true);
+            assert.equal(diff.modified.length, 1);
+            assert.equal(diff.added.length, 1);
+            assert.equal(diff.deleted.length, 1);
+            assert.equal(diff.changedCount, 3);
+
+            assert.equal(deleteAuditSnapshot(snapDir, keyObj), true);
+            assert.equal(loadAuditSnapshot(snapDir, keyObj), null);
+        } finally {
+            fs.rmSync(tmpBase, { recursive: true, force: true });
+        }
+    });
 });
