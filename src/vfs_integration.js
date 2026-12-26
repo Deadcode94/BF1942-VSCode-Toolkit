@@ -3272,13 +3272,10 @@ function createVfsController(vscode, context) {
 
         const basePayload = state.lastModAuditPayload || buildFallbackAuditPayloadFromState();
         if (!basePayload) {
-            const pick = await vscode.window.showInformationMessage(
-                "BF1942: No cached mod validation report yet. Run 'Validate Entire Mod' to inspect findings in the Audit Report?",
-                "Validate Entire Mod"
-            );
-            if (pick === "Validate Entire Mod") {
-                await validateModCommand();
-            }
+            await validateModCommand({
+                autoOpenAudit: true,
+                initialTarget: resolved && typeof resolved === "object" ? resolved : null
+            });
             return;
         }
 
@@ -6145,7 +6142,11 @@ function createVfsController(vscode, context) {
         }
     }
 
-    async function validateModCommand() {
+    async function validateModCommand(options = {}) {
+        const autoOpenAudit = Boolean(options && options.autoOpenAudit);
+        const initialTarget = (options && options.initialTarget && typeof options.initialTarget === "object")
+            ? options.initialTarget
+            : null;
         const cfg = getEffectiveConfig();
         const chosenMod = state.activeMod || "bf1942";
         const chosenModRoot = state.currentModRoot || null;
@@ -6297,7 +6298,12 @@ function createVfsController(vscode, context) {
         );
 
         if (completed) {
-            const { fileCount, errCount, warnCount, scriptsScanned, totalLevels, topCodes } = completed;
+            const { payload, fileCount, errCount, warnCount, scriptsScanned, totalLevels, topCodes } = completed;
+            if (autoOpenAudit) {
+                const reportToShow = initialTarget ? buildScopedAuditPayload(payload, initialTarget) : payload;
+                presentAuditReport(reportToShow);
+                return;
+            }
             const hasFindings = (errCount + warnCount) > 0 || fileCount > 0;
             const topSuffix = topCodes.length > 0 ? ` — Top: ${topCodes.join(", ")}` : "";
             const msg = hasFindings

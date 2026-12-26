@@ -48,7 +48,7 @@
             },
             {
                 "command": "bf1942.auditModLevels",
-                "title": "Audit Mod / Levels...",
+                "title": "Custom Audit (Cross-Level Deps / Single Level)...",
                 "category": "BF1942",
                 "icon": "$(checklist)"
             },
@@ -118,7 +118,7 @@
             },
             {
                 "command": "bf1942.openAuditReport",
-                "title": "Open Mod Audit Report (Cached)",
+                "title": "Open Audit Report",
                 "category": "BF1942",
                 "icon": "$(checklist)"
             },
@@ -418,7 +418,7 @@
                     "group": "navigation@1"
                 },
                 {
-                    "command": "bf1942.auditModLevels",
+                    "command": "bf1942.openAuditReport",
                     "when": "view == bf1942.modExplorer",
                     "group": "navigation@2"
                 },
@@ -483,8 +483,8 @@
                     "group": "4_debug@3"
                 },
                 {
-                    "command": "bf1942.openAuditReport",
-                    "when": "view == bf1942.modExplorer && bf1942.hasAuditProblems",
+                    "command": "bf1942.auditModLevels",
+                    "when": "view == bf1942.modExplorer",
                     "group": "5_settings@0"
                 },
                 {
