@@ -56,6 +56,9 @@ function buildMeshPreviewHtml(meshData, rsInfo, payload, rawByteLength) {
         textures: (rsInfo && rsInfo.textures) || {},
         collisionMaterials: (rsInfo && rsInfo.collisionMaterials) || {},
         parentPcos: (rsInfo && Array.isArray(rsInfo.parentPcos)) ? rsInfo.parentPcos : [],
+        envmapOptions: (rsInfo && Array.isArray(rsInfo.envmapOptions)) ? rsInfo.envmapOptions : [],
+        defaultEnvmapId: (rsInfo && rsInfo.defaultEnvmapId) || "studio",
+        initialEnvmap: (rsInfo && rsInfo.initialEnvmap) || null,
         sourceActions: {
             canLocate: Boolean(payload && payload.rfaPath),
             canReveal: Boolean(payload && (payload.absPath || payload.rfaPath))

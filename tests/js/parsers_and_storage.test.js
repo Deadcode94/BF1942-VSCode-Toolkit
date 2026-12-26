@@ -49,13 +49,35 @@ describe("sm_parser.js — .rs & MaterialManager Parsing/Patching", () => {
             lighting: false,
             twosided: true,
             transparent: true,
+            envmap: false,
+            depthWrite: true,
             texture: "texture/Hull_New"
         });
         assert.ok(patched && patched.ok);
         assert.match(patched.text, /lighting false;/);
         assert.match(patched.text, /twosided true;/);
         assert.match(patched.text, /transparent true;/);
+        assert.match(patched.text, /envmap false;/);
+        assert.match(patched.text, /depthWrite true;/);
         assert.match(patched.text, /texture "texture\/Hull_New";/);
+
+        const rcm = smParser.parseRcmCubemap([
+            "[CubeMap]",
+            "PositiveX = bf1942\\levels\\GC_Lok\\Textures\\nenv_04.dds",
+            "NegativeX = bf1942\\levels\\GC_Lok\\Textures\\nenv_02.dds",
+            "PositiveY = bf1942\\levels\\GC_Lok\\Textures\\nenv_05.dds",
+            "NegativeY = bf1942\\levels\\GC_Lok\\Textures\\nenv_06.dds",
+            "PositiveZ = bf1942\\levels\\GC_Lok\\Textures\\nenv_03.dds",
+            "NegativeZ = bf1942\\levels\\GC_Lok\\Textures\\nenv_01.dds"
+        ].join("\n"));
+        assert.deepEqual(rcm, {
+            px: "bf1942/levels/GC_Lok/Textures/nenv_04.dds",
+            nx: "bf1942/levels/GC_Lok/Textures/nenv_02.dds",
+            py: "bf1942/levels/GC_Lok/Textures/nenv_05.dds",
+            ny: "bf1942/levels/GC_Lok/Textures/nenv_06.dds",
+            pz: "bf1942/levels/GC_Lok/Textures/nenv_03.dds",
+            nz: "bf1942/levels/GC_Lok/Textures/nenv_01.dds"
+        });
     });
 
     it("parses MaterialManager.create definitions", () => {
@@ -251,9 +273,15 @@ describe("viewer_3d.js — Unified 3D Studio & Parent PCO Discovery", () => {
             meshes: { m0: { name: "Willy_Hull_M1.sm", meshData: tinyMesh, rsMaterials: {}, smAbsPath: "C:\\Dev\\Willy_Hull_M1.sm" } },
             textures: {},
             collisionMaterials: { 45: { name: "LightArmor" } },
+            envmapOptions: [{ id: "studio", label: "Studio Default" }, { id: "level:GC_Lok", label: "GC_Lok", levelName: "GC_Lok" }],
+            defaultEnvmapId: "studio",
             parts: [{ name: "Willy", key: "willy", type: "PlayerControlObject", depth: 0, pos: [0,0,0], rot: [0,0,0], meshId: "m0", meshName: "Willy_Hull_M1.sm", helperKind: "", entryRadius: 0 }]
         });
         assert.match(asmHtml, /"mode":"assembly"/);
+        assert.match(asmHtml, /sel-envmap/);
+        assert.match(asmHtml, /level:GC_Lok/);
+        assert.match(asmHtml, /samplerCube uEnvMap/);
+        assert.match(asmHtml, /uploadProceduralStudioCubemap/);
         assert.match(asmHtml, /btn-solo/);
         assert.match(asmHtml, /scrub-lbl/);
         assert.match(asmHtml, /camFrustumGeo/);

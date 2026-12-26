@@ -17,7 +17,7 @@ const {
 const { createConfigPanelController } = require("./config_panel");
 const { createMediaPreviewController } = require("./media_preview");
 const { createSymbolsBrowserController } = require("./symbols_browser");
-const { parseStandardMesh, parseRsMaterials, parseMaterialManagerDefine, patchRsSubshaderText, patchSmCollisionMatIds } = require("./sm_parser");
+const { parseStandardMesh, parseRsMaterials, parseRcmCubemap, parseMaterialManagerDefine, patchRsSubshaderText, patchSmCollisionMatIds } = require("./sm_parser");
 const { findParentPcosForAsset } = require("./viewer_3d");
 const { parseMaterialManagerVfs, buildMaterialMatrixHtml } = require("./material_matrix");
 const { decodeImageToPng } = require("./asset_decoder");
@@ -5080,6 +5080,12 @@ function createVfsController(vscode, context) {
                     await openAuditLocation(msg.rsPayload, vscode.ViewColumn.Active);
                 } else if (msg.type === "assembleEntity" && msg.key) {
                     await openAssembledEntityPreview(msg.key);
+                } else if (msg.type === "loadEnvmap") {
+                    const reqId = String(msg.envId || "studio");
+                    const res = await loadEnvmapCubemap(reqId);
+                    if (assemblyPanel && !assemblyDisposed) {
+                        assemblyPanel.webview.postMessage(Object.assign({ type: "envmapLoaded" }, res));
+                    }
                 } else if (msg.type === "openMaterialMatrix") {
                     await openMaterialMatrixCommand({ matId: msg.matId });
                 } else if (msg.type === "saveRsMaterial") {
@@ -5485,6 +5491,9 @@ function createVfsController(vscode, context) {
         const collisionMaterials = await resolveCollisionMaterials();
         if (!isAlive()) return;
         const parentPcos = findParentPcosForAsset(syms, { templateKey: keyLow });
+        const envInfo = listAvailableEnvmaps(curLvlName);
+        const initialEnvmap = envInfo.defaultId !== "studio" ? await loadEnvmapCubemap(envInfo.defaultId) : null;
+        if (!isAlive()) return;
 
         setHtml(buildAssembledEntityHtml({
             rootName: rootRec.n || symKey,
@@ -5497,6 +5506,9 @@ function createVfsController(vscode, context) {
             textures: decodedTextures,
             collisionMaterials,
             parentPcos,
+            envmapOptions: envInfo.options,
+            defaultEnvmapId: (initialEnvmap && initialEnvmap.ok && initialEnvmap.faces) ? initialEnvmap.id : "studio",
+            initialEnvmap: (initialEnvmap && initialEnvmap.ok && initialEnvmap.faces) ? initialEnvmap : null,
             parts: cleanParts
         }));
     }
@@ -8609,11 +8621,231 @@ function createVfsController(vscode, context) {
 
     const subCmdMaterialMatrix = vscode.commands.registerCommand("bf1942.openMaterialMatrix", openMaterialMatrixCommand);
 
+    // --- Environment Cubemap (.rcm) Discovery & On-Demand Face Decoder for 3D Studio ---
+    const envmapCache = new Map(); // envId.toLowerCase() -> { ok, id, label, faces: {px,nx,py,ny,pz,nz} }
+
+    function findUnpackedLevelDirByName(levelName) {
+        if (!levelName) return "";
+        const want = String(levelName).toLowerCase();
+        if (state.currentLevelDir && state.currentLevelName && state.currentLevelName.toLowerCase() === want && fs.existsSync(state.currentLevelDir)) {
+            return state.currentLevelDir;
+        }
+        const roots = [];
+        if (state.currentModRoot) roots.push(state.currentModRoot);
+        for (const root of roots) {
+            const bfDir = findEntryCaseInsensitive(root, "bf1942", true);
+            const lvlsDir = bfDir ? findEntryCaseInsensitive(bfDir, "levels", true) : findEntryCaseInsensitive(root, "levels", true);
+            if (!lvlsDir) continue;
+            const hit = findEntryCaseInsensitive(lvlsDir, levelName, true);
+            if (hit && fs.existsSync(hit)) return hit;
+        }
+        return "";
+    }
+
+    function findLevelRfaPathsByName(levelName) {
+        const cfg = getEffectiveConfig();
+        if (!cfg.gameInstallPath || !levelName) return [];
+        const want = String(levelName).toLowerCase();
+        const modOrder = [];
+        if (state.activeMod && state.activeMod.toLowerCase() !== "bf1942") modOrder.push(state.activeMod);
+        modOrder.push("bf1942");
+        const rePatch = /^(.*?)(?:_(\d{1,4}))?$/;
+        for (const mf of modOrder) {
+            const modsDir = findEntryCaseInsensitive(cfg.gameInstallPath, "Mods", true);
+            const modDir = modsDir ? findEntryCaseInsensitive(modsDir, mf, true) : null;
+            const archDir = modDir ? findEntryCaseInsensitive(modDir, "Archives", true) : null;
+            const bfDir = archDir ? findEntryCaseInsensitive(archDir, "bf1942", true) : null;
+            const lvlsDir = bfDir ? findEntryCaseInsensitive(bfDir, "levels", true) : null;
+            if (!lvlsDir) continue;
+            try {
+                const matched = [];
+                for (const e of fs.readdirSync(lvlsDir, { withFileTypes: true })) {
+                    if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
+                    const stem = e.name.slice(0, -4);
+                    const m = rePatch.exec(stem);
+                    const base = (m && m[2] !== undefined && m[1]) ? m[1] : stem;
+                    if (base.toLowerCase() === want) {
+                        const patchNum = (m && m[2] !== undefined) ? parseInt(m[2], 10) : -1;
+                        matched.push({ p: path.join(lvlsDir, e.name), patchNum });
+                    }
+                }
+                if (matched.length > 0) {
+                    matched.sort((a, b) => b.patchNum - a.patchNum); // highest _00x patch wins first
+                    return matched.map((x) => x.p);
+                }
+            } catch (_e) { /* ignore */ }
+        }
+        return [];
+    }
+
+    function listAvailableEnvmaps(preferredLevelName = "") {
+        const options = [{ id: "studio", label: "Studio Default" }];
+        const seen = new Set();
+        const addLevel = (name) => {
+            if (!name) return;
+            const low = String(name).toLowerCase();
+            if (seen.has(low)) return;
+            seen.add(low);
+            options.push({ id: `level:${name}`, label: name, levelName: name });
+        };
+
+        if (state.currentLevelName) addLevel(state.currentLevelName);
+        if (state.currentModRoot) {
+            const bfDir = findEntryCaseInsensitive(state.currentModRoot, "bf1942", true);
+            const lvlsDir = bfDir ? findEntryCaseInsensitive(bfDir, "levels", true) : findEntryCaseInsensitive(state.currentModRoot, "levels", true);
+            if (lvlsDir) {
+                for (const lv of listUnpackedLevelsFast(lvlsDir)) addLevel(lv.name);
+            }
+        }
+        const cfg = getEffectiveConfig();
+        if (cfg.gameInstallPath) {
+            if (state.activeMod && state.activeMod.toLowerCase() !== "bf1942") {
+                for (const lv of listLevelsInModFast(cfg.gameInstallPath, state.activeMod)) addLevel(lv.name);
+            }
+            if (options.length <= 1) {
+                for (const lv of listLevelsInModFast(cfg.gameInstallPath, "bf1942")) addLevel(lv.name);
+            }
+        }
+
+        const prefLow = String(preferredLevelName || "").toLowerCase();
+        const hit = prefLow ? options.find((o) => o.levelName && o.levelName.toLowerCase() === prefLow) : null;
+        return { options, defaultId: hit ? hit.id : "studio" };
+    }
+
+    async function readLevelRelativeFile(levelName, relSubPath) {
+        const cleanSub = String(relSubPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!cleanSub) return null;
+
+        // 1. Check unpacked level directory first
+        const lvlDir = findUnpackedLevelDirByName(levelName);
+        if (lvlDir) {
+            const segs = cleanSub.split("/").filter(Boolean);
+            let cur = lvlDir;
+            let ok = true;
+            for (let i = 0; i < segs.length; i++) {
+                const hit = findEntryCaseInsensitive(cur, segs[i], i < segs.length - 1);
+                if (!hit) { ok = false; break; }
+                cur = hit;
+            }
+            if (ok && fs.existsSync(cur)) {
+                try {
+                    const buf = await fs.promises.readFile(cur);
+                    if (buf && buf.length > 0) return { buf, name: cur };
+                } catch (_e) { /* continue */ }
+            }
+        }
+
+        // 2. Check packed level .rfa stack (highest patch wins)
+        const rfas = findLevelRfaPathsByName(levelName);
+        if (rfas.length > 0) {
+            const wantA = `bf1942/levels/${String(levelName).toLowerCase()}/${cleanSub.toLowerCase()}`;
+            const wantB = cleanSub.toLowerCase();
+            const indices = await Promise.all(rfas.map((p) => getRfaMemberIndex(p)));
+            for (let i = 0; i < rfas.length; i++) {
+                const idx = indices[i];
+                if (!idx || idx.size === 0) continue;
+                const exact = idx.get(wantA) || idx.get(wantB);
+                if (!exact) continue;
+                const buf = await readAssetBinaryBytes({ rfaPath: rfas[i], rfaMember: exact });
+                if (buf && buf.length > 0) return { buf, name: exact };
+            }
+        }
+        return null;
+    }
+
+    async function readVfsPathBytesForEnvmap(rawPath, ownerLevelName) {
+        const clean = String(rawPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!clean) return null;
+        const mLvl = /^(?:\.\.\/)*bf1942\/levels\/([^/]+)\/(.+)$/i.exec(clean);
+        if (mLvl) {
+            const hit = await readLevelRelativeFile(mLvl[1], mLvl[2]);
+            if (hit) return hit;
+        }
+        const ownHit = await readLevelRelativeFile(ownerLevelName, clean);
+        if (ownHit) return ownHit;
+        return resolveTextureForRs(clean, { levelName: ownerLevelName });
+    }
+
+    async function loadEnvmapCubemap(envId) {
+        const id = String(envId || "studio").trim();
+        if (!id || id === "studio" || id === "off") {
+            return { ok: true, id: id || "studio", label: id === "off" ? "Off" : "Studio Default", faces: null };
+        }
+        const cacheKey = id.toLowerCase();
+        if (envmapCache.has(cacheKey)) {
+            return envmapCache.get(cacheKey);
+        }
+        if (!id.startsWith("level:")) {
+            return { ok: false, id, error: "Unsupported envmap source." };
+        }
+        const levelName = id.slice(6);
+        try {
+            // 1. Check Init.con for ShaderManager.setTextureParam envmap <rcmPath>
+            let rcmRelPath = `bf1942/levels/${levelName}/Textures/ENVMAP_G_.rcm`;
+            const initRes = await readLevelRelativeFile(levelName, "Init.con");
+            if (initRes && initRes.buf) {
+                const initTxt = initRes.buf.toString("utf8");
+                const mEnv = /^\s*ShaderManager\.setTextureParam\s+envmap\s+("[^"]+"|\S+)/im.exec(initTxt);
+                if (mEnv && mEnv[1]) {
+                    rcmRelPath = mEnv[1].replace(/^"|"$/g, "").trim();
+                }
+            }
+            const rcmRes = await readVfsPathBytesForEnvmap(rcmRelPath, levelName);
+            if (!rcmRes || !rcmRes.buf) {
+                return { ok: false, id, label: levelName, error: `Envmap .rcm not found for ${levelName}.` };
+            }
+            const parsedFaces = parseRcmCubemap(rcmRes.buf.toString("utf8"));
+            if (!parsedFaces) {
+                return { ok: false, id, label: levelName, error: `Invalid .rcm cubemap file for ${levelName}.` };
+            }
+            const faceKeys = ["px", "nx", "py", "ny", "pz", "nz"];
+            const decodedFaces = {};
+            let okCount = 0;
+            await Promise.all(faceKeys.map(async (fk) => {
+                const fPath = parsedFaces[fk];
+                if (!fPath) return;
+                const fRes = await readVfsPathBytesForEnvmap(fPath, levelName);
+                if (!fRes || !fRes.buf || fRes.buf.length > 16 * 1024 * 1024) return;
+                const dec = decodeImageToPng(fRes.buf, fRes.name || fPath, { maxDim: 256 });
+                if (dec && dec.ok && dec.pngBase64) {
+                    decodedFaces[fk] = `data:image/png;base64,${dec.pngBase64}`;
+                    okCount++;
+                }
+            }));
+            if (okCount === 0) {
+                return { ok: false, id, label: levelName, error: `Could not decode .dds cubemap faces for ${levelName}.` };
+            }
+            // Fill any missing single face with an existing face so WebGL cubemap stays complete
+            const fallbackFace = decodedFaces.py || decodedFaces.pz || Object.values(decodedFaces)[0];
+            for (const fk of faceKeys) {
+                if (!decodedFaces[fk]) decodedFaces[fk] = fallbackFace;
+            }
+            const result = { ok: true, id, label: levelName, faces: decodedFaces };
+            if (envmapCache.size >= 8) {
+                const oldest = envmapCache.keys().next().value;
+                envmapCache.delete(oldest);
+            }
+            envmapCache.set(cacheKey, result);
+            return result;
+        } catch (err) {
+            return { ok: false, id, label: levelName, error: err && err.message ? err.message : String(err) };
+        }
+    }
+
     const mediaPreview = createMediaPreviewController(vscode, readAssetBinaryBytes, {
         resolveRsForMesh,
         resolveTextureForRs,
         resolveCollisionMaterials,
-        findParentPcos: (meshName) => findParentPcosForAsset(state.symbols, { meshStem: meshName })
+        findParentPcos: (meshName) => findParentPcosForAsset(state.symbols, { meshStem: meshName }),
+        listAvailableEnvmaps: (payload) => {
+            let pref = (payload && payload.levelName) || "";
+            if (!pref && payload && payload.absPath) {
+                const det = detectLevelRoot(payload.absPath);
+                if (det) pref = det.levelName;
+            }
+            return listAvailableEnvmaps(pref || state.currentLevelName || "");
+        },
+        loadEnvmapCubemap
     });
     const subSmCustomEditor = mediaPreview.registerSmCustomEditor();
     async function collectSscPlaylistForDocument(document, clickedHint = null) {

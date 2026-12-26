@@ -662,6 +662,12 @@ function patchRsSubshaderText(rsText, subshaderName, updates) {
     if (typeof updates.twosided === "boolean") {
         desired.push({ key: "twosided", re: /^(\s*)twosided\s+/i, line: `${indent}twosided ${updates.twosided ? "true" : "false"};` });
     }
+    if (typeof updates.envmap === "boolean") {
+        desired.push({ key: "envmap", re: /^(\s*)envmap\s+/i, line: `${indent}envmap ${updates.envmap ? "true" : "false"};` });
+    }
+    if (typeof updates.depthWrite === "boolean") {
+        desired.push({ key: "depthwrite", re: /^(\s*)depthWrite\s+/i, line: `${indent}depthWrite ${updates.depthWrite ? "true" : "false"};` });
+    }
     if (typeof updates.alphaTestRef === "number") {
         if (updates.alphaTestRef > 0) {
             desired.push({ key: "alphatestref", re: /^(\s*)alphaTestRef\s+/i, line: `${indent}alphaTestRef ${fmtF(updates.alphaTestRef)};` });
@@ -703,9 +709,41 @@ function patchRsSubshaderText(rsText, subshaderName, updates) {
     return { ok: true, text: resultLines.join(eol) };
 }
 
+/**
+ * Parse a BF1942 `.rcm` cubemap descriptor (`[CubeMap]` INI) into 6 normalized face paths.
+ * Returns `{ px, nx, py, ny, pz, nz }` or `null` if no valid faces were found.
+ */
+function parseRcmCubemap(rcmText) {
+    if (!rcmText || typeof rcmText !== "string") return null;
+    const faceMap = {
+        positivex: "px",
+        negativex: "nx",
+        positivey: "py",
+        negativey: "ny",
+        positivez: "pz",
+        negativez: "nz"
+    };
+    const out = { px: "", nx: "", py: "", ny: "", pz: "", nz: "" };
+    let found = 0;
+    for (const rawLine of rcmText.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(";") || line.startsWith("#") || line.startsWith("//") || line.startsWith("[")) continue;
+        const m = /^(Positive|Negative)([XYZ])\s*=\s*("[^"]+"|\S+)/i.exec(line);
+        if (!m) continue;
+        const key = faceMap[(m[1] + m[2]).toLowerCase()];
+        const val = m[3].replace(/^"|"$/g, "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+        if (key && val) {
+            if (!out[key]) found++;
+            out[key] = val;
+        }
+    }
+    return found > 0 ? out : null;
+}
+
 module.exports = {
     parseStandardMesh,
     parseRsMaterials,
+    parseRcmCubemap,
     parseMaterialManagerDefine,
     patchSmCollisionMatIds,
     patchRsSubshaderText

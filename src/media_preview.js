@@ -1045,6 +1045,13 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                     rfaPath: currentPayload.rfaPath,
                     absDir: ""
                 });
+            } else if (msg.type === "loadEnvmap") {
+                if (meshCompanionHooks && typeof meshCompanionHooks.loadEnvmapCubemap === "function") {
+                    const res = await meshCompanionHooks.loadEnvmapCubemap(String(msg.envId || "studio"));
+                    if (previewPanel && !panelDisposed) {
+                        previewPanel.webview.postMessage(Object.assign({ type: "envmapLoaded" }, res));
+                    }
+                }
             } else if (msg.type === "openMaterialMatrix") {
                 await vscode.commands.executeCommand("bf1942.openMaterialMatrix", { matId: msg.matId });
             } else if (msg.type === "saveRsMaterial") {
@@ -1182,6 +1189,24 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                 rsInfo.parentPcos = meshCompanionHooks.findParentPcos(meshName) || [];
             } catch (_e) { /* ignore */ }
         }
+        if (meshCompanionHooks && typeof meshCompanionHooks.listAvailableEnvmaps === "function") {
+            try {
+                const envInfo = meshCompanionHooks.listAvailableEnvmaps(payload);
+                if (envInfo && Array.isArray(envInfo.options)) {
+                    rsInfo.envmapOptions = envInfo.options;
+                    rsInfo.defaultEnvmapId = envInfo.defaultId || "studio";
+                    if (rsInfo.defaultEnvmapId !== "studio" && typeof meshCompanionHooks.loadEnvmapCubemap === "function") {
+                        const loadedEnv = await meshCompanionHooks.loadEnvmapCubemap(rsInfo.defaultEnvmapId);
+                        if (!checkAlive()) return null;
+                        if (loadedEnv && loadedEnv.ok && loadedEnv.faces) {
+                            rsInfo.initialEnvmap = loadedEnv;
+                        } else {
+                            rsInfo.defaultEnvmapId = "studio";
+                        }
+                    }
+                }
+            } catch (_e) { /* ignore */ }
+        }
         if (!checkAlive()) return null;
         return {
             html: buildMeshPreviewHtml(meshData, rsInfo, payload, raw.length),
@@ -1273,6 +1298,11 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                         if (targetRs) await vscode.commands.executeCommand("bf1942.openRfaLink", targetRs);
                     } else if (msg.type === "assembleEntity" && msg.key) {
                         await vscode.commands.executeCommand("bf1942.assembleEntity3D", msg.key);
+                    } else if (msg.type === "loadEnvmap") {
+                        if (meshCompanionHooks && typeof meshCompanionHooks.loadEnvmapCubemap === "function") {
+                            const res = await meshCompanionHooks.loadEnvmapCubemap(String(msg.envId || "studio"));
+                            if (alive) webviewPanel.webview.postMessage(Object.assign({ type: "envmapLoaded" }, res));
+                        }
                     } else if (msg.type === "openMaterialMatrix") {
                         await vscode.commands.executeCommand("bf1942.openMaterialMatrix", { matId: msg.matId });
                     } else if (msg.type === "saveRsMaterial") {

@@ -235,6 +235,11 @@ function buildUnified3dHtml(scene) {
         Math.max(0, (bb[5] || 0) - (bb[2] || 0))
     ];
 
+    const envmapOptions = Array.isArray(scene.envmapOptions) && scene.envmapOptions.length > 0
+        ? scene.envmapOptions
+        : [{ id: "studio", label: "Studio Default" }];
+    const defaultEnvmapId = String(scene.defaultEnvmapId || "studio");
+
     const payload = {
         mode: isSingle ? "single" : "assembly",
         rootName,
@@ -247,6 +252,9 @@ function buildUnified3dHtml(scene) {
         meshes: compactMeshes,
         textures: scene.textures || {},
         collisionMaterials: scene.collisionMaterials || {},
+        envmapOptions,
+        defaultEnvmapId,
+        initialEnvmap: scene.initialEnvmap || null,
         parts,
         parentPcos,
         sourceActions: scene.sourceActions || {}
@@ -285,6 +293,14 @@ function buildUnified3dHtml(scene) {
             parentPcos.map((p) => `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)} (${escapeHtml(p.type)})</option>`).join("") +
             `</select></span>`;
     }
+
+    const envSelectHtml = `<span class="ctrl-group"><span class="grp-lbl">Env:</span>` +
+        `<select class="pco-select" id="sel-envmap" title="Environment reflection cubemap for materials with envmap true">` +
+        `<option value="off"${defaultEnvmapId === "off" ? " selected" : ""}>Off</option>` +
+        envmapOptions.map((o) =>
+            `<option value="${escapeHtml(o.id)}"${o.id === defaultEnvmapId ? " selected" : ""}>${escapeHtml(o.label)}</option>`
+        ).join("") +
+        `</select></span>`;
 
     const sa = scene.sourceActions || {};
     const extraBtns = [];
@@ -671,6 +687,7 @@ function buildUnified3dHtml(scene) {
             ${isSingle ? "" : `<button class="btn btn-sm active" id="btn-dim-others" title="Dim unselected parts when a child part or helper is selected">Dim Others</button>`}
             ${isSingle ? "" : `<button class="btn btn-sm" id="btn-solo" title="Solo Selected Part (S)">Solo</button>`}
         </span>
+        ${envSelectHtml}
         <span class="ctrl-group">
             <button class="btn btn-sm" data-cam="iso" title="Isometric view">Iso</button>
             <button class="btn btn-sm" data-cam="front" title="Front view">Front</button>
@@ -757,6 +774,7 @@ function buildUnified3dHtml(scene) {
                 colWireframe: typeof colWireframe === "boolean" ? colWireframe : true,
                 colXray: typeof colXray === "boolean" ? colXray : false,
                 showTextures: typeof showTextures === "boolean" ? showTextures : true,
+                activeEnvmapId: typeof activeEnvmapId === "string" ? activeEnvmapId : "studio",
                 showWireframe: typeof showWireframe === "boolean" ? showWireframe : false,
                 showGrid: typeof showGrid === "boolean" ? showGrid : true,
                 showAxes: typeof showAxes === "boolean" ? showAxes : true,
@@ -976,6 +994,7 @@ function buildUnified3dHtml(scene) {
     let povPartIdx = -1;        // >= 0 when locked to a Camera helper's exact POV
     const hiddenColMatIds = new Set(); // multi-select COL filter: any matId in this set is hidden
     let showTextures = (sameScene && typeof savedState.showTextures === "boolean") ? savedState.showTextures : true;
+    let activeEnvmapId = (sameScene && typeof savedState.activeEnvmapId === "string") ? savedState.activeEnvmapId : (SCENE.defaultEnvmapId || "studio");
     let showWireframe = (sameScene && typeof savedState.showWireframe === "boolean") ? savedState.showWireframe : false;
     let showGrid = (sameScene && typeof savedState.showGrid === "boolean") ? savedState.showGrid : true;
     let showAxes = (sameScene && typeof savedState.showAxes === "boolean") ? savedState.showAxes : true;
@@ -1049,18 +1068,21 @@ function buildUnified3dHtml(scene) {
     const meshProg = createProgram(
         "attribute vec3 aPos; attribute vec3 aNorm; attribute vec2 aUv;" +
         "uniform mat4 uMvp; uniform mat4 uModel;" +
-        "varying vec3 vN; varying vec2 vUv;" +
-        "void main(){ vN = normalize(mat3(uModel) * aNorm); vUv = aUv; gl_Position = uMvp * vec4(aPos, 1.0); }",
+        "varying vec3 vN; varying vec2 vUv; varying vec3 vWorldPos;" +
+        "void main(){ vec4 wp = uModel * vec4(aPos, 1.0); vWorldPos = wp.xyz; vN = normalize(mat3(uModel) * aNorm); vUv = aUv; gl_Position = uMvp * vec4(aPos, 1.0); }",
         "precision mediump float;" +
-        "varying vec3 vN; varying vec2 vUv;" +
-        "uniform sampler2D uTex; uniform float uUseTex; uniform float uUseTexAlpha; uniform float uAlphaTest; uniform float uAlphaPass;" +
+        "varying vec3 vN; varying vec2 vUv; varying vec3 vWorldPos;" +
+        "uniform sampler2D uTex; uniform samplerCube uEnvMap; uniform vec3 uCamPos;" +
+        "uniform float uUseTex; uniform float uUseTexAlpha; uniform float uAlphaTest; uniform float uAlphaPass;" +
+        "uniform float uUseEnvmap; uniform float uIsTransparent; uniform float uUseSpec; uniform vec3 uSpecColor; uniform float uSpecPower;" +
         "uniform vec3 uColor; uniform float uAlpha; uniform vec3 uTint; uniform float uTintAmt; uniform float uLighting;" +
         "void main(){" +
         "  vec3 n = normalize(vN);" +
+        "  vec3 fn = gl_FrontFacing ? n : -n;" +
         "  vec3 l1 = normalize(vec3(0.55, 0.82, 0.45));" +
         "  vec3 l2 = normalize(vec3(-0.6, 0.35, -0.55));" +
-        "  float d1 = max(dot(n, l1), 0.0);" +
-        "  float d2 = max(dot(n, l2), 0.0) * 0.35;" +
+        "  float d1 = max(dot(fn, l1), 0.0);" +
+        "  float d2 = max(dot(fn, l2), 0.0) * 0.35;" +
         "  float shade = uLighting > 0.5 ? (0.34 + 0.66 * (d1 + d2)) : 1.0;" +
         "  vec4 tc = uUseTex > 0.5 ? texture2D(uTex, vUv) : vec4(1.0);" +
         "  if (uUseTex > 0.5 && uAlphaTest > 0.0 && tc.a < uAlphaTest) discard;" +
@@ -1072,6 +1094,26 @@ function buildUnified3dHtml(scene) {
         "    if (texA >= 0.95 || texA < 0.01) discard;" +
         "  }" +
         "  vec3 col = tc.rgb * uColor * shade;" +
+        "  vec3 V = normalize(uCamPos - vWorldPos);" +
+        "  if (uUseSpec > 0.5) {" +
+        "    vec3 H = normalize(l1 + V);" +
+        "    float sp = pow(max(dot(fn, H), 0.0), max(1.0, uSpecPower));" +
+        "    col += uSpecColor * sp * 0.85;" +
+        "  }" +
+        "  if (uUseEnvmap > 0.5) {" +
+        "    vec3 R = reflect(-V, fn);" +
+        "    vec3 envCol = textureCube(uEnvMap, vec3(R.x, R.y, -R.z)).rgb;" +
+        "    float ndv = clamp(abs(dot(fn, V)), 0.0, 1.0);" +
+        "    float fresnel = 0.22 + 0.78 * pow(1.0 - ndv, 3.0);" +
+        "    if (uIsTransparent > 0.5) {" +
+        "      float glassMask = uUseTex > 0.5 ? clamp(1.0 - tc.a, 0.0, 1.0) : 0.65;" +
+        "      float reflAmt = glassMask * (0.45 + 0.55 * fresnel);" +
+        "      col = mix(col, envCol, clamp(reflAmt * 0.72, 0.0, 0.85)) + envCol * (reflAmt * 0.24);" +
+        "    } else {" +
+        "      float mask = uUseTex > 0.5 ? clamp(1.0 - tc.a, 0.0, 1.0) : 0.35;" +
+        "      col = mix(col, envCol, mask);" +
+        "    }" +
+        "  }" +
         "  col = mix(col, uTint, uTintAmt);" +
         "  float a = texA * uAlpha;" +
         "  if (a < 0.01) discard;" +
@@ -1107,6 +1149,120 @@ function buildUnified3dHtml(scene) {
         "precision mediump float; varying vec3 vN; uniform vec4 uColor;" +
         "void main(){ vec3 n = normalize(vN); float l = 0.42 + 0.58 * abs(dot(n, normalize(vec3(0.5,0.8,0.4)))); gl_FragColor = vec4(uColor.rgb * l, uColor.a); }"
     );
+
+    // Environment cubemap texture (unit 1) — procedural studio default + dynamic BF1942 .rcm 6-face loader
+    const envCubeTex = gl.createTexture();
+    let envLoadSeq = 0;
+    const cubeTargets = [
+        ["px", gl.TEXTURE_CUBE_MAP_POSITIVE_X],
+        ["nx", gl.TEXTURE_CUBE_MAP_NEGATIVE_X],
+        ["py", gl.TEXTURE_CUBE_MAP_POSITIVE_Y],
+        ["ny", gl.TEXTURE_CUBE_MAP_NEGATIVE_Y],
+        ["pz", gl.TEXTURE_CUBE_MAP_POSITIVE_Z],
+        ["nz", gl.TEXTURE_CUBE_MAP_NEGATIVE_Z]
+    ];
+
+    function sampleStudioSky(dx, dy, dz) {
+        const l = Math.hypot(dx, dy, dz) || 1;
+        const x = dx / l, y = dy / l, z = dz / l;
+        let r, g, b;
+        if (y >= 0) {
+            const t = Math.pow(y, 0.55);
+            r = 0.84 * (1 - t) + 0.20 * t;
+            g = 0.89 * (1 - t) + 0.44 * t;
+            b = 0.96 * (1 - t) + 0.82 * t;
+        } else {
+            const t = Math.pow(-y, 0.45);
+            r = 0.72 * (1 - t) + 0.22 * t;
+            g = 0.73 * (1 - t) + 0.21 * t;
+            b = 0.75 * (1 - t) + 0.20 * t;
+        }
+        // Primary studio/sun key reflection highlight
+        const s1 = Math.max(0, x * 0.55 + y * 0.65 + z * 0.52);
+        const sun = Math.pow(s1, 36) * 0.95 + Math.pow(s1, 6) * 0.22;
+        // Cool secondary rim softbox
+        const s2 = Math.max(0, -x * 0.62 + y * 0.48 - z * 0.62);
+        const rim = Math.pow(s2, 14) * 0.32;
+        r = Math.min(1, r + sun * 1.0 + rim * 0.75);
+        g = Math.min(1, g + sun * 0.96 + rim * 0.88);
+        b = Math.min(1, b + sun * 0.85 + rim * 1.0);
+        return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+    }
+
+    function uploadProceduralStudioCubemap() {
+        envLoadSeq++;
+        const sz = 48;
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, envCubeTex);
+        for (const [fk, tgt] of cubeTargets) {
+            const pix = new Uint8Array(sz * sz * 4);
+            for (let j = 0; j < sz; j++) {
+                const v = (2 * (j + 0.5) / sz) - 1;
+                for (let i = 0; i < sz; i++) {
+                    const u = (2 * (i + 0.5) / sz) - 1;
+                    let dx = 0, dy = 0, dz = 0;
+                    if (fk === "px") { dx = 1; dy = -v; dz = -u; }
+                    else if (fk === "nx") { dx = -1; dy = -v; dz = u; }
+                    else if (fk === "py") { dx = u; dy = 1; dz = v; }
+                    else if (fk === "ny") { dx = u; dy = -1; dz = -v; }
+                    else if (fk === "pz") { dx = u; dy = -v; dz = 1; }
+                    else { dx = -u; dy = -v; dz = -1; }
+                    const rgb = sampleStudioSky(dx, dy, dz);
+                    const off = (j * sz + i) * 4;
+                    pix[off] = rgb[0]; pix[off + 1] = rgb[1]; pix[off + 2] = rgb[2]; pix[off + 3] = 255;
+                }
+            }
+            gl.texImage2D(tgt, 0, gl.RGBA, sz, sz, 0, gl.RGBA, gl.UNSIGNED_BYTE, pix);
+        }
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.activeTexture(gl.TEXTURE0);
+    }
+
+    function uploadEnvmapFaces(facesObj) {
+        if (!facesObj) { uploadProceduralStudioCubemap(); requestRender(); return; }
+        const seq = ++envLoadSeq;
+        const loadedImgs = {};
+        let remaining = cubeTargets.length;
+        for (const [fk, tgt] of cubeTargets) {
+            const url = facesObj[fk];
+            if (!url) { remaining--; continue; }
+            const img = new Image();
+            img.onload = () => {
+                if (seq !== envLoadSeq) return;
+                loadedImgs[fk] = img;
+                remaining--;
+                if (remaining <= 0) {
+                    gl.activeTexture(gl.TEXTURE1);
+                    gl.bindTexture(gl.TEXTURE_CUBE_MAP, envCubeTex);
+                    for (const [fk2, tgt2] of cubeTargets) {
+                        if (loadedImgs[fk2]) {
+                            gl.texImage2D(tgt2, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, loadedImgs[fk2]);
+                        }
+                    }
+                    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+                    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+                    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                    gl.activeTexture(gl.TEXTURE0);
+                    requestRender();
+                }
+            };
+            img.onerror = () => { remaining--; };
+            img.src = url;
+        }
+    }
+
+    uploadProceduralStudioCubemap();
+    if (activeEnvmapId && activeEnvmapId !== "studio" && activeEnvmapId !== "off") {
+        if (SCENE.initialEnvmap && SCENE.initialEnvmap.id === activeEnvmapId && SCENE.initialEnvmap.faces) {
+            uploadEnvmapFaces(SCENE.initialEnvmap.faces);
+        } else {
+            vscode.postMessage({ type: "loadEnvmap", envId: activeEnvmapId });
+        }
+    }
 
     // Upload textures
     const glTextures = {};
@@ -1671,11 +1827,14 @@ function buildUnified3dHtml(scene) {
         const nearClip = povP ? 0.03 : Math.max(0.05, SCENE.radius * 0.01);
         const proj = m4Perspective(45 * Math.PI / 180, w / h, nearClip, Math.max(250, SCENE.radius * 40));
         let view;
+        let eyePos;
         if (povP) {
             const fr = getPartPovFrame(povP);
+            eyePos = fr.eye;
             view = m4LookAt(fr.eye, [fr.eye[0] + fr.fwd[0], fr.eye[1] + fr.fwd[1], fr.eye[2] + fr.fwd[2]], fr.up);
         } else {
-            view = m4LookAt(getCamEye(), cam.target, [0, 1, 0]);
+            eyePos = getCamEye();
+            view = m4LookAt(eyePos, cam.target, [0, 1, 0]);
         }
         const vp = m4Mul(proj, view);
         lastVpMat = vp;
@@ -1703,15 +1862,29 @@ function buildUnified3dHtml(scene) {
             const aUv = gl.getAttribLocation(meshProg, "aUv");
             const uMvp = gl.getUniformLocation(meshProg, "uMvp");
             const uModel = gl.getUniformLocation(meshProg, "uModel");
+            const uTexLoc = gl.getUniformLocation(meshProg, "uTex");
+            const uEnvMapLoc = gl.getUniformLocation(meshProg, "uEnvMap");
+            const uCamPos = gl.getUniformLocation(meshProg, "uCamPos");
             const uUseTex = gl.getUniformLocation(meshProg, "uUseTex");
             const uUseTexAlpha = gl.getUniformLocation(meshProg, "uUseTexAlpha");
             const uAlphaTest = gl.getUniformLocation(meshProg, "uAlphaTest");
             const uAlphaPass = gl.getUniformLocation(meshProg, "uAlphaPass");
+            const uUseEnvmap = gl.getUniformLocation(meshProg, "uUseEnvmap");
+            const uIsTransparent = gl.getUniformLocation(meshProg, "uIsTransparent");
+            const uUseSpec = gl.getUniformLocation(meshProg, "uUseSpec");
+            const uSpecColor = gl.getUniformLocation(meshProg, "uSpecColor");
+            const uSpecPower = gl.getUniformLocation(meshProg, "uSpecPower");
             const uColor = gl.getUniformLocation(meshProg, "uColor");
             const uAlpha = gl.getUniformLocation(meshProg, "uAlpha");
             const uTint = gl.getUniformLocation(meshProg, "uTint");
             const uTintAmt = gl.getUniformLocation(meshProg, "uTintAmt");
             const uLighting = gl.getUniformLocation(meshProg, "uLighting");
+            gl.uniform1i(uTexLoc, 0);
+            gl.uniform1i(uEnvMapLoc, 1);
+            gl.uniform3fv(uCamPos, eyePos);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_CUBE_MAP, envCubeTex);
+            gl.activeTexture(gl.TEXTURE0);
             gl.enableVertexAttribArray(aPos);
             gl.enableVertexAttribArray(aNorm);
             gl.enableVertexAttribArray(aUv);
@@ -1798,6 +1971,14 @@ function buildUnified3dHtml(scene) {
                 gl.uniform1f(uUseTexAlpha, d.useTexAlpha ? 1.0 : 0.0);
                 gl.uniform1f(uAlphaTest, d.alphaTest);
                 gl.uniform1f(uAlphaPass, d.alphaPass);
+                const useEnv = Boolean(activeEnvmapId !== "off" && d.rs.envmap);
+                gl.uniform1f(uUseEnvmap, useEnv ? 1.0 : 0.0);
+                gl.uniform1f(uIsTransparent, d.rs.transparent ? 1.0 : 0.0);
+                const specArr = Array.isArray(d.rs.specular) && d.rs.specular.length >= 3 ? d.rs.specular : [0.2, 0.2, 0.2];
+                const useSpec = Boolean(d.rs.lightingSpecular && d.rs.lighting !== false);
+                gl.uniform1f(uUseSpec, useSpec ? 1.0 : 0.0);
+                gl.uniform3fv(uSpecColor, specArr);
+                gl.uniform1f(uSpecPower, Number(d.rs.specularPower) || 12.5);
                 if (d.hasTex) {
                     gl.activeTexture(gl.TEXTURE0);
                     gl.bindTexture(gl.TEXTURE_2D, glTextures[d.texKey]);
@@ -3055,6 +3236,25 @@ function buildUnified3dHtml(scene) {
         if (pcoSel.value) { vscode.postMessage({ type: "assembleEntity", key: pcoSel.value }); pcoSel.value = ""; }
     });
 
+    const selEnvmap = document.getElementById("sel-envmap");
+    if (selEnvmap) {
+        if (Array.from(selEnvmap.options).some((o) => o.value === activeEnvmapId)) {
+            selEnvmap.value = activeEnvmapId;
+        }
+        selEnvmap.addEventListener("change", () => {
+            activeEnvmapId = selEnvmap.value || "studio";
+            persistUiState(true);
+            if (activeEnvmapId === "off") {
+                requestRender();
+            } else if (activeEnvmapId === "studio") {
+                uploadProceduralStudioCubemap();
+                requestRender();
+            } else {
+                vscode.postMessage({ type: "loadEnvmap", envId: activeEnvmapId });
+            }
+        });
+    }
+
     const btnLocate = document.getElementById("btn-locate");
     if (btnLocate) btnLocate.addEventListener("click", () => vscode.postMessage({ type: "locate" }));
     const btnReveal = document.getElementById("btn-reveal");
@@ -3168,6 +3368,14 @@ function buildUnified3dHtml(scene) {
                 }
             }
             if (el) { el.textContent = msg.ok ? "Saved to .rs!" : (msg.error || "Save failed"); el.className = "status-msg " + (msg.ok ? "ok" : "err"); }
+        } else if (msg.type === "envmapLoaded") {
+            if (msg.id && msg.id !== activeEnvmapId) return;
+            if (msg.ok && msg.faces) {
+                uploadEnvmapFaces(msg.faces);
+            } else {
+                uploadProceduralStudioCubemap();
+                requestRender();
+            }
         } else if (msg.type === "saveSmResult") {
             const el = document.getElementById("sm-col-status");
             if (msg.ok && selectedIdx >= 0 && PARTS[selectedIdx].meshId) {

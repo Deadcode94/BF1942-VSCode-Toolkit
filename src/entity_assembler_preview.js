@@ -283,6 +283,9 @@ function buildAssembledEntityHtml(assembly) {
         meshes: assembly.meshes || {},
         textures: assembly.textures || {},
         collisionMaterials: assembly.collisionMaterials || {},
+        envmapOptions: Array.isArray(assembly.envmapOptions) ? assembly.envmapOptions : [],
+        defaultEnvmapId: assembly.defaultEnvmapId || "studio",
+        initialEnvmap: assembly.initialEnvmap || null,
         parts,
         parentPcos: Array.isArray(assembly.parentPcos) ? assembly.parentPcos : []
     });
