@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import marshal
 import os
 import posixpath
 import re
@@ -48,6 +49,7 @@ from rfa_bridge import (  # noqa: E402
 
 
 CACHE_SCHEMA_VERSION = 8
+FILE_PARSE_CACHE_VERSION = 1
 
 _SM_COL_MAGIC = b"\xfa\xc2\x97\xeb\x05\x00\x00\x00"
 
@@ -313,6 +315,7 @@ class ReferenceData:
         self.all_matrix_geom_props: Set[str] = set()
         self.vec3_properties: Set[str] = set()
         self.loaded_constants = False
+        self._cache_fp: Optional[str] = None
         self.loaded_mdt = False
         self._load()
 
@@ -443,6 +446,24 @@ class ReferenceData:
             return True
         return False
 
+    def cache_fingerprint(self) -> str:
+        """Deterministic fingerprint of loaded reference files for parse-cache invalidation (memoized)."""
+        if self._cache_fp is not None:
+            return self._cache_fp
+        parts: List[Any] = [FILE_PARSE_CACHE_VERSION]
+        for rel in ("reference/constants.txt", "data/mdt-docs.json"):
+            p = self.repo_root / rel
+            if p.is_file():
+                try:
+                    st = p.stat()
+                    parts.append([rel, st.st_size, st.st_mtime_ns])
+                except OSError:
+                    parts.append([rel, 0, 0])
+            else:
+                parts.append([rel, -1, -1])
+        self._cache_fp = hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+        return self._cache_fp
+
 
 def load_local_base_path(repo_root: Optional[Path] = None) -> Optional[Path]:
     """Reads optional 'bf-dev' path from gitignored local-paths.json if present."""
@@ -479,6 +500,7 @@ class VFSEntry:
     rfa_member: Optional[str] = None
     _abs_cache: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     _rfa_cache: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    _stat_cache: Optional[Tuple[int, int]] = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def suffix(self) -> str:
@@ -944,14 +966,582 @@ def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
     return out
 
 
-# --- Per-Layer RFA Cache ---
+def compile_con_text_to_ir(text: str, ref: ReferenceData) -> Tuple[Any, ...]:
+    """
+    Phase-1 whole-file compiler for a single .con/.inc script.
+
+    Extracts a compact, marshal-serializable tuple of opcode tuples preserving 100% exact
+    diagnostic order, CodeBlock start/end lines, and semantic mutations while folding away
+    comments, blanks, and valid non-structural properties on locally-typed create blocks.
+    """
+    ops: List[Any] = []
+    in_block_comment = False
+    block_comment_start = 0
+    if_stack: List[int] = []
+
+    # Local cursor state for folding known-type property checks & CodeBlock end_line
+    cur_kind = ""          # "", "obj", "geom", "net", "lod", "ai"
+    cur_type = ""          # known template_type if created earlier in this file, else ""
+    active_block_idx = -1  # index in `ops` of the active block op whose [2] is end_line
+    local_obj_types: Dict[str, str] = {}
+    local_geom_types: Dict[str, str] = {}
+
+    def _touch_block(ln: int) -> None:
+        if active_block_idx >= 0:
+            ops[active_block_idx][2] = ln
+
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+
+        if in_block_comment:
+            if RE_END_REM.match(stripped):
+                in_block_comment = False
+            continue
+
+        if not stripped:
+            continue
+
+        if RE_BEGIN_REM.match(stripped):
+            in_block_comment = True
+            block_comment_start = line_no
+            continue
+
+        if RE_END_REM.match(stripped):
+            ops.append(("D", "SYNTAX_UNEXPECTED_ENDREM", "ERROR", line_no, "Unexpected 'endrem' without matching 'beginrem'."))
+            continue
+
+        if RE_LINE_COMMENT.match(stripped):
+            continue
+
+        for pattern, msg in BF2_CONTAMINATION_RULES:
+            if pattern.search(stripped):
+                ops.append(("D", "BF2_CONTAMINATION", "ERROR", line_no, msg))
+
+        for c_tok in RE_CONST_C.findall(stripped):
+            if not ref.is_known_constant(c_tok):
+                ops.append((
+                    "D",
+                    "UNKNOWN_CONSTANT",
+                    "WARN",
+                    line_no,
+                    f"Unknown engine constant '{c_tok}' (not found in reference/constants.txt).",
+                ))
+
+        if RE_IF.match(stripped):
+            if_stack.append(line_no)
+            _touch_block(line_no)
+            continue
+
+        if RE_ELSEIF.match(stripped):
+            if not if_stack:
+                ops.append(("D", "SYNTAX_UNEXPECTED_ELSEIF", "ERROR", line_no, "Unexpected 'elseif' without matching 'if'."))
+            _touch_block(line_no)
+            continue
+
+        if RE_ELSE.match(stripped):
+            if not if_stack:
+                ops.append(("D", "SYNTAX_UNEXPECTED_ELSE", "ERROR", line_no, "Unexpected 'else' without matching 'if'."))
+            _touch_block(line_no)
+            continue
+
+        if RE_ENDIF.match(stripped):
+            if if_stack:
+                if_stack.pop()
+            else:
+                ops.append(("D", "SYNTAX_UNEXPECTED_ENDIF", "ERROR", line_no, "Unexpected 'endif' without matching 'if'."))
+            _touch_block(line_no)
+            continue
+
+        if RE_VAR_DECL.match(stripped):
+            _touch_block(line_no)
+            continue
+
+        for m_cl in RE_CROSS_LEVEL_REF.finditer(stripped):
+            ops.append(("CL", line_no, m_cl.group(1), m_cl.group(2)))
+
+        m_run = RE_RUN.match(stripped)
+        if m_run:
+            ops.append(("RUN", line_no, stripped.lower().startswith("include"), m_run.group(1)))
+            continue
+
+        stmt_text = RE_RETURN_BIND.sub("", stripped)
+        m_stmt = RE_STATEMENT.match(stmt_text)
+        if not m_stmt:
+            continue
+
+        cls_orig = m_stmt.group(1)
+        method_orig = m_stmt.group(2)
+        cls_name = cls_orig.lower()
+        method_name = method_orig.lower()
+        args_str = (m_stmt.group(3) or "").strip()
+        args = args_str.split()
+
+        if len(args) == 1 and RE_FLOAT.match(args[0]):
+            if ref.is_vec3_property(cls_name, method_name):
+                val = args[0]
+                ops.append((
+                    "D",
+                    "VEC3_SCALAR_SHORTHAND",
+                    "INFO",
+                    line_no,
+                    f"Property '{cls_orig}.{method_orig}' expects a Vec3 (x/y/z), got single number '{val}'. BF1942 accepts this shorthand, but '{val}/{val}/{val}' is explicit and enables the color picker.",
+                ))
+
+        # Check UNKNOWN_CLASS_METHOD unless handled by matrix (or deferred for active block with unknown local type)
+        is_deferred_active_prop = (
+            (cls_name == "objecttemplate" and cur_kind == "obj" and not cur_type and method_name not in ("create", "active"))
+            or (cls_name == "geometrytemplate" and cur_kind == "geom" and not cur_type and method_name not in ("create", "active", "setactive"))
+        )
+        handled_by_matrix_known = (
+            (cls_name == "objecttemplate" and cur_kind == "obj" and bool(cur_type) and method_name not in ("create", "active"))
+            or (cls_name == "geometrytemplate" and cur_kind == "geom" and bool(cur_type) and method_name not in ("create", "active", "setactive"))
+        )
+        if not is_deferred_active_prop and not handled_by_matrix_known and ref.loaded_mdt:
+            if cls_name in ref.mdt_classes and not ref.is_known_mdt_property(cls_name, method_name):
+                ops.append(("DC", line_no, cls_orig, method_orig))
+
+        if cls_name == "objecttemplate":
+            if method_name == "create" and len(args) >= 2:
+                t_type, t_name = args[0], args[1]
+                t_type_l = t_type.lower()
+                if t_type_l in BFV_ONLY_OBJECT_TYPES:
+                    ops.append(("D", "BFV_ONLY_TYPE", "ERROR", line_no, f"ObjectTemplate type '{t_type}' is Battlefield Vietnam-only and not supported in BF1942."))
+                elif t_type_l != "genericfirearm" and t_type_l not in ref.object_types:
+                    ops.append(("D", "UNKNOWN_TEMPLATE_TYPE", "WARN", line_no, f"Unknown ObjectTemplate type '{t_type}'."))
+                t_key = t_name.lower()
+                local_obj_types.setdefault(t_key, t_type)
+                cur_kind = "obj"
+                cur_type = local_obj_types[t_key]
+                active_block_idx = len(ops)
+                ops.append(["OC", line_no, line_no, t_type, t_name])
+                continue
+
+            if method_name == "active" and len(args) >= 1:
+                t_name = args[0]
+                t_key = t_name.lower()
+                cur_kind = "obj"
+                cur_type = local_obj_types.get(t_key, "")
+                active_block_idx = len(ops)
+                ops.append(["OA", line_no, line_no, t_name])
+                continue
+
+            if cur_kind == "obj":
+                _touch_block(line_no)
+                if cur_type:
+                    prop_status, prop_hint = ref.check_property_for_type("objectTemplate", cur_type, method_name)
+                    if prop_status == "missing_set_prefix":
+                        ops.append((
+                            "D",
+                            "UNKNOWN_ENGINE_PROPERTY",
+                            "WARN",
+                            line_no,
+                            f"Property 'ObjectTemplate.{method_orig}' requires the 'set' prefix in BF1942_r.exe — use 'ObjectTemplate.{prop_hint}' instead (bare form fails with 'Unknown object or method!').",
+                        ))
+                    elif prop_status == "wrong_type":
+                        ops.append((
+                            "D",
+                            "PROPERTY_TYPE_MISMATCH",
+                            "WARN",
+                            line_no,
+                            f"Property 'ObjectTemplate.{method_orig}' is not supported on '{cur_type}' in BF1942_r.exe (likely a silent no-op).",
+                        ))
+                    elif prop_status == "unknown":
+                        is_obsolete_flare = method_name in OBSOLETE_VANILLA_FLARE_PROPERTIES
+                        ops.append((
+                            "D",
+                            "UNKNOWN_ENGINE_PROPERTY",
+                            "INFO" if is_obsolete_flare else "WARN",
+                            line_no,
+                            (
+                                f"Obsolete pre-release lens-flare property 'ObjectTemplate.{method_orig}' (copied by Battlecraft/vanilla SkyAndSun.con templates; ignored by BF1942.exe)."
+                                if is_obsolete_flare
+                                else f"Unknown property 'ObjectTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command — logs 'Unknown object or method!')."
+                            ),
+                        ))
+                else:
+                    ops.append(("PA", False, line_no, cls_orig, method_orig, method_name))
+
+                if method_name == "addtemplate" and len(args) >= 1:
+                    ops.append(("AT", line_no, args[0].lower()))
+                elif method_name == "setactivetemplate" and len(args) >= 1 and RE_INT.match(args[0]):
+                    ops.append(("SAT", int(args[0])))
+                elif method_name in ("setposition", "position") and len(args) >= 1:
+                    vec = _parse_vec3_slash(args[0])
+                    if vec is not None:
+                        ops.append(("POS", (vec[0], vec[1], vec[2])))
+                elif method_name in ("setrotation", "rotation") and len(args) >= 1:
+                    vec = _parse_vec3_slash(args[0])
+                    if vec is not None:
+                        ops.append(("ROT", (vec[0], vec[1], vec[2])))
+                elif method_name in ("setentryradius", "entryradius") and len(args) >= 1:
+                    try:
+                        ops.append(("ER", round(float(args[0]), 4)))
+                    except ValueError:
+                        pass
+                elif method_name in ("setrandomgeometries", "randomgeometries") and len(args) >= 1 and RE_INT.match(args[0]):
+                    count = int(args[0])
+                    if 2 <= count <= 64:
+                        ops.append(("RG", count))
+                elif method_name == "removetemplate" and len(args) >= 1 and RE_INT.match(args[0]):
+                    ops.append(("RT", int(args[0])))
+                elif method_name == "setobjecttemplate" and len(args) >= 2:
+                    ops.append(("CH", line_no, args[1].lower(), f"setObjectTemplate(team {args[0]})"))
+                elif method_name in ("template", "settemplate") and len(args) >= 1:
+                    ops.append(("CH", line_no, args[0].lower(), "template(Emitter)"))
+                elif method_name in ("projectiletemplate", "setprojectiletemplate") and len(args) >= 1:
+                    ops.append(("CH", line_no, args[0].lower(), "projectileTemplate"))
+                elif method_name == "addarmoreffect" and len(args) >= 2:
+                    ops.append(("CH", line_no, args[1].lower(), f"addArmorEffect({args[0]})"))
+                elif method_name in ("geometry", "setgeometry") and len(args) >= 1:
+                    ops.append(("GM", line_no, args[0].lower()))
+                elif method_name == "setteamgeometry" and len(args) >= 2:
+                    ops.append(("GM", line_no, args[1].lower()))
+                elif method_name in ("networkableinfo", "setnetworkableinfo") and len(args) >= 1:
+                    ops.append(("NT", line_no, args[0].lower()))
+                elif method_name in ("lodselector", "setlodselector") and len(args) >= 1:
+                    ops.append(("LD", line_no, args[0].lower()))
+                elif method_name == "loadsoundscript" and len(args) >= 1:
+                    ops.append(("SC", line_no, args_str))
+                elif method_name in ("aitemplate", "setaitemplate") and len(args) >= 1:
+                    ops.append(("AI", line_no, args[0].lower()))
+                elif method_name in ("material", "setmaterial") and len(args) >= 1 and RE_INT.match(args[0]):
+                    mid = int(args[0])
+                    if mid >= 0:
+                        ops.append(("MU", line_no, mid, "direct"))
+                elif method_name in ("material2", "setmaterial2") and len(args) >= 1 and RE_INT.match(args[0]):
+                    mid = int(args[0])
+                    if mid >= 0:
+                        ops.append(("MU", line_no, mid, "splash"))
+                elif method_name == "addworkonmaterial" and len(args) >= 1 and RE_INT.match(args[0]):
+                    mid = int(args[0])
+                    if mid >= 0:
+                        ops.append(("MU", line_no, mid, "emitter"))
+
+        elif cls_name == "geometrytemplate":
+            if method_name == "create" and len(args) >= 2:
+                g_type, g_name = args[0], args[1]
+                g_key = g_name.lower()
+                local_geom_types.setdefault(g_key, g_type)
+                cur_kind = "geom"
+                cur_type = local_geom_types[g_key]
+                active_block_idx = len(ops)
+                ops.append(["GC", line_no, line_no, g_type, g_name])
+                continue
+
+            if method_name in ("active", "setactive") and len(args) >= 1:
+                g_name = args[0]
+                g_key = g_name.lower()
+                cur_kind = "geom"
+                cur_type = local_geom_types.get(g_key, "")
+                active_block_idx = len(ops)
+                ops.append(["GA", line_no, line_no, g_name])
+                continue
+
+            if cur_kind == "geom":
+                _touch_block(line_no)
+                if cur_type:
+                    prop_status, prop_hint = ref.check_property_for_type("geometryTemplate", cur_type, method_name)
+                    if prop_status == "missing_set_prefix":
+                        ops.append((
+                            "D",
+                            "UNKNOWN_ENGINE_PROPERTY",
+                            "WARN",
+                            line_no,
+                            f"Property 'GeometryTemplate.{method_orig}' requires the 'set' prefix in BF1942_r.exe — use 'GeometryTemplate.{prop_hint}' instead.",
+                        ))
+                    elif prop_status == "wrong_type":
+                        ops.append((
+                            "D",
+                            "PROPERTY_TYPE_MISMATCH",
+                            "WARN",
+                            line_no,
+                            f"Property 'GeometryTemplate.{method_orig}' is not supported on '{cur_type}' in BF1942_r.exe (likely a silent no-op).",
+                        ))
+                    elif prop_status == "unknown":
+                        ops.append((
+                            "D",
+                            "UNKNOWN_ENGINE_PROPERTY",
+                            "WARN",
+                            line_no,
+                            f"Unknown property 'GeometryTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command).",
+                        ))
+                else:
+                    ops.append(("PA", True, line_no, cls_orig, method_orig, method_name))
+
+                if method_name in ("file", "setfile") and len(args) >= 1:
+                    ops.append(("MF", line_no, args[0]))
+
+        elif cls_name == "networkableinfo":
+            if method_name == "createnewinfo" and len(args) >= 1:
+                cur_kind = "net"
+                cur_type = ""
+                active_block_idx = len(ops)
+                ops.append(["NC", line_no, line_no, args[0]])
+                continue
+            if cur_kind == "net":
+                _touch_block(line_no)
+
+        elif cls_name == "lodselectortemplate":
+            if method_name == "create" and len(args) >= 2:
+                cur_kind = "lod"
+                cur_type = ""
+                active_block_idx = len(ops)
+                ops.append(["LC", line_no, line_no, args[0], args[1]])
+                continue
+            if cur_kind == "lod":
+                _touch_block(line_no)
+
+        elif cls_name == "aitemplate":
+            if method_name == "create" and len(args) >= 1:
+                cur_kind = "ai"
+                cur_type = ""
+                active_block_idx = len(ops)
+                ops.append(["AC", line_no, line_no, args[0]])
+                continue
+            if method_name == "addplugin" and len(args) >= 1:
+                ops.append(("APL", line_no, args[0].lower()))
+            if cur_kind == "ai":
+                _touch_block(line_no)
+
+        elif cls_name == "aitemplateplugin":
+            if method_name == "create" and len(args) >= 2:
+                cur_kind = "ai"
+                cur_type = ""
+                active_block_idx = len(ops)
+                ops.append(["AP", line_no, line_no, args[0], args[1]])
+                continue
+            if cur_kind == "ai":
+                _touch_block(line_no)
+
+        elif cls_name == "aistrategy":
+            if method_name in ("createconstantcondition", "createhomogenouscondition", "createheterogeneouscondition", "createareacondition", "createprerequisite", "createstrategy") and len(args) >= 1:
+                st_type = "Prerequisite" if method_name == "createprerequisite" else ("Strategy" if method_name == "createstrategy" else "Condition")
+                cur_kind = "ai"
+                cur_type = ""
+                active_block_idx = len(ops)
+                ops.append(["AS", line_no, line_no, st_type, args[0]])
+                continue
+            if method_name in (
+                "addcondition",
+                "setprerequisite",
+                "setactivecondition",
+                "setactiveprerequisite",
+                "setactivestrategy",
+                "addrequiredprecedingstrategy",
+                "addprohibitedprecedingstrategy",
+                "forcestrategy",
+            ) and len(args) >= 1:
+                ops.append(("ASR", line_no, args[0].lower()))
+            if cur_kind == "ai":
+                _touch_block(line_no)
+
+        elif cls_name == "aisettings":
+            if method_name == "createbehaviourmodifiers" and len(args) >= 1:
+                cur_kind = "ai"
+                cur_type = ""
+                active_block_idx = len(ops)
+                ops.append(["AB", line_no, line_no, args[0]])
+                continue
+            if method_name in ("setbasicbotweights", "activebehaviourmodifiers") and len(args) >= 1:
+                ops.append(("ASR", line_no, args[0].lower()))
+
+        elif cls_name == "ai" and method_name == "addsaistrategy" and len(args) >= 2:
+            ops.append(("ASR", line_no, args[1].lower()))
+
+        elif cls_name == "materialmanager":
+            if method_name == "material" and len(args) >= 1 and RE_INT.match(args[0]):
+                ops.append(("MM", 0, int(args[0]), None, line_no))
+            elif method_name == "materialattgroup" and len(args) >= 1 and RE_INT.match(args[0]):
+                ops.append(("MM", 1, int(args[0]), None, line_no))
+            elif method_name == "materialdefgroup" and len(args) >= 1 and RE_INT.match(args[0]):
+                ops.append(("MM", 2, int(args[0]), None, line_no))
+            elif method_name == "attgroup" and len(args) >= 1 and RE_INT.match(args[0]):
+                ops.append(("MM", 3, int(args[0]), None, line_no))
+            elif method_name == "defgroup" and len(args) >= 1 and RE_INT.match(args[0]):
+                ops.append(("MM", 4, int(args[0]), None, line_no))
+            elif method_name == "seteffecttemplate" and len(args) >= 1:
+                ops.append(("MM", 5, args[0].lower(), None, line_no))
+            elif method_name == "setcell" and len(args) >= 2:
+                a0 = int(args[0]) if RE_INT.match(args[0]) else None
+                a1 = int(args[1]) if RE_INT.match(args[1]) else None
+                ops.append(("MM", 6, a0, a1, line_no))
+                if len(args) >= 3:
+                    ops.append(("MM", 5, args[2].lower(), None, line_no))
+
+        elif cls_name == "soldiersound" and method_name == "addmaterialtosound" and len(args) >= 2 and RE_INT.match(args[0]):
+            mid = int(args[0])
+            if mid >= 0:
+                ops.append(("SS", mid, args[1]))
+
+        elif cls_name == "game" and method_name == "setkit" and len(args) >= 3:
+            ops.append(("PO", line_no, args[2].lower()))
+
+        elif cls_name == "game" and method_name in ("setloadpicture", "loadpicture", "setserverinfoicon", "serverinfoicon") and len(args) >= 1:
+            raw_tex = args_str.strip().strip('"').strip("'")
+            if raw_tex:
+                ops.append(("MT", line_no, method_orig, raw_tex))
+
+        elif cls_name == "environmentsound" and method_name == "load" and len(args) >= 1:
+            raw_ssc = args_str.strip().strip('"').strip("'")
+            if raw_ssc:
+                ops.append(("ES", line_no, raw_ssc))
+
+        elif cls_name == "texturemanager" and method_name in ("alternativepath", "setalternativepath", "addalternativepath") and len(args) >= 1:
+            raw_alt = args_str.strip().strip('"').strip("'")
+            if raw_alt:
+                ops.append(("TP", line_no, raw_alt))
+
+        elif cls_name == "shadermanager" and method_name == "settextureparam" and len(args) >= 2:
+            if args[0].lower() == "envmap":
+                raw_env = args_str[len(args[0]):].strip().strip('"').strip("'")
+                if raw_env:
+                    ops.append(("EM", line_no, raw_env))
+
+        elif cls_name == "object" and method_name == "create" and len(args) >= 1:
+            ops.append(("PO", line_no, args[0].lower()))
+            active_block_idx = -1
+
+    if in_block_comment:
+        ops.append(("D", "SYNTAX_UNCLOSED_REM", "ERROR", block_comment_start, "Unclosed 'beginrem' block comment."))
+    for open_if_line in if_stack:
+        ops.append(("D", "SYNTAX_UNCLOSED_IF", "ERROR", open_if_line, "Unclosed 'if' statement (missing 'endif')."))
+
+    return tuple(tuple(op) if isinstance(op, list) else op for op in ops)
+
+
+# --- Per-Layer RFA Cache + Whole-File Disk Parse Cache ---
 
 class LayerCacheManager:
-    """Builds and loads per-layer mtime+size JSON caches for static base/mod .rfa stacks."""
+    """Builds and loads per-layer mtime+size JSON caches for static base/mod .rfa stacks
+    plus a deterministic whole-file (path, size, mtime_ns) marshal cache for disk .con/.sm files."""
 
     def __init__(self, cache_dir: Optional[Path] = None, enabled: bool = True) -> None:
         self.enabled = enabled
         self.cache_dir = cache_dir or (Path(__file__).resolve().parents[2] / ".cache")
+        self._file_cache_loaded = False
+        self._file_cache_dirty = False
+        self._file_cache_ref_fp = ""
+        self._sm_disk_cache: Dict[str, Tuple[int, int, Tuple[Tuple[int, ...], ...]]] = {}
+        self._con_disk_cache: Dict[str, Tuple[int, int, Tuple[Any, ...]]] = {}
+        self.stats: Dict[str, int] = {"sm_hits": 0, "sm_misses": 0, "con_hits": 0, "con_misses": 0}
+
+    def _file_cache_path(self) -> Path:
+        py_tag = f"py{sys.version_info[0]}{sys.version_info[1]}"
+        return self.cache_dir / f"file_parse_cache_v{FILE_PARSE_CACHE_VERSION}_{py_tag}.marshal"
+
+    def _ensure_file_cache_loaded(self, ref_fp: str = "") -> None:
+        if not self.enabled:
+            return
+        if self._file_cache_loaded:
+            if ref_fp and self._file_cache_ref_fp and self._file_cache_ref_fp != ref_fp:
+                self._con_disk_cache.clear()
+                self._file_cache_ref_fp = ref_fp
+                self._file_cache_dirty = True
+            elif ref_fp and not self._file_cache_ref_fp:
+                self._file_cache_ref_fp = ref_fp
+            return
+        self._file_cache_loaded = True
+        cfile = self._file_cache_path()
+        if cfile.is_file():
+            try:
+                raw = marshal.loads(cfile.read_bytes())
+                if isinstance(raw, dict) and raw.get("v") == FILE_PARSE_CACHE_VERSION:
+                    sm_data = raw.get("sm")
+                    if isinstance(sm_data, dict):
+                        self._sm_disk_cache = sm_data
+                    saved_ref_fp = str(raw.get("ref_fp") or "")
+                    con_data = raw.get("con")
+                    if isinstance(con_data, dict) and (not ref_fp or saved_ref_fp == ref_fp):
+                        self._con_disk_cache = con_data
+                        self._file_cache_ref_fp = saved_ref_fp or ref_fp
+                    else:
+                        self._file_cache_ref_fp = ref_fp
+                    return
+            except Exception:
+                pass
+        self._file_cache_ref_fp = ref_fp
+
+    def get_or_scan_disk_sm(
+        self,
+        fpath: Path,
+        abs_str: Optional[str] = None,
+        stat_pair: Optional[Tuple[int, int]] = None,
+    ) -> List[List[int]]:
+        """Return COL material IDs for a disk .sm file using (path, size, mtime_ns) whole-file cache."""
+        if not self.enabled:
+            return _scan_sm_bytes_col_mats(fpath.read_bytes())
+        self._ensure_file_cache_loaded()
+        try:
+            if stat_pair is None:
+                st = os.stat(abs_str or fpath)
+                sz, mt = st.st_size, st.st_mtime_ns
+            else:
+                sz, mt = stat_pair
+            key = (abs_str or os.path.abspath(str(fpath))).lower()
+        except OSError:
+            return []
+        hit = self._sm_disk_cache.get(key)
+        if hit is not None and hit[0] == sz and hit[1] == mt:
+            self.stats["sm_hits"] += 1
+            return [list(c) for c in hit[2]]
+        self.stats["sm_misses"] += 1
+        cols = _scan_sm_bytes_col_mats(fpath.read_bytes())
+        self._sm_disk_cache[key] = (sz, mt, tuple(tuple(c) for c in cols))
+        self._file_cache_dirty = True
+        return cols
+
+    def get_or_parse_disk_con(
+        self,
+        fpath: Path,
+        ref: ReferenceData,
+        abs_str: Optional[str] = None,
+        stat_pair: Optional[Tuple[int, int]] = None,
+    ) -> Tuple[Any, ...]:
+        """Return compiled Phase-1 IR ops for a disk .con/.inc file using (path, size, mtime_ns) whole-file cache."""
+        ref_fp = ref.cache_fingerprint()
+        self._ensure_file_cache_loaded(ref_fp)
+        path_str = abs_str or os.path.abspath(str(fpath))
+        if stat_pair is None:
+            st = os.stat(path_str)
+            sz, mt = st.st_size, st.st_mtime_ns
+        else:
+            sz, mt = stat_pair
+        key = path_str.lower()
+        hit = self._con_disk_cache.get(key)
+        if hit is not None and hit[0] == sz and hit[1] == mt:
+            self.stats["con_hits"] += 1
+            return hit[2]
+        self.stats["con_misses"] += 1
+        with open(path_str, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        ir_ops = compile_con_text_to_ir(text, ref)
+        self._con_disk_cache[key] = (sz, mt, ir_ops)
+        self._file_cache_dirty = True
+        return ir_ops
+
+    def flush_file_cache(self) -> None:
+        """Atomically persist the whole-file disk parse cache if any entries were added/updated."""
+        if not self.enabled or not self._file_cache_dirty:
+            return
+        try:
+            if len(self._sm_disk_cache) > 40000:
+                self._sm_disk_cache = dict(list(self._sm_disk_cache.items())[-30000:])
+            if len(self._con_disk_cache) > 60000:
+                self._con_disk_cache = dict(list(self._con_disk_cache.items())[-45000:])
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            cfile = self._file_cache_path()
+            tmp = cfile.with_suffix(".tmp")
+            payload = {
+                "v": FILE_PARSE_CACHE_VERSION,
+                "ref_fp": self._file_cache_ref_fp,
+                "sm": self._sm_disk_cache,
+                "con": self._con_disk_cache,
+            }
+            tmp.write_bytes(marshal.dumps(payload, 4))
+            os.replace(tmp, cfile)
+            self._file_cache_dirty = False
+        except OSError:
+            pass
 
     @staticmethod
     def fingerprint_rfas(rfa_paths: List[Path]) -> str:
@@ -1117,12 +1707,13 @@ class VFSIndex:
         self.cached_parsed: Dict[Tuple[str, str], Dict[str, Any]] = preloaded_base.cached_parsed if preloaded_base else {}
         self.cache_stats: List[Dict[str, Any]] = list(preloaded_base.cache_stats) if preloaded_base else []
         # Winning .sm collision material IDs per COL block: rel_lower -> [[col0_mats], [col1_mats], ...]
-        self.sm_col_mats: Dict[str, List[List[int]]] = dict(preloaded_base.sm_col_mats) if preloaded_base else {}
+        # Share read-only references when preloaded_base is supplied (avoids 30x copies across levels).
+        self.sm_col_mats: Dict[str, List[List[int]]] = preloaded_base.sm_col_mats if preloaded_base else {}
         self.level_sm_col_mats: Dict[str, List[List[int]]] = {}
 
         # Mesh lookup by lowercase stem (e.g. "willy_m1") and relative path under standardmesh/treemesh/aimeshes
-        self.mesh_stems: Set[str] = set(preloaded_base.mesh_stems) if preloaded_base else set()
-        self.mesh_relpaths: Set[str] = set(preloaded_base.mesh_relpaths) if preloaded_base else set()
+        self.mesh_stems: Set[str] = preloaded_base.mesh_stems if preloaded_base else set()
+        self.mesh_relpaths: Set[str] = preloaded_base.mesh_relpaths if preloaded_base else set()
         self.level_mesh_stems: Set[str] = set()
         self.level_mesh_relpaths: Set[str] = set()
         self.level_name: Optional[str] = self.level_dir.name if self.level_dir else None
@@ -1190,27 +1781,47 @@ class VFSIndex:
 
                 walk_targets = asset_roots if asset_roots else [bdir]
                 prefix_as_objects = (not asset_roots and bdir.name.lower().startswith("objects"))
+                bdir_resolved = bdir.resolve()
+                bdir_str = str(bdir_resolved)
+
+                def _walk_base_dir(dir_str: str, rel_prefix: str) -> None:
+                    try:
+                        with os.scandir(dir_str) as it:
+                            for de in it:
+                                name = de.name
+                                rel = f"{rel_prefix}/{name.lower()}" if rel_prefix else name.lower()
+                                if de.is_dir(follow_symlinks=True):
+                                    _walk_base_dir(de.path, rel)
+                                elif de.is_file(follow_symlinks=True):
+                                    final_rel = f"objects/{rel}" if (prefix_as_objects and not rel.startswith("objects/")) else rel
+                                    abs_p = de.path
+                                    fpath = Path(abs_p)
+                                    vfs_entry = VFSEntry(layer=label, rel_path=final_rel, source_kind="disk", disk_path=fpath)
+                                    vfs_entry._abs_cache = abs_p
+                                    try:
+                                        st = de.stat(follow_symlinks=True)
+                                        vfs_entry._stat_cache = (st.st_size, st.st_mtime_ns)
+                                    except OSError:
+                                        pass
+                                    self._record_entry(self.base_files, final_rel, vfs_entry)
+                                    _collect_mesh_from_rel(final_rel, self.mesh_stems, self.mesh_relpaths)
+                                    if final_rel.endswith(".sm"):
+                                        try:
+                                            cols = self.cache_mgr.get_or_scan_disk_sm(fpath, abs_str=abs_p, stat_pair=vfs_entry._stat_cache)
+                                            if cols:
+                                                self.sm_col_mats[final_rel] = cols
+                                            else:
+                                                self.sm_col_mats.pop(final_rel, None)
+                                        except OSError:
+                                            pass
+                    except OSError:
+                        return
 
                 for target in walk_targets:
-                    for root, _, files in os.walk(target):
-                        root_path = Path(root)
-                        for fname in files:
-                            fpath = root_path / fname
-                            rel = fpath.relative_to(bdir).as_posix().lower()
-                            if prefix_as_objects and not rel.startswith("objects/"):
-                                rel = f"objects/{rel}"
-                            vfs_entry = VFSEntry(layer=label, rel_path=rel, source_kind="disk", disk_path=fpath)
-                            self._record_entry(self.base_files, rel, vfs_entry)
-                            _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
-                            if rel.endswith(".sm"):
-                                try:
-                                    cols = _scan_sm_bytes_col_mats(fpath.read_bytes())
-                                    if cols:
-                                        self.sm_col_mats[rel] = cols
-                                    else:
-                                        self.sm_col_mats.pop(rel, None)
-                                except OSError:
-                                    pass
+                    t_resolved = target.resolve()
+                    t_str = str(t_resolved)
+                    init_rel = "" if t_str == bdir_str else t_resolved.relative_to(bdir_resolved).as_posix().lower()
+                    _walk_base_dir(t_str, init_rel)
 
         # 3. Packed level .rfa archives (e.g., aberdeen.rfa -> aberdeen_003.rfa)
         if self.level_rfas:
@@ -1242,7 +1853,8 @@ class VFSIndex:
                         rfa_member=orig,
                     )
                     self._record_entry(self.level_files, rel, entry)
-                    _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
+                    if self._preloaded_base is None:
+                        _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
                     _collect_mesh_from_rel(rel, self.level_mesh_stems, self.level_mesh_relpaths)
 
             # Pre-batch extract all winning .con/.inc files from level .rfa archives (fast!)
@@ -1263,22 +1875,41 @@ class VFSIndex:
 
         # 4. Unpacked --level directory (highest priority)
         if self.level_dir and self.level_dir.exists():
-            for root, _, files in os.walk(self.level_dir):
-                root_path = Path(root)
-                for fname in files:
-                    fpath = root_path / fname
-                    rel = fpath.relative_to(self.level_dir).as_posix().lower()
-                    vfs_entry = VFSEntry(layer="LEVEL", rel_path=rel, source_kind="disk", disk_path=fpath)
-                    self._record_entry(self.level_files, rel, vfs_entry)
-                    _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
-                    _collect_mesh_from_rel(rel, self.level_mesh_stems, self.level_mesh_relpaths)
-                    if rel.endswith(".sm"):
-                        try:
-                            cols = _scan_sm_bytes_col_mats(fpath.read_bytes())
-                            if cols:
-                                self.level_sm_col_mats[rel] = cols
-                        except OSError:
-                            pass
+            ldir_str = str(self.level_dir.resolve())
+
+            def _walk_level_dir(dir_str: str, rel_prefix: str) -> None:
+                try:
+                    with os.scandir(dir_str) as it:
+                        for de in it:
+                            name = de.name
+                            rel = f"{rel_prefix}/{name.lower()}" if rel_prefix else name.lower()
+                            if de.is_dir(follow_symlinks=True):
+                                _walk_level_dir(de.path, rel)
+                            elif de.is_file(follow_symlinks=True):
+                                abs_p = de.path
+                                fpath = Path(abs_p)
+                                vfs_entry = VFSEntry(layer="LEVEL", rel_path=rel, source_kind="disk", disk_path=fpath)
+                                vfs_entry._abs_cache = abs_p
+                                try:
+                                    st = de.stat(follow_symlinks=True)
+                                    vfs_entry._stat_cache = (st.st_size, st.st_mtime_ns)
+                                except OSError:
+                                    pass
+                                self._record_entry(self.level_files, rel, vfs_entry)
+                                if self._preloaded_base is None:
+                                    _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
+                                _collect_mesh_from_rel(rel, self.level_mesh_stems, self.level_mesh_relpaths)
+                                if rel.endswith(".sm"):
+                                    try:
+                                        cols = self.cache_mgr.get_or_scan_disk_sm(fpath, abs_str=abs_p, stat_pair=vfs_entry._stat_cache)
+                                        if cols:
+                                            self.level_sm_col_mats[rel] = cols
+                                    except OSError:
+                                        pass
+                except OSError:
+                    return
+
+            _walk_level_dir(ldir_str, "")
 
     def read_entry_text(self, entry: VFSEntry) -> str:
         if entry.source_kind == "disk" and entry.disk_path:
@@ -1318,13 +1949,15 @@ class VFSIndex:
                 return True
             return False
 
-        if cleaned in self.mesh_stems or cleaned in self.mesh_relpaths:
+        if cleaned in self.level_mesh_stems or cleaned in self.level_mesh_relpaths or cleaned in self.mesh_stems or cleaned in self.mesh_relpaths:
             return True
         basename = cleaned.rsplit("/", 1)[-1]
-        if basename in self.mesh_stems:
+        if basename in self.level_mesh_stems or basename in self.mesh_stems:
             return True
-        if "." in basename and basename.rsplit(".", 1)[0] in self.mesh_stems:
-            return True
+        if "." in basename:
+            stem = basename.rsplit(".", 1)[0]
+            if stem in self.level_mesh_stems or stem in self.mesh_stems:
+                return True
         return False
 
     def resolve_path_lookup(self, raw_rel: str) -> Dict[str, Any]:
@@ -2750,12 +3383,417 @@ class BF42Analyzer:
                 record_warnings=(target_entry.layer in ("LEVEL", "FILE")),
             )
 
+    def _replay_con_ir(
+        self,
+        entry: VFSEntry,
+        ops: Tuple[Any, ...],
+        follow_runs: bool,
+        record_syntax_warnings: bool,
+    ) -> Optional[List[VFSEntry]]:
+        """Phase-2 deterministic replay of a cached per-file .con/.inc IR into live analyzer state.
+        Returns None if a rare duplicate-create type collision requires live type-matrix checking."""
+        if record_syntax_warnings:
+            for op in ops:
+                t = op[0]
+                if t == "OC":
+                    ex = self.object_templates.get(op[4].lower())
+                    if ex is not None and ex.template_type and ex.template_type.lower() != op[3].lower():
+                        return None
+                elif t == "GC":
+                    ex = self.geometry_templates.get(op[4].lower())
+                    if ex is not None and ex.template_type and ex.template_type.lower() != op[3].lower():
+                        return None
+
+        layer = entry.layer
+        disp = entry.display_path()
+        abs_str = entry.abs_path_str()
+        rfa_str = entry.rfa_path_str()
+        rfa_mem = entry.rfa_member or ""
+        cur_lvl_lower = self.vfs.level_name.lower() if (layer == "LEVEL" and self.vfs.level_name) else ""
+
+        current_obj: Optional[TemplateRecord] = None
+        active_add_slot: Optional[int] = None
+        current_geom: Optional[TemplateRecord] = None
+        discovered_runs: List[VFSEntry] = []
+
+        for op in ops:
+            tag = op[0]
+            if tag == "D":
+                if record_syntax_warnings:
+                    self.diagnostics.append(Diagnostic(op[1], op[2], disp, op[3], op[4], abs_str, rfa_str, rfa_mem))
+            elif tag == "DC":
+                if record_syntax_warnings and self.check_class_methods and self.ref.loaded_mdt:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "UNKNOWN_CLASS_METHOD",
+                            "WARN",
+                            disp,
+                            op[1],
+                            f"Unknown command '{op[2]}.{op[3]}' is not registered in BF1942.exe / BF1942_r.exe (typo or removed command).",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+            elif tag == "PA":
+                if record_syntax_warnings:
+                    is_geom, line_no, cls_orig, method_orig, method_name = op[1], op[2], op[3], op[4], op[5]
+                    if not is_geom and current_obj is not None:
+                        if current_obj.template_type:
+                            prop_status, prop_hint = self.ref.check_property_for_type("objectTemplate", current_obj.template_type, method_name)
+                            if prop_status == "missing_set_prefix":
+                                self.diagnostics.append(
+                                    Diagnostic(
+                                        "UNKNOWN_ENGINE_PROPERTY",
+                                        "WARN",
+                                        disp,
+                                        line_no,
+                                        f"Property 'ObjectTemplate.{method_orig}' requires the 'set' prefix in BF1942_r.exe — use 'ObjectTemplate.{prop_hint}' instead (bare form fails with 'Unknown object or method!').",
+                                        abs_str,
+                                        rfa_str,
+                                        rfa_mem,
+                                    )
+                                )
+                            elif prop_status == "wrong_type":
+                                self.diagnostics.append(
+                                    Diagnostic(
+                                        "PROPERTY_TYPE_MISMATCH",
+                                        "WARN",
+                                        disp,
+                                        line_no,
+                                        f"Property 'ObjectTemplate.{method_orig}' is not supported on '{current_obj.template_type}' in BF1942_r.exe (likely a silent no-op).",
+                                        abs_str,
+                                        rfa_str,
+                                        rfa_mem,
+                                    )
+                                )
+                            elif prop_status == "unknown":
+                                is_obsolete_flare = method_name in OBSOLETE_VANILLA_FLARE_PROPERTIES
+                                self.diagnostics.append(
+                                    Diagnostic(
+                                        "UNKNOWN_ENGINE_PROPERTY",
+                                        "INFO" if is_obsolete_flare else "WARN",
+                                        disp,
+                                        line_no,
+                                        (
+                                            f"Obsolete pre-release lens-flare property 'ObjectTemplate.{method_orig}' (copied by Battlecraft/vanilla SkyAndSun.con templates; ignored by BF1942.exe)."
+                                            if is_obsolete_flare
+                                            else f"Unknown property 'ObjectTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command — logs 'Unknown object or method!')."
+                                        ),
+                                        abs_str,
+                                        rfa_str,
+                                        rfa_mem,
+                                    )
+                                )
+                        elif self.check_class_methods and self.ref.loaded_mdt and "objecttemplate" in self.ref.mdt_classes and not self.ref.is_known_mdt_property("objecttemplate", method_name):
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    "UNKNOWN_CLASS_METHOD",
+                                    "WARN",
+                                    disp,
+                                    line_no,
+                                    f"Unknown command '{cls_orig}.{method_orig}' is not registered in BF1942.exe / BF1942_r.exe (typo or removed command).",
+                                    abs_str,
+                                    rfa_str,
+                                    rfa_mem,
+                                )
+                            )
+                    elif is_geom and current_geom is not None:
+                        if current_geom.template_type:
+                            prop_status, prop_hint = self.ref.check_property_for_type("geometryTemplate", current_geom.template_type, method_name)
+                            if prop_status == "missing_set_prefix":
+                                self.diagnostics.append(
+                                    Diagnostic(
+                                        "UNKNOWN_ENGINE_PROPERTY",
+                                        "WARN",
+                                        disp,
+                                        line_no,
+                                        f"Property 'GeometryTemplate.{method_orig}' requires the 'set' prefix in BF1942_r.exe — use 'GeometryTemplate.{prop_hint}' instead.",
+                                        abs_str,
+                                        rfa_str,
+                                        rfa_mem,
+                                    )
+                                )
+                            elif prop_status == "wrong_type":
+                                self.diagnostics.append(
+                                    Diagnostic(
+                                        "PROPERTY_TYPE_MISMATCH",
+                                        "WARN",
+                                        disp,
+                                        line_no,
+                                        f"Property 'GeometryTemplate.{method_orig}' is not supported on '{current_geom.template_type}' in BF1942_r.exe (likely a silent no-op).",
+                                        abs_str,
+                                        rfa_str,
+                                        rfa_mem,
+                                    )
+                                )
+                            elif prop_status == "unknown":
+                                self.diagnostics.append(
+                                    Diagnostic(
+                                        "UNKNOWN_ENGINE_PROPERTY",
+                                        "WARN",
+                                        disp,
+                                        line_no,
+                                        f"Unknown property 'GeometryTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command).",
+                                        abs_str,
+                                        rfa_str,
+                                        rfa_mem,
+                                    )
+                                )
+                        elif self.check_class_methods and self.ref.loaded_mdt and "geometrytemplate" in self.ref.mdt_classes and not self.ref.is_known_mdt_property("geometrytemplate", method_name):
+                            self.diagnostics.append(
+                                Diagnostic(
+                                    "UNKNOWN_CLASS_METHOD",
+                                    "WARN",
+                                    disp,
+                                    line_no,
+                                    f"Unknown command '{cls_orig}.{method_orig}' is not registered in BF1942.exe / BF1942_r.exe (typo or removed command).",
+                                    abs_str,
+                                    rfa_str,
+                                    rfa_mem,
+                                )
+                            )
+            elif tag == "CL":
+                if record_syntax_warnings and cur_lvl_lower:
+                    line_no, raw_ref_path, ref_lvl_name = op[1], op[2], op[3]
+                    if ref_lvl_name.lower() != cur_lvl_lower:
+                        is_vanilla_tex = _is_vanilla_texture_cross_dep(ref_lvl_name, raw_ref_path)
+                        cl_sev = "INFO" if is_vanilla_tex else "WARN"
+                        cl_msg = (
+                            f"Cross-level reference to vanilla BF1942 texture in '{ref_lvl_name}': path '{raw_ref_path}' (always present in base BF1942)."
+                            if is_vanilla_tex
+                            else f"Cross-level dependency on '{ref_lvl_name}': path '{raw_ref_path}' points to another level's archive and will fail if '{ref_lvl_name}.rfa' is not installed."
+                        )
+                        self.diagnostics.append(Diagnostic("CROSS_LEVEL_DEPENDENCY", cl_sev, disp, line_no, cl_msg, abs_str, rfa_str, rfa_mem))
+            elif tag == "RUN":
+                if follow_runs:
+                    line_no, is_include, raw_target = op[1], op[2], op[3]
+                    resolved_target = self.vfs.resolve_relative_entry(entry, raw_target, in_level=(layer == "LEVEL"), allow_con_suffix=True)
+                    if resolved_target is None:
+                        if record_syntax_warnings:
+                            target_token = raw_target.strip().strip('"').split()[0].lower() if raw_target.strip() else ""
+                            src_basename = os.path.basename(entry.rel_path.replace("\\", "/")).lower()
+                            is_optional_mp_ai = (
+                                layer == "LEVEL"
+                                and target_token in ("ai", "ai.con")
+                                and src_basename in ("conquest.con", "tdm.con", "ctf.con", "objectivemode.con")
+                            )
+                            if not is_optional_mp_ai:
+                                self.diagnostics.append(
+                                    Diagnostic("UNRESOLVED_RUN", "ERROR", disp, line_no, f"Unresolved 'run'/'include' target: '{raw_target}'.", abs_str, rfa_str, rfa_mem)
+                                )
+                    else:
+                        self._record_file_caller_entry(resolved_target, entry, line_no, "include" if is_include else "run")
+                        discovered_runs.append(resolved_target)
+            elif tag == "OC":
+                line_no, end_line, t_type, t_name = op[1], op[2], op[3], op[4]
+                t_key = t_name.lower()
+                if record_syntax_warnings:
+                    self._check_duplicate_create("ObjectTemplate", t_key, t_name, t_type, layer, entry.rel_path, disp, line_no, abs_str, rfa_str, rfa_mem)
+                else:
+                    self._created_sites[("ObjectTemplate", t_key)].append((layer, self._gamemode_bucket(entry.rel_path), disp, line_no, t_type))
+                rec = self._get_or_create_template(self.object_templates, t_key, t_name, "ObjectTemplate", t_type, layer, disp)
+                current_obj = rec
+                active_add_slot = None
+                current_geom = None
+                rec.blocks.append(CodeBlock(layer, disp, line_no, end_line, "create", [], abs_str, rfa_str, rfa_mem))
+            elif tag == "OA":
+                line_no, end_line, t_name = op[1], op[2], op[3]
+                t_key = t_name.lower()
+                rec = self._get_or_create_template(self.object_templates, t_key, t_name, "ObjectTemplate", None, layer, disp)
+                current_obj = rec
+                active_add_slot = None
+                current_geom = None
+                rec.blocks.append(CodeBlock(layer, disp, line_no, end_line, "active", [], abs_str, rfa_str, rfa_mem))
+            elif tag == "AT":
+                if current_obj is not None:
+                    current_obj.children.append((op[2], disp, op[1], "addTemplate", abs_str, rfa_str, rfa_mem))
+                    current_obj.child_xforms.append(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
+                    active_add_slot = len(current_obj.children) - 1
+            elif tag == "SAT":
+                if current_obj is not None:
+                    slot_i = op[1]
+                    add_indices = [i for i, ch in enumerate(current_obj.children) if ch[3] == "addTemplate"]
+                    active_add_slot = add_indices[slot_i] if 0 <= slot_i < len(add_indices) else None
+            elif tag == "POS":
+                if current_obj is not None and active_add_slot is not None and 0 <= active_add_slot < len(current_obj.child_xforms):
+                    current_obj.child_xforms[active_add_slot] = (list(op[1]), current_obj.child_xforms[active_add_slot][1])
+            elif tag == "ROT":
+                if current_obj is not None and active_add_slot is not None and 0 <= active_add_slot < len(current_obj.child_xforms):
+                    current_obj.child_xforms[active_add_slot] = (current_obj.child_xforms[active_add_slot][0], list(op[1]))
+            elif tag == "ER":
+                if current_obj is not None:
+                    current_obj.entry_radius = op[1]
+            elif tag == "RG":
+                if current_obj is not None:
+                    count = op[1]
+                    for idx in range(len(current_obj.children) - 1, -1, -1):
+                        if current_obj.children[idx][3] == "addTemplate":
+                            base_key, c_disp, c_ln, _, c_abs, c_rfa, c_mem = current_obj.children.pop(idx)
+                            c_pos, c_rot = current_obj.child_xforms.pop(idx) if idx < len(current_obj.child_xforms) else ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+                            expanded = [
+                                (f"{base_key}{i}", c_disp, c_ln, f"addTemplate(random {i}/{count})", c_abs, c_rfa, c_mem)
+                                for i in range(1, count + 1)
+                            ]
+                            expanded_xf = [(list(c_pos), list(c_rot)) for _ in range(count)]
+                            current_obj.children[idx:idx] = expanded
+                            current_obj.child_xforms[idx:idx] = expanded_xf
+                            active_add_slot = None
+                            break
+            elif tag == "RT":
+                if current_obj is not None:
+                    idx = op[1]
+                    add_indices = [i for i, ch in enumerate(current_obj.children) if ch[3] == "addTemplate"]
+                    if 0 <= idx < len(add_indices):
+                        pop_i = add_indices[idx]
+                        current_obj.children.pop(pop_i)
+                        if pop_i < len(current_obj.child_xforms):
+                            current_obj.child_xforms.pop(pop_i)
+                        active_add_slot = None
+            elif tag == "CH":
+                if current_obj is not None:
+                    current_obj.children.append((op[2], disp, op[1], op[3], abs_str, rfa_str, rfa_mem))
+                    current_obj.child_xforms.append(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
+            elif tag == "GM":
+                if current_obj is not None:
+                    current_obj.geometries.append((op[2], disp, op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "NT":
+                if current_obj is not None:
+                    current_obj.networkables.append((op[2], disp, op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "LD":
+                if current_obj is not None:
+                    current_obj.lod_selectors.append((op[2], disp, op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "SC":
+                if current_obj is not None:
+                    current_obj.sound_scripts.append((op[2], disp, op[1], entry))
+            elif tag == "AI":
+                if current_obj is not None:
+                    current_obj.ai_templates.append((op[2], disp, op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "MU":
+                if current_obj is not None:
+                    self.material_users.append((op[2], current_obj.name, current_obj.template_type or "", op[3], layer, op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "GC":
+                line_no, end_line, g_type, g_name = op[1], op[2], op[3], op[4]
+                g_key = g_name.lower()
+                if record_syntax_warnings:
+                    self._check_duplicate_create("GeometryTemplate", g_key, g_name, g_type, layer, entry.rel_path, disp, line_no, abs_str, rfa_str, rfa_mem)
+                else:
+                    self._created_sites[("GeometryTemplate", g_key)].append((layer, self._gamemode_bucket(entry.rel_path), disp, line_no, g_type))
+                rec = self._get_or_create_template(self.geometry_templates, g_key, g_name, "GeometryTemplate", g_type, layer, disp)
+                current_geom = rec
+                current_obj = None
+                rec.blocks.append(CodeBlock(layer, disp, line_no, end_line, "create", [], abs_str, rfa_str, rfa_mem))
+            elif tag == "GA":
+                line_no, end_line, g_name = op[1], op[2], op[3]
+                g_key = g_name.lower()
+                rec = self._get_or_create_template(self.geometry_templates, g_key, g_name, "GeometryTemplate", None, layer, disp)
+                current_geom = rec
+                current_obj = None
+                rec.blocks.append(CodeBlock(layer, disp, line_no, end_line, "active", [], abs_str, rfa_str, rfa_mem))
+            elif tag == "MF":
+                if current_geom is not None:
+                    current_geom.mesh_files.append((op[2], disp, op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "NC":
+                line_no, end_line, n_name = op[1], op[2], op[3]
+                rec = self._get_or_create_template(self.networkable_infos, n_name.lower(), n_name, "NetworkableInfo", "NetworkableInfo", layer, disp)
+                current_obj = current_geom = None
+                rec.blocks.append(CodeBlock(layer, disp, line_no, end_line, "create", [], abs_str, rfa_str, rfa_mem))
+            elif tag == "LC":
+                line_no, end_line, l_type, l_name = op[1], op[2], op[3], op[4]
+                rec = self._get_or_create_template(self.lod_selectors, l_name.lower(), l_name, "LodSelectorTemplate", l_type, layer, disp)
+                current_obj = current_geom = None
+                rec.blocks.append(CodeBlock(layer, disp, line_no, end_line, "create", [], abs_str, rfa_str, rfa_mem))
+            elif tag == "AC":
+                line_no, end_line, a_name = op[1], op[2], op[3]
+                rec = self._get_or_create_template(self.ai_templates, a_name.lower(), a_name, "aiTemplate", "aiTemplate", layer, disp)
+                current_obj = current_geom = None
+                rec.blocks.append(CodeBlock(layer, disp, line_no, end_line, "create", [], abs_str, rfa_str, rfa_mem))
+            elif tag == "AP":
+                line_no, end_line, ap_type, ap_name = op[1], op[2], op[3], op[4]
+                rec = self._get_or_create_template(self.ai_plugins, ap_name.lower(), ap_name, "aiTemplatePlugIn", ap_type, layer, disp)
+                current_obj = current_geom = None
+                rec.blocks.append(CodeBlock(layer, disp, line_no, end_line, "create", [], abs_str, rfa_str, rfa_mem))
+            elif tag == "AS":
+                line_no, end_line, st_type, st_name = op[1], op[2], op[3], op[4]
+                rec = self._get_or_create_template(self.ai_strategies, st_name.lower(), st_name, "aiStrategy", st_type, layer, disp)
+                current_obj = current_geom = None
+                rec.blocks.append(CodeBlock(layer, disp, line_no, end_line, "create", [], abs_str, rfa_str, rfa_mem))
+            elif tag == "AB":
+                line_no, end_line, bm_name = op[1], op[2], op[3]
+                rec = self._get_or_create_template(self.ai_strategies, bm_name.lower(), bm_name, "aiSettings", "BehaviourModifiers", layer, disp)
+                current_obj = current_geom = None
+                rec.blocks.append(CodeBlock(layer, disp, line_no, end_line, "create", [], abs_str, rfa_str, rfa_mem))
+            elif tag == "APL":
+                self.ai_plugin_refs.append((op[2], op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "ASR":
+                self.ai_strategy_refs.append((op[2], op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "MM":
+                mk, a1, a2, line_no = op[1], op[2], op[3], op[4]
+                if mk == 0:
+                    self.defined_material_ids.add(a1)
+                    self.defined_att_groups.add(a1)
+                    self.defined_def_groups.add(a1)
+                elif mk == 1:
+                    self.defined_att_groups.add(a1)
+                elif mk == 2:
+                    self.defined_def_groups.add(a1)
+                elif mk == 3:
+                    if record_syntax_warnings:
+                        self.material_group_refs.append(("attGroup", a1, disp, line_no, abs_str, rfa_str, rfa_mem))
+                elif mk == 4:
+                    if record_syntax_warnings:
+                        self.material_group_refs.append(("defGroup", a1, disp, line_no, abs_str, rfa_str, rfa_mem))
+                elif mk == 5:
+                    self.material_effect_refs.append((a1, line_no, abs_str, rfa_str, rfa_mem))
+                elif mk == 6:
+                    if record_syntax_warnings:
+                        if a1 is not None:
+                            self.material_group_refs.append(("attGroup", a1, disp, line_no, abs_str, rfa_str, rfa_mem))
+                        if a2 is not None:
+                            self.material_group_refs.append(("defGroup", a2, disp, line_no, abs_str, rfa_str, rfa_mem))
+            elif tag == "SS":
+                self.material_sounds[op[1]] = op[2]
+            elif tag == "PO":
+                if layer in ("LEVEL", "FILE"):
+                    self.placed_objects.append((op[2], disp, op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "MT":
+                if record_syntax_warnings:
+                    self.menu_tex_refs.append((op[2], op[3], disp, op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "ES":
+                if record_syntax_warnings:
+                    self.env_sound_refs.append((op[2], disp, op[1], entry))
+            elif tag == "TP":
+                if record_syntax_warnings:
+                    self.alt_texture_paths.append((op[2], disp, op[1], abs_str, rfa_str, rfa_mem))
+            elif tag == "EM":
+                if record_syntax_warnings:
+                    self.envmap_refs.append((op[2], disp, op[1], abs_str, rfa_str, rfa_mem, entry))
+
+        return discovered_runs
+
     def _parse_entry(
         self,
         entry: VFSEntry,
         follow_runs: bool,
         record_syntax_warnings: bool,
     ) -> List[VFSEntry]:
+        if entry.source_kind == "disk" and entry.disk_path is not None and self.vfs.cache_mgr.enabled:
+            try:
+                ir_ops = self.vfs.cache_mgr.get_or_parse_disk_con(
+                    entry.disk_path,
+                    self.ref,
+                    abs_str=entry.abs_path_str(),
+                    stat_pair=entry._stat_cache,
+                )
+            except OSError as exc:
+                self.diagnostics.append(
+                    Diagnostic("FILE_READ_ERROR", "ERROR", entry.display_path(), 1, f"Could not read file: {exc}", entry.abs_path_str(), entry.rfa_path_str(), entry.rfa_member or "")
+                )
+                return []
+            replayed = self._replay_con_ir(entry, ir_ops, follow_runs=follow_runs, record_syntax_warnings=record_syntax_warnings)
+            if replayed is not None:
+                return replayed
+
         layer = entry.layer
         disp = entry.display_path()
         abs_str = entry.abs_path_str()
@@ -3583,7 +4621,7 @@ class BF42Analyzer:
             else:
                 self._record_file_caller_entry(resolved, src_entry, line_no, "EnvironmentSound.load")
 
-        if self.vfs.mesh_stems:
+        if self.vfs.mesh_stems or self.vfs.level_mesh_stems:
             for rec in self.geometry_templates.values():
                 if not any(ly in rec.defined_layers for ly in target_layers):
                     continue
@@ -4835,6 +5873,7 @@ def run_audit_levels(
                     "diagnostics": diags_dicts,
                 })
 
+    cache_mgr.flush_file_cache()
     return {
         "ok": True,
         "audit_kind": "levels",
@@ -5226,6 +6265,7 @@ def run_audit_mod(
                         "diagnostics": diags_dicts,
                     })
 
+    cache_mgr.flush_file_cache()
     return {
         "ok": True,
         "audit_kind": "full-mod" if include_levels else "mod",
@@ -6003,6 +7043,7 @@ def main() -> int:
         analyzer.load_rfa_members(parsed_rfa_members)
     if vfs.level_files or args.file or parsed_rfa_members:
         analyzer.validate_references()
+    cache_mgr.flush_file_cache()
 
     if args.command == "symbols":
         payload = {
