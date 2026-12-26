@@ -51,6 +51,29 @@ function prepareAuditViewData(report) {
     });
 
     const depGraph = Array.isArray(report && report.dependency_graph) ? report.dependency_graph : [];
+    const rawOverrides = Array.isArray(report && report.vanilla_overrides) ? report.vanilla_overrides : [];
+    const vanillaOverrides = rawOverrides.map((o) => ({
+        name: String((o && o.name) || ""),
+        type: String((o && o.type) || ""),
+        action: String((o && o.action) || "create"),
+        modFile: shortenDiagnosticFile(o && o.mod_file),
+        modLine: Math.max(1, Number(o && o.mod_line) || 1),
+        modAbsPath: (o && o.mod_abs_path) ? String(o.mod_abs_path) : "",
+        modRfaPath: (o && o.mod_rfa_path) ? String(o.mod_rfa_path) : "",
+        modRfaMember: (o && o.mod_rfa_member) ? String(o.mod_rfa_member) : "",
+        baseLayer: String((o && o.base_layer) || "VANILLA"),
+        baseFile: shortenDiagnosticFile(o && o.base_file),
+        baseLine: Math.max(1, Number(o && o.base_line) || 1),
+        baseAbsPath: (o && o.base_abs_path) ? String(o.base_abs_path) : "",
+        baseRfaPath: (o && o.base_rfa_path) ? String(o.base_rfa_path) : "",
+        baseRfaMember: (o && o.base_rfa_member) ? String(o.base_rfa_member) : ""
+    })).filter((o) => o.name);
+    let totalInfos = 0;
+    for (const lvl of levels) {
+        for (const d of lvl.diagnostics) {
+            if (d.severity !== "ERROR" && d.severity !== "WARN") totalInfos++;
+        }
+    }
     const rawScope = report && report.scope && typeof report.scope === "object" ? report.scope : null;
     const scope = rawScope && rawScope.label
         ? {
@@ -85,12 +108,14 @@ function prepareAuditViewData(report) {
         mode: String((report && report.mode) || "deps"),
         modeLabel: modeLabels[report && report.mode] || String((report && report.mode) || "deps"),
         scriptsScanned: Number(report && report.scripts_scanned) || 0,
-        overridesCount: Number(report && report.overrides_count) || 0,
+        overridesCount: Number(report && report.overrides_count) || vanillaOverrides.length,
+        vanillaOverrides,
         totalLevels: Number(report && report.total_levels) || 0,
         levelsWithIssues: Number(report && report.levels_with_issues) || 0,
         levelsWithCrossDeps: Number(report && report.levels_with_cross_deps) || 0,
         totalErrors: Number(report && report.total_errors) || 0,
         totalWarnings: Number(report && report.total_warnings) || 0,
+        totalInfos,
         scope,
         freshness,
         depGraph,
@@ -111,22 +136,28 @@ function buildAuditReportHtml(report) {
         : (isModOnly
             ? "Filter by category (e.g. Objects/Vehicles), file, diagnostic code, or message..."
             : "Filter by level, file, diagnostic code (e.g. MISSING_TEMPLATE, BAD_ENVMAP_PREFIX), or message...");
+    const ovClickableCls = viewData.overridesCount > 0 ? " stat-card-clickable" : "";
+    const ovTip = viewData.overridesCount > 0 ? ' title="Click to inspect the Vanilla / Parent Template Overrides list"' : "";
+    const ovCardHtml = `<div class="stat-card${ovClickableCls}" id="stat-card-overrides"${ovTip}><div class="stat-label">Vanilla Overrides</div><div class="stat-val">${viewData.overridesCount}</div></div>`;
     const statCardsHtml = isFullMod
         ? `<div class="stat-card"><div class="stat-label">Mod Scripts</div><div class="stat-val">${viewData.scriptsScanned}</div></div>
         <div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
         <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
         <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
-        <div class="stat-card"><div class="stat-label">Vanilla Overrides</div><div class="stat-val">${viewData.overridesCount}</div></div>`
+        <div class="stat-card"><div class="stat-label">Info</div><div class="stat-val stat-info">${viewData.totalInfos}</div></div>
+        ${ovCardHtml}`
         : (isModOnly
             ? `<div class="stat-card"><div class="stat-label">Scripts Scanned</div><div class="stat-val">${viewData.scriptsScanned}</div></div>
         <div class="stat-card"><div class="stat-label">Categories w/ Issues</div><div class="stat-val">${viewData.levelsWithIssues}</div></div>
         <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
         <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
-        <div class="stat-card"><div class="stat-label">Vanilla Overrides</div><div class="stat-val">${viewData.overridesCount}</div></div>`
+        <div class="stat-card"><div class="stat-label">Info</div><div class="stat-val stat-info">${viewData.totalInfos}</div></div>
+        ${ovCardHtml}`
             : `<div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
         <div class="stat-card"><div class="stat-label">Levels w/ Findings</div><div class="stat-val">${viewData.levelsWithIssues}</div></div>
         <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
         <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
+        <div class="stat-card"><div class="stat-label">Info</div><div class="stat-val stat-info">${viewData.totalInfos}</div></div>
         <div class="stat-card"><div class="stat-label">Cross-Level Deps</div><div class="stat-val">${viewData.levelsWithCrossDeps}</div></div>`);
     const viewGroupLabel = isModOnly ? "By Category" : (isFullMod ? "By Area / Level" : "By Level");
     const scopeKindLabel = viewData.scope
@@ -248,6 +279,29 @@ function buildAuditReportHtml(report) {
     .stat-val { font-size: 18px; font-weight: 600; margin-top: 2px; }
     .stat-err { color: var(--vscode-errorForeground, #f14c4c); }
     .stat-warn { color: var(--vscode-editorWarning-foreground, #cca700); }
+    .stat-info { color: var(--vscode-editorInfo-foreground, #3794ff); }
+    .stat-card-clickable { cursor: pointer; transition: border-color 0.1s ease, background 0.1s ease; }
+    .stat-card-clickable:hover {
+        border-color: var(--vscode-focusBorder, #007fd4);
+        background: var(--vscode-list-hoverBackground, rgba(128,128,128,0.16));
+    }
+    .ov-search-bar {
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.18));
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .ov-search-bar input {
+        flex: 1 1 220px;
+        max-width: 380px;
+        background: var(--vscode-input-background);
+        color: var(--vscode-input-foreground);
+        border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.35));
+        border-radius: 3px;
+        padding: 4px 8px;
+        font-size: 12px;
+    }
     .fresh-pill {
         display: inline-flex;
         align-items: center;
@@ -818,6 +872,7 @@ function buildAuditReportHtml(report) {
     </div>
 
     <div id="dep-section"></div>
+    <div id="overrides-section"></div>
 
     <div class="toolbar">
         <input id="search" type="search" placeholder="${escapeHtml(searchPlaceholder)}" />
@@ -850,6 +905,8 @@ function buildAuditReportHtml(report) {
     let scrollLockUntil = 0;
     let lastUserScrollAt = 0;
     let depsOpenState = null;
+    let overridesOpenState = false;
+    let overridesFilter = "";
     let codeBarOpenState = true;
     let viewMode = "level"; // "level" | "code"
 
@@ -1268,6 +1325,117 @@ function buildAuditReportHtml(report) {
                 saveUiState();
                 renderCodeFilterBar();
                 renderResults();
+            });
+        }
+    }
+
+    function renderVanillaOverrides() {
+        const host = document.getElementById("overrides-section");
+        if (!host) return;
+        const list = Array.isArray(DATA.vanillaOverrides) ? DATA.vanillaOverrides : [];
+        const totalCnt = Number(DATA.overridesCount) || list.length;
+        if (totalCnt <= 0) {
+            host.innerHTML = "";
+            return;
+        }
+        const openAttr = overridesOpenState ? " open" : "";
+        let bodyHtml = "";
+        if (list.length === 0) {
+            bodyHtml = '<div class="empty-state" style="margin:10px">This snapshot recorded <strong>' + totalCnt + '</strong> vanilla override(s) before override details were indexed. Click <strong>Re-validate</strong> above to populate the clickable list.</div>';
+        } else {
+            const q = overridesFilter.trim().toLowerCase();
+            const filtered = q
+                ? list.filter((o) => (o.name + " " + o.type + " " + o.modFile + " " + o.baseFile).toLowerCase().includes(q))
+                : list;
+            const MAX_OV = 200;
+            const shown = filtered.slice(0, MAX_OV);
+            let rows = "";
+            for (let i = 0; i < shown.length; i++) {
+                const o = shown[i];
+                const idx = list.indexOf(o);
+                const modCanOpen = Boolean((o.modRfaPath && o.modRfaMember) || o.modAbsPath);
+                const baseCanOpen = Boolean((o.baseRfaPath && o.baseRfaMember) || o.baseAbsPath);
+                const modLoc = o.modFile ? (esc(o.modFile) + ":" + esc(o.modLine)) : "&mdash;";
+                const baseLoc = o.baseFile ? (esc(o.baseFile) + ":" + esc(o.baseLine)) : esc(o.baseLayer);
+                const modCell = modCanOpen
+                    ? '<a href="#" class="loc-link ov-link" data-oi="' + idx + '" data-side="mod">' + modLoc + '</a>'
+                    : '<span class="loc-plain">' + modLoc + '</span>';
+                const baseCell = baseCanOpen
+                    ? '<a href="#" class="loc-link ov-link" data-oi="' + idx + '" data-side="base">' + baseLoc + '</a>'
+                    : '<span class="loc-plain">' + baseLoc + '</span>';
+                const actCls = o.action === "active" ? "sev-INFO" : "sev-WARN";
+                rows +=
+                    '<tr>' +
+                        '<td><code>' + esc(o.name) + '</code>' + (o.type ? ' <span class="lvl-arch">(' + esc(o.type) + ')</span>' : '') + '</td>' +
+                        '<td><span class="sev-pill ' + actCls + '">' + esc(o.action) + '</span></td>' +
+                        '<td>' + modCell + '</td>' +
+                        '<td>' + baseCell + '</td>' +
+                    '</tr>';
+            }
+            const moreNote = filtered.length > MAX_OV
+                ? '<div class="more-bar">Showing first ' + MAX_OV + ' of ' + filtered.length + ' matching override(s) — use the filter box above to narrow down.</div>'
+                : '';
+            bodyHtml =
+                '<div class="ov-search-bar">' +
+                    '<input id="ov-search" type="search" placeholder="Filter overridden templates by name, type, or file..." value="' + esc(overridesFilter) + '" />' +
+                    '<span class="lvl-arch">' + filtered.length + ' of ' + list.length + ' template(s)</span>' +
+                '</div>' +
+                (rows
+                    ? ('<table><thead><tr><th>Template</th><th>Method</th><th>Mod Definition</th><th>Overridden Base</th></tr></thead><tbody>' + rows + '</tbody></table>' + moreNote)
+                    : '<div class="empty-state" style="margin:10px">No vanilla overrides match that filter.</div>');
+        }
+        host.innerHTML =
+            '<details class="level-card dep-card" id="overrides-details"' + openAttr + '>' +
+                '<summary>' +
+                    '<span class="lvl-arrow">&#9654;</span>' +
+                    '<span class="lvl-name">Vanilla / Parent Template Overrides</span>' +
+                    '<span class="lvl-arch">' + totalCnt + ' template(s) defined in this mod that override a lower layer</span>' +
+                '</summary>' +
+                '<div class="dep-body">' + bodyHtml + '</div>' +
+            '</details>';
+
+        const det = document.getElementById("overrides-details");
+        if (det) {
+            det.addEventListener("toggle", () => {
+                overridesOpenState = det.open;
+            });
+        }
+        const ovSearch = document.getElementById("ov-search");
+        if (ovSearch) {
+            ovSearch.addEventListener("input", () => {
+                overridesFilter = ovSearch.value || "";
+                const selStart = ovSearch.selectionStart;
+                renderVanillaOverrides();
+                const nextInp = document.getElementById("ov-search");
+                if (nextInp) {
+                    nextInp.focus();
+                    if (typeof selStart === "number") nextInp.setSelectionRange(selStart, selStart);
+                }
+            });
+        }
+        for (const a of host.querySelectorAll(".ov-link")) {
+            a.addEventListener("click", (ev) => {
+                ev.preventDefault();
+                const o = list[Number(a.getAttribute("data-oi"))];
+                const side = a.getAttribute("data-side");
+                if (!o) return;
+                if (side === "mod") {
+                    vscode.postMessage({
+                        type: "openLocation",
+                        rfaPath: o.modRfaPath,
+                        rfaMember: o.modRfaMember,
+                        absPath: o.modAbsPath,
+                        line: o.modLine
+                    });
+                } else {
+                    vscode.postMessage({
+                        type: "openLocation",
+                        rfaPath: o.baseRfaPath,
+                        rfaMember: o.baseRfaMember,
+                        absPath: o.baseAbsPath,
+                        line: o.baseLine
+                    });
+                }
             });
         }
     }
@@ -1985,9 +2153,23 @@ function buildAuditReportHtml(report) {
         });
     });
 
+    const statOvCard = document.getElementById("stat-card-overrides");
+    if (statOvCard && (Number(DATA.overridesCount) || 0) > 0) {
+        statOvCard.addEventListener("click", () => {
+            overridesOpenState = true;
+            renderVanillaOverrides();
+            const ovDet = document.getElementById("overrides-details");
+            if (ovDet) {
+                ovDet.open = true;
+                ovDet.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+        });
+    }
+
     syncFilterChips();
     renderFreshnessUi(DATA.freshness || null);
     renderDeps();
+    renderVanillaOverrides();
     renderExtFilterBar();
     renderCodeFilterBar();
     renderResults();

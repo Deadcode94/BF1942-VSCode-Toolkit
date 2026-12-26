@@ -461,8 +461,32 @@ describe("audit_report webview HTML & scope/file-type filters", () => {
                             line: 14,
                             message: "Template 'FooBar' not found",
                             abs_path: "C:/mods/GCMod/Objects/Vehicles/landspeeder/Objects.con"
+                        },
+                        {
+                            code: "UNKNOWN_CON_STATEMENT",
+                            severity: "INFO",
+                            file: "Init.con",
+                            line: 17,
+                            message: "Unrecognized statement 'bf1942/levels/GC_Lok/sky'",
+                            abs_path: "C:/mods/GCMod/bf1942/levels/GC_Lok/Init.con"
                         }
                     ]
+                }
+            ],
+            overrides_count: 1,
+            vanilla_overrides: [
+                {
+                    name: "Willy",
+                    type: "PlayerControlObject",
+                    action: "create",
+                    mod_file: "[GCMOD]/objects/Vehicles/Land/Willy/Objects.con",
+                    mod_line: 3,
+                    mod_abs_path: "C:/mods/GCMod/objects/Vehicles/Land/Willy/Objects.con",
+                    base_layer: "VANILLA",
+                    base_file: "[VANILLA:Objects.rfa]/objects/Vehicles/Land/Willy/Objects.con",
+                    base_line: 2,
+                    base_rfa_path: "C:/BF1942/Mods/bf1942/Archives/Objects.rfa",
+                    base_rfa_member: "objects/Vehicles/Land/Willy/Objects.con"
                 }
             ]
         };
@@ -471,9 +495,17 @@ describe("audit_report webview HTML & scope/file-type filters", () => {
         assert.equal(viewData.scope.kind, "file");
         assert.equal(viewData.scope.label, "landspeeder_m1.sm");
         assert.equal(viewData.scope.breadcrumbs.length, 3);
+        assert.equal(viewData.totalInfos, 1);
+        assert.equal(viewData.vanillaOverrides.length, 1);
+        assert.equal(viewData.vanillaOverrides[0].name, "Willy");
 
         const html = buildAuditReportHtml(sampleReport);
         assert.match(html, /class="scope-breadcrumbs"/);
+        assert.match(html, /class="stat-val stat-info">1<\/div>/);
+        assert.match(html, /id="stat-card-overrides"/);
+        assert.match(html, /id="overrides-section"/);
+        assert.match(html, /sev-dots/);
+        assert.match(html, /renderVanillaOverrides/);
         assert.match(html, /data-ci="0"[^>]*>GCMod \(Full Mod\)<\/button>/);
         assert.match(html, /data-ci="1"[^>]*>StandardMesh<\/button>/);
         assert.match(html, /class="crumb-current">landspeeder_m1\.sm<\/span>/);

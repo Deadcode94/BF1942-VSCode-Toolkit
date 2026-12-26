@@ -6500,12 +6500,33 @@ def run_audit_mod(
             continue
         all_diags.append(d)
 
-    # Count vanilla/parent templates overridden by this mod
-    overrides_count = sum(
-        1
-        for k, rec in analyzer.object_templates.items()
-        if k in lower_layers_templates and any(ly in target_layer_set for ly in rec.defined_layers)
-    )
+    # Collect vanilla/parent templates overridden by this mod (with exact mod & base file locations)
+    vanilla_overrides: List[Dict[str, Any]] = []
+    for k, rec in analyzer.object_templates.items():
+        if k not in lower_layers_templates or not any(ly in target_layer_set for ly in rec.defined_layers):
+            continue
+        mod_blocks = [b for b in rec.blocks if b.layer in target_layer_set]
+        base_blocks = [b for b in rec.blocks if b.layer not in target_layer_set]
+        mod_blk = mod_blocks[-1] if mod_blocks else None
+        base_blk = next((b for b in base_blocks if b.action == "create"), base_blocks[0] if base_blocks else None)
+        vanilla_overrides.append({
+            "name": rec.name,
+            "type": rec.template_type or "",
+            "action": mod_blk.action if mod_blk else "create",
+            "mod_file": mod_blk.file_path if mod_blk else "",
+            "mod_line": mod_blk.start_line if mod_blk else 1,
+            "mod_abs_path": mod_blk.abs_path if mod_blk else "",
+            "mod_rfa_path": mod_blk.rfa_path if mod_blk else "",
+            "mod_rfa_member": mod_blk.rfa_member if mod_blk else "",
+            "base_layer": base_blk.layer if base_blk else "VANILLA",
+            "base_file": base_blk.file_path if base_blk else "",
+            "base_line": base_blk.start_line if base_blk else 1,
+            "base_abs_path": base_blk.abs_path if base_blk else "",
+            "base_rfa_path": base_blk.rfa_path if base_blk else "",
+            "base_rfa_member": base_blk.rfa_member if base_blk else "",
+        })
+    vanilla_overrides.sort(key=lambda x: str(x["name"]).lower())
+    overrides_count = len(vanilla_overrides)
 
     # Group findings cleanly by top-level category (Objects/Vehicles, Objects/HandWeapons, bf1942/game, AI, etc.)
     grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -6692,6 +6713,12 @@ def run_audit_mod(
                         "diagnostics": diags_dicts,
                     })
 
+    total_infos = sum(
+        1
+        for r in results
+        for d in r.get("diagnostics", [])
+        if str(d.get("severity", "")).upper() not in ("ERROR", "WARN")
+    )
     cache_mgr.flush_file_cache()
     return {
         "ok": True,
@@ -6701,11 +6728,13 @@ def run_audit_mod(
         "mode": mode,
         "scripts_scanned": total_scripts,
         "overrides_count": overrides_count,
+        "vanilla_overrides": vanilla_overrides,
         "total_levels": len(level_targets) if include_levels else total_scripts,
         "levels_with_issues": len(results),
         "levels_with_cross_deps": levels_with_cross_deps,
         "total_errors": total_errors,
         "total_warnings": total_warnings,
+        "total_infos": total_infos,
         "dependency_graph": dep_graph,
         "results": results,
     }
