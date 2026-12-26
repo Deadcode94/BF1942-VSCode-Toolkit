@@ -59,9 +59,23 @@ Verified in `BF1942_r.exe` at **`ObjectTemplateManager::create` (`0x005EAA8D`, `
    b. Return newTemplate
 ```
 
-- **Practical Consequence:** Calling `ObjectTemplate.create <Type> <Name>` for a name that already exists (either earlier in the same file, or in an already-loaded `Objects.rfa` layer) **does not overwrite the template and drops the active cursor to `NULL`**. Every subsequent `ObjectTemplate.*` property line until the next valid `.create` or `.active` is silently discarded.
+- **Practical Consequence:** Calling `ObjectTemplate.create <Type> <Name>` for a name that already exists **does not overwrite the template and drops the active cursor to `NULL`**. Every subsequent `ObjectTemplate.*` property line until the next valid `.create` or `.active` is silently discarded.
 - **`GeometryTemplate::create` (`0x006293CC`, `Engine\Geom\Module.cpp`):** performs the same duplicate rejection (`"------------- GeometryTemplate:<name> found. create fails."`).
-- **Fix in `.con` scripts:** use `ObjectTemplate.active <Name>` / `GeometryTemplate.setActive <Name>` to modify an already-created template.
+- **Level-Load Execution Order (`Init.con` → `objects/`, verified in `BF1942_r.exe` `BFMainNewRend\game.cpp` + live debugger test):**
+  ```text
+  1. 0x0042EBE9  bf1942/Game/GlobalSpawnGroups.con
+  2. 0x0042ECBB  game_init                -> executes level Init.con FIRST (including `run objects/objects`)
+  3. 0x0042EF50  Animations/AnimationStates.con
+  4. 0x0042EFF3  game_loadAllConFiles     -> loads all `.con` files under `objects/` (`Objects.rfa`) AFTER Init.con
+  5. 0x0042F048  game_preCacheObjects
+  6. 0x0042F228  game_loadStaticObjects   -> StaticObjects.con
+  7. 0x0042F350  game_loadMaterialAndScoreSettings -> MaterialManagerSettings.con + ScoreManagerSettings*.con
+  ```
+  - **Why level `Init.con` can pre-empt `Objects.rfa` using `.create`:** Because `Init.con` runs **before** `game_loadAllConFiles("objects/")`, a level script executed from `Init.con` (e.g., vanilla `Battle_of_Britain/Objects/Willy/Objects.con` adding `WillyHorn`, or `GC_Lok/Objects/bacta/Objects.con`) **claims the template name first**. When `Objects.rfa` runs afterward, the *mod/vanilla* `ObjectTemplate.create` is the one that fails with `"found. create fails."` and gets skipped for that map.
+  - **Consequence for `ObjectTemplate.active`:** Inside `Init.con`, mod templates from `Objects.rfa` do **not exist yet**, so `ObjectTemplate.active <ModTemplate>` cannot be used during `Init.con`; `.active` overrides only work in scripts executed **after** `game_loadAllConFiles` (e.g., `cullRadius.con`, `StaticObjects.con`, gamemode `Conquest.con` / `ObjectSpawns.con`), whereas same-phase or post-`objects/` duplicate `.create` always fails and drops its block.
+  - **Per-map isolation:** On map change, templates are cleared and `Init.con` → `objects/` executes fresh for the next level, so a level's `Init.con` pre-emption does not leak into subsequent maps.
+  - **Live console verification:** Confirmed in `BF1942_r.exe` via 0-arg property getters (`ObjectTemplate.active <Name>` followed by `ObjectTemplate.criticalDamage`, `ObjectTemplate.listTemplates`, `ObjectTemplate.getPosition 0`).
+- **Fix in `.con` scripts:** Inside the same layer or post-`objects/` scripts, always use `ObjectTemplate.active <Name>` / `GeometryTemplate.setActive <Name>` to modify an already-created template. Inside level `Init.con`, pre-empting with `.create` works by design (as DICE did in `Battle_of_Britain`), though it logs `create fails.` in `BF1942_r.exe` when `Objects.rfa` loads afterward and must stay in sync with mod updates.
 
 ---
 
