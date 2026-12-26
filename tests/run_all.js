@@ -85,7 +85,7 @@ function runLint(pyExe) {
 
     const jsonFiles = [
         path.join(REPO_ROOT, "package.json"),
-        path.join(REPO_ROOT, "data", "mdt-docs.json"),
+        ...collectFiles(path.join(REPO_ROOT, "data"), (n) => n.endsWith(".json")),
         ...collectFiles(path.join(REPO_ROOT, "snippets"), (n) => n.endsWith(".code-snippets") || n.endsWith(".json")),
         ...collectFiles(path.join(REPO_ROOT, "syntaxes"), (n) => n.endsWith(".json")),
         ...collectFiles(path.join(REPO_ROOT, "language-configs"), (n) => n.endsWith(".json"))

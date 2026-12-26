@@ -252,5 +252,45 @@ class TestRsValidation(unittest.TestCase):
             self.assertEqual(an.diagnostics[0].severity, "INFO")
 
 
+class TestAuditModIncludesSscRsAndAnimations(unittest.TestCase):
+    def test_audit_mod_validates_mod_and_level_ssc_rs_and_animations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "MyMod"
+            (root / "objects" / "Vehicles" / "Tank" / "Sounds").mkdir(parents=True)
+            (root / "standardmesh").mkdir(parents=True)
+            (root / "animations").mkdir(parents=True)
+            (root / "bf1942" / "levels" / "MapA" / "Sounds").mkdir(parents=True)
+            (root / "bf1942" / "levels" / "MapA" / "StandardMesh").mkdir(parents=True)
+
+            (root / "objects" / "Vehicles" / "Tank" / "Sounds" / "Engine.ssc").write_text(
+                "newPatch\nstop BadStopMode\n", encoding="utf-8"
+            )
+            (root / "standardmesh" / "Tank_M1.rs").write_text(
+                'subshader "Mat0" "StandardMesh/Default"\n{\n    texture "../texture/Crash";\n}\n',
+                encoding="utf-8",
+            )
+            (root / "animations" / "AnimationsTest.con").write_text(
+                "ObjectTemplate.activeSafe Foo\n", encoding="utf-8"
+            )
+            (root / "bf1942" / "levels" / "MapA" / "Init.con").write_text("rem ok\n", encoding="utf-8")
+            (root / "bf1942" / "levels" / "MapA" / "Sounds" / "Ambient.ssc").write_text(
+                "newPatch\nendEffect\n", encoding="utf-8"
+            )
+            (root / "bf1942" / "levels" / "MapA" / "StandardMesh" / "Prop_M1.rs").write_text(
+                'subshader "Mat0" "StandardMesh/Default"\n{\n    blendSrc bogusBlend;\n}\n',
+                encoding="utf-8",
+            )
+
+            bridge = bt.RfaBridge(None, None)
+            cm = bt.LayerCacheManager(enabled=False)
+            report = bt.run_audit_mod(bridge, cm, mode="all", mod_name="MyMod", mod_root=root, include_levels=True)
+            all_codes = {d["code"] for r in report["results"] for d in r["diagnostics"]}
+            self.assertIn("SSC_INVALID_STOP", all_codes)
+            self.assertIn("RS_TEXTURE_PARENT_TRAVERSAL", all_codes)
+            self.assertIn("BF2_CONTAMINATION", all_codes)
+            self.assertIn("SSC_UNEXPECTED_END_EFFECT", all_codes)
+            self.assertIn("RS_INVALID_BLEND_MODE", all_codes)
+
+
 if __name__ == "__main__":
     unittest.main()

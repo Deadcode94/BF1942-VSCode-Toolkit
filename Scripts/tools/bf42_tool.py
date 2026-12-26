@@ -48,7 +48,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 8
+CACHE_SCHEMA_VERSION = 9
 FILE_PARSE_CACHE_VERSION = 1
 
 _SM_COL_MAGIC = b"\xfa\xc2\x97\xeb\x05\x00\x00\x00"
@@ -661,7 +661,29 @@ def _is_base_script_rel(rel_lower: str) -> bool:
         rel_lower.startswith("objects/")
         or rel_lower.startswith("ai/")
         or rel_lower.startswith("bf1942/game/")
+        or rel_lower.startswith("animations/")
     )
+
+
+def _is_base_aux_script_rel(rel_lower: str) -> bool:
+    """True for mod-level .ssc/.rs files under valid BF1942 VFS roots (ignores junk accidentally packed under texture/)."""
+    if rel_lower.endswith(".ssc"):
+        return (
+            rel_lower.startswith("objects/")
+            or rel_lower.startswith("bf1942/game/")
+            or rel_lower.startswith("menu/")
+            or rel_lower.startswith("sound/")
+            or rel_lower.startswith("sounds/")
+        )
+    if rel_lower.endswith(".rs"):
+        return (
+            rel_lower.startswith("standardmesh/")
+            or rel_lower.startswith("objects/")
+            or rel_lower.startswith("treemesh/")
+            or rel_lower.startswith("aimeshes/")
+            or rel_lower.startswith("bf1942/game/")
+        )
+    return False
 
 
 def parse_con_text_to_summary(text: str) -> Dict[str, Any]:
@@ -1892,10 +1914,10 @@ class VFSIndex:
                         _collect_mesh_from_rel(rel, self.mesh_stems, self.mesh_relpaths)
                     _collect_mesh_from_rel(rel, self.level_mesh_stems, self.level_mesh_relpaths)
 
-            # Pre-batch extract all winning .con/.inc files from level .rfa archives (fast!)
+            # Pre-batch extract all winning .con/.inc/.ssc/.rs files from level .rfa archives (fast!)
             lvl_scripts_by_rfa: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
             for rel, entry in self.level_files.items():
-                if entry.source_kind == "rfa" and entry.rfa_path and entry.rfa_member and entry.suffix in (".con", ".inc"):
+                if entry.source_kind == "rfa" and entry.rfa_path and entry.rfa_member and entry.suffix in (".con", ".inc", ".ssc", ".rs"):
                     lvl_scripts_by_rfa[str(entry.rfa_path.resolve())].append((normalize_rfa_member(entry.rfa_member), entry.unique_id()))
             for rfa_str, pairs in lvl_scripts_by_rfa.items():
                 if self._preloaded_rfa_texts is not None and rfa_str in self._preloaded_rfa_texts:
@@ -2259,12 +2281,24 @@ class BF42Analyzer:
         self._file_caller_seen: Set[Tuple[str, str, int, str]] = set(base_snapshot._file_caller_seen) if base_snapshot is not None else set()
         self.checked_standalone_files: List[Path] = []
         self.overrides: Dict[str, List[str]] = defaultdict(list)
-        # Lazy asset indexes for standalone .ssc / .rs validation
+        # Lazy asset indexes for .ssc / .rs validation (shared read-only base tables when base_snapshot is supplied)
+        self._base_snapshot: Optional[BF42Analyzer] = base_snapshot
         self._wav_index_built: bool = False
         self._wav_all_paths: Set[str] = set()
+        self._level_wav_paths: Set[str] = set()
+        self._wav_lang_by_tail: Dict[str, List[str]] = {}
+        self._ssc_wav_resolve_cache: Dict[Tuple[str, str], bool] = {}
         self._tex_index_built: bool = False
         self._tex_all_paths: Set[str] = set()
         self._tex_theater_alt_paths: Set[str] = set()
+        self._level_tex_paths: Set[str] = set()
+        self._rs_tex_resolve_cache: Dict[Tuple[str, str], bool] = {}
+        self._ci_dir_cache: Dict[str, Dict[str, Tuple[Path, bool]]] = (
+            base_snapshot._ci_dir_cache if base_snapshot is not None else {}
+        )
+        self._loose_bik_cache: Dict[str, Optional[Path]] = (
+            base_snapshot._loose_bik_cache if base_snapshot is not None else {}
+        )
 
     def _record_file_caller(
         self,
@@ -2594,10 +2628,41 @@ class BF42Analyzer:
         if self._wav_index_built:
             return
         self._wav_index_built = True
-        for file_map in (self.vfs.base_files, self.vfs.level_files):
-            for rel in file_map:
-                if rel.endswith(".wav"):
-                    self._wav_all_paths.add(rel)
+        re_lang_wav = re.compile(r"^(?:sound/)?(?:44khz|22khz|11khz)/([^/]+)/(.+\.wav)$")
+
+        def _index_wav(rel: str, target_set: Set[str], lang_map: Dict[str, List[str]]) -> None:
+            target_set.add(rel)
+            m_dyn = re_lang_wav.match(rel)
+            if m_dyn:
+                folder, tail = m_dyn.group(1), m_dyn.group(2)
+                lst = lang_map.get(tail)
+                if lst is None:
+                    lang_map[tail] = [folder]
+                elif folder not in lst:
+                    lst.append(folder)
+
+        if self._base_snapshot is not None:
+            self._base_snapshot._ensure_ssc_wav_index()
+            self._wav_all_paths = self._base_snapshot._wav_all_paths
+            self._wav_lang_by_tail = self._base_snapshot._wav_lang_by_tail
+            if self.vfs.level_files:
+                lvl_lang: Dict[str, List[str]] = {}
+                for rel in self.vfs.level_files:
+                    if rel.endswith(".wav"):
+                        _index_wav(rel, self._level_wav_paths, lvl_lang)
+                if lvl_lang:
+                    merged = {k: list(v) for k, v in self._wav_lang_by_tail.items()}
+                    for tail, folders in lvl_lang.items():
+                        cur = merged.setdefault(tail, [])
+                        for f in folders:
+                            if f not in cur:
+                                cur.append(f)
+                    self._wav_lang_by_tail = merged
+        else:
+            for file_map in (self.vfs.base_files, self.vfs.level_files):
+                for rel in file_map:
+                    if rel.endswith(".wav"):
+                        _index_wav(rel, self._wav_all_paths, self._wav_lang_by_tail)
 
     def _resolve_ssc_wav(self, entry: VFSEntry, raw_wav: str) -> bool:
         """Resolve a .ssc `load <wav>` target across @ROOT, @RTD, @Language, relative paths, and VFS."""
@@ -2605,6 +2670,12 @@ class BF42Analyzer:
         cleaned = raw_wav.strip().strip('"').strip("'").replace("\\", "/")
         if not cleaned:
             return False
+
+        parent_rel = entry.parent_rel
+        cache_key = ("" if cleaned.startswith("@") else parent_rel, cleaned.lower())
+        cached = self._ssc_wav_resolve_cache.get(cache_key)
+        if cached is not None:
+            return cached
 
         has_rtd = bool(re.search(r"@rtd\b", cleaned, re.IGNORECASE))
         has_lang = bool(re.search(r"@lang(?:uage)?\b", cleaned, re.IGNORECASE))
@@ -2615,26 +2686,21 @@ class BF42Analyzer:
             else [""]
         )
 
-        # Dynamically discover custom mod @Language faction folders (e.g. Imperial, Rebel, British)
+        # Dynamically discover custom mod @Language faction folders (O(1) via pre-indexed _wav_lang_by_tail)
         if has_lang:
             m_tail = re.search(r"@lang(?:uage)?/(.+)$", cleaned, re.IGNORECASE)
             if m_tail:
                 tail = m_tail.group(1).lstrip("/").lower()
                 if not tail.endswith(".wav"):
                     tail += ".wav"
-                tail_suffix = "/" + tail
-                known_langs = set(langs)
-                for k in self._wav_all_paths:
-                    if not k.endswith(tail_suffix):
-                        continue
-                    m_dyn = re.match(r"^(?:sound/)?(?:44khz|22khz|11khz)/([^/]+)/", k)
-                    if m_dyn:
-                        folder = m_dyn.group(1).lower()
+                dyn_folders = self._wav_lang_by_tail.get(tail)
+                if dyn_folders:
+                    known_langs = set(langs)
+                    for folder in dyn_folders:
                         if folder not in known_langs:
                             known_langs.add(folder)
                             langs.insert(len(langs) - 1, folder)
 
-        parent_rel = entry.parent_rel
         parent_stripped = RE_LEVEL_RFA_PREFIX.sub("", parent_rel).strip("/") if parent_rel else ""
 
         candidates: List[str] = []
@@ -2675,19 +2741,24 @@ class BF42Analyzer:
                         _push(f"sound/22khz/{low_exp}")
                         _push(f"sound/11khz/{low_exp}")
 
+        found = False
         for cand in candidates:
-            if cand in self._wav_all_paths:
-                return True
-            if self._resolve_vfs_asset(cand) is not None:
-                return True
-            if entry.source_kind == "disk" and entry.disk_path is not None:
+            if cand in self._wav_all_paths or cand in self._level_wav_paths:
+                found = True
+                break
+            if "bf1942/levels/" in cand and self._resolve_vfs_asset(cand) is not None:
+                found = True
+                break
+            if entry.source_kind == "disk" and entry.disk_path is not None and not cleaned.startswith("@"):
                 try:
                     if (entry.disk_path.parent / cand).is_file():
-                        return True
+                        found = True
+                        break
                 except OSError:
                     pass
 
-        return False
+        self._ssc_wav_resolve_cache[cache_key] = found
+        return found
 
     def validate_ssc_entry(self, entry: VFSEntry) -> None:
         """Deterministically validate a standalone BF1942 SoundScript (.ssc) file."""
@@ -2704,7 +2775,7 @@ class BF42Analyzer:
             return
 
         self._ensure_ssc_wav_index()
-        has_wav_assets = bool(self._wav_all_paths)
+        has_wav_assets = bool(self._wav_all_paths or self._level_wav_paths)
         has_base = bool(self.vfs.base_files or self.vfs.level_files)
         in_level = bool(self.vfs.level_files) or entry.layer == "LEVEL"
 
@@ -2929,17 +3000,30 @@ class BF42Analyzer:
             return
         self._tex_index_built = True
         _TEX_EXTS = (".dds", ".tga", ".bmp", ".rtx", ".rcm")
-        for file_map in (self.vfs.base_files, self.vfs.level_files):
+
+        def _index_tex_map(file_map: Dict[str, VFSEntry], out_all: Set[str], out_alt: Set[str]) -> None:
             for rel in file_map:
                 if not rel.endswith(_TEX_EXTS):
                     continue
-                self._tex_all_paths.add(rel)
+                out_all.add(rel)
                 stem = rel.rsplit(".", 1)[0]
-                self._tex_all_paths.add(stem)
+                out_all.add(stem)
                 # Index theater/alternative subfolders: texture/<theater>/<rest> -> texture/<rest>
                 parts = stem.split("/")
-                if len(parts) >= 3 and parts[0] == "texture":
-                    self._tex_theater_alt_paths.add("texture/" + "/".join(parts[2:]))
+                if len(parts) >= 3 and parts[0] in ("texture", "textures"):
+                    out_alt.add("texture/" + "/".join(parts[2:]))
+                if len(parts) >= 2 and parts[0] == "textures":
+                    out_alt.add("texture/" + "/".join(parts[1:]))
+
+        if self._base_snapshot is not None:
+            self._base_snapshot._ensure_rs_tex_index()
+            self._tex_all_paths = self._base_snapshot._tex_all_paths
+            self._tex_theater_alt_paths = self._base_snapshot._tex_theater_alt_paths
+            if self.vfs.level_files:
+                _index_tex_map(self.vfs.level_files, self._level_tex_paths, self._level_tex_paths)
+        else:
+            for file_map in (self.vfs.base_files, self.vfs.level_files):
+                _index_tex_map(file_map, self._tex_all_paths, self._tex_theater_alt_paths)
 
     def _resolve_rs_texture(self, entry: VFSEntry, raw_tex: str) -> bool:
         """Resolve a .rs `texture "<path>"` reference across VFS textures, theater folders, and loose .bik."""
@@ -2949,6 +3033,11 @@ class BF42Analyzer:
             return False
 
         low = cleaned.lower()
+        cache_key = (entry.parent_rel if entry.layer == "FILE" else "", low)
+        cached = self._rs_tex_resolve_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         low_stem = re.sub(r"\.(?:dds|tga|bmp|rtx|rcm)$", "", low)
         stripped_lvl = re.sub(r"^(?:\.\./)*bf1942/levels/[^/]+/", "", low, flags=re.IGNORECASE)
         stripped_lvl_stem = re.sub(r"\.(?:dds|tga|bmp|rtx|rcm)$", "", stripped_lvl)
@@ -2961,29 +3050,35 @@ class BF42Analyzer:
         if not stripped_lvl_stem.startswith("texture/"):
             cands.extend([f"texture/{stripped_lvl}", f"texture/{stripped_lvl_stem}"])
 
+        found = False
         for cand in cands:
-            if cand in self._tex_all_paths or cand in self._tex_theater_alt_paths:
-                return True
+            if cand in self._tex_all_paths or cand in self._tex_theater_alt_paths or cand in self._level_tex_paths:
+                found = True
+                break
 
         # Check foreign level explicit paths (e.g. bf1942/levels/<OtherMap>/textures/...)
-        for ext in ("", ".dds", ".tga", ".bmp"):
-            if self._resolve_vfs_asset(f"{low_stem}{ext}") is not None:
-                return True
+        if not found and "bf1942/levels/" in low_stem:
+            for ext in ("", ".dds", ".tga", ".bmp"):
+                if self._resolve_vfs_asset(f"{low_stem}{ext}") is not None:
+                    found = True
+                    break
 
         # Check loose Bink (.bik) video textures on disk relative to BF1942 install root
-        if self._resolve_loose_disk_bik(low) is not None:
-            return True
+        if not found and self._resolve_loose_disk_bik(low) is not None:
+            found = True
 
-        # Check direct disk sibling for unpacked standalone .rs files
-        if entry.source_kind == "disk" and entry.disk_path is not None:
+        # Check direct disk sibling for unpacked standalone .rs files (only outside full VFS)
+        if not found and entry.layer == "FILE" and entry.source_kind == "disk" and entry.disk_path is not None:
             for ext in ("", ".dds", ".tga", ".bmp"):
                 try:
                     if (entry.disk_path.parent / f"{low_stem}{ext}").is_file():
-                        return True
+                        found = True
+                        break
                 except OSError:
                     pass
 
-        return False
+        self._rs_tex_resolve_cache[cache_key] = found
+        return found
 
     def validate_rs_entry(self, entry: VFSEntry) -> None:
         """Deterministically validate a standalone BF1942 Refractor Shader (.rs) file."""
@@ -3000,7 +3095,7 @@ class BF42Analyzer:
             return
 
         self._ensure_rs_tex_index()
-        has_tex_assets = bool(self._tex_all_paths)
+        has_tex_assets = bool(self._tex_all_paths or self._level_tex_paths)
 
         _RS_VALID_CLASSES = {"standardmesh/default", "patchterrain/water"}
         _RS_BOOL_PROPS = {
@@ -3417,8 +3512,14 @@ class BF42Analyzer:
             self.entry_files.append(entry)
             self._execute_recursive(entry, visited=visited_runs, record_warnings=True)
 
-        # Detect orphan / unwired .con/.inc files inside the level
+        # Detect orphan / unwired .con/.inc files and validate level .ssc / .rs scripts
         for rel, entry in sorted(self.vfs.level_files.items()):
+            if entry.suffix == ".ssc":
+                self.validate_ssc_entry(entry)
+                continue
+            if entry.suffix == ".rs":
+                self.validate_rs_entry(entry)
+                continue
             if entry.suffix in (".con", ".inc") and entry.unique_id() not in self.executed_level_files:
                 if "/ai/" in rel or rel.startswith("ai/"):
                     continue
@@ -4871,7 +4972,10 @@ class BF42Analyzer:
         norm = resolved_norm.replace("\\", "/").lstrip("/")
         if not norm:
             return None
-        if norm.lower().endswith(".bik"):
+        cache_key = norm.lower()
+        if cache_key in self._loose_bik_cache:
+            return self._loose_bik_cache[cache_key]
+        if cache_key.endswith(".bik"):
             cands = [norm]
         else:
             no_ext = re.sub(r"\.(?:dds|tga|rcm|bmp|rtx)$", "", norm, flags=re.IGNORECASE)
@@ -4888,23 +4992,25 @@ class BF42Analyzer:
                 if (direct.is_dir() if want_dir else direct.is_file()):
                     cur = direct
                     continue
-                if not cur.is_dir():
+                cur_str = str(cur)
+                dir_map = self._ci_dir_cache.get(cur_str)
+                if dir_map is None:
+                    dir_map = {}
+                    try:
+                        with os.scandir(cur_str) as it:
+                            for de in it:
+                                dir_map[de.name.lower()] = (Path(de.path), de.is_dir(follow_symlinks=True))
+                    except OSError:
+                        pass
+                    self._ci_dir_cache[cur_str] = dir_map
+                hit_pair = dir_map.get(part.lower())
+                if hit_pair is None or hit_pair[1] != want_dir:
                     return None
-                part_low = part.lower()
-                hit = None
-                try:
-                    for child in cur.iterdir():
-                        if child.name.lower() == part_low and (child.is_dir() if want_dir else child.is_file()):
-                            hit = child
-                            break
-                except OSError:
-                    return None
-                if hit is None:
-                    return None
-                cur = hit
+                cur = hit_pair[0]
             return cur
 
         mod_low = (self.vfs.mod_name or "").lower()
+        res_path: Optional[Path] = None
         for cand in cands:
             low_cand = cand.lower()
             if mod_low and low_cand.startswith(f"mods/{mod_low}/"):
@@ -4913,12 +5019,17 @@ class BF42Analyzer:
                     if lbl.startswith("MOD_DEV:") or lbl == "BASE":
                         hit = _walk_ci(bdir, sub)
                         if hit is not None:
-                            return hit
+                            res_path = hit
+                            break
+                if res_path is not None:
+                    break
             if self.vfs.game_dir:
                 hit = _walk_ci(self.vfs.game_dir, cand)
                 if hit is not None:
-                    return hit
-        return None
+                    res_path = hit
+                    break
+        self._loose_bik_cache[cache_key] = res_path
+        return res_path
 
     def _validate_menu_textures(self) -> None:
         """Validate game.setLoadPicture and game.setServerInfoIcon paths (resolved relative to Menu/Texture/)."""
@@ -6015,7 +6126,7 @@ def _categorize_mod_relpath(rel_path: str) -> str:
         return f"bf1942/{parts[1]}"
     if low0 == "ai":
         return "AI"
-    if low0 in ("menu", "sound", "standardmesh", "treemesh"):
+    if low0 in ("menu", "sound", "standardmesh", "treemesh", "animations"):
         return parts[0].title()
     if len(parts) == 1:
         return "Mod Manifest"
@@ -6095,28 +6206,30 @@ def run_audit_mod(
     ref_data = ReferenceData()
     analyzer = BF42Analyzer(vfs, ref=ref_data, check_class_methods=check_class_methods)
 
-    # 1. Hydrate lower baseline layers (BF1942 / parent mods) from cache, collect target mod scripts
+    # 1. Hydrate lower baseline layers (BF1942 / parent mods) from cache, collect target mod scripts (.con/.inc/.ssc/.rs)
     target_scripts: List[VFSEntry] = []
+    target_aux_scripts: List[VFSEntry] = []
     lower_layers_templates: Set[str] = set()
     for rel, entry in sorted(vfs.base_files.items()):
-        if not _is_base_script_rel(rel):
-            continue
-        if entry.layer in target_layer_set:
-            target_scripts.append(entry)
-        else:
-            if entry.source_kind == "rfa":
-                summary = vfs.cached_parsed.get((entry.layer, rel))
-                if summary is not None:
-                    analyzer._hydrate_cached_summary(entry, summary)
-                    continue
-            analyzer._parse_entry(entry, follow_runs=False, record_syntax_warnings=False)
+        if _is_base_script_rel(rel):
+            if entry.layer in target_layer_set:
+                target_scripts.append(entry)
+            else:
+                if entry.source_kind == "rfa":
+                    summary = vfs.cached_parsed.get((entry.layer, rel))
+                    if summary is not None:
+                        analyzer._hydrate_cached_summary(entry, summary)
+                        continue
+                analyzer._parse_entry(entry, follow_runs=False, record_syntax_warnings=False)
+        elif entry.layer in target_layer_set and _is_base_aux_script_rel(rel):
+            target_aux_scripts.append(entry)
 
     lower_layers_templates = set(analyzer.object_templates.keys())
 
-    # 2. Batch-extract any winning target mod scripts that live inside .rfa archives (1 subprocess call!)
+    # 2. Batch-extract any winning target mod scripts (.con/.inc/.ssc/.rs) that live inside .rfa archives (1 subprocess call!)
     rfa_jobs: Dict[Path, List[str]] = defaultdict(list)
     rfa_uid_map: Dict[Tuple[str, str], str] = {}
-    for entry in target_scripts:
+    for entry in target_scripts + target_aux_scripts:
         if entry.source_kind == "rfa" and entry.rfa_path and entry.rfa_member:
             rfa_str = str(entry.rfa_path.resolve())
             norm_m = normalize_rfa_member(entry.rfa_member)
@@ -6132,13 +6245,20 @@ def run_audit_mod(
                 if uid:
                     vfs._rfa_text_cache[uid] = txt
 
-    # 3. Parse every target mod script with full syntax + BF2 + type warnings enabled
-    total_scripts = len(target_scripts)
+    # 3. Parse every target mod .con/.inc script and validate target .ssc/.rs scripts
+    total_scripts = len(target_scripts) + len(target_aux_scripts)
     print(f"PROGRESS 2/3 Analyzing {total_scripts} mod script(s)...", file=sys.stderr, flush=True)
     for idx, entry in enumerate(target_scripts, start=1):
         if idx == total_scripts or idx % 200 == 0:
             print(f"PROGRESS {idx}/{max(1, total_scripts)} {entry.rel_path}", file=sys.stderr, flush=True)
         analyzer._parse_entry(entry, follow_runs=False, record_syntax_warnings=True)
+    for offset, entry in enumerate(target_aux_scripts, start=len(target_scripts) + 1):
+        if offset == total_scripts or offset % 200 == 0:
+            print(f"PROGRESS {offset}/{max(1, total_scripts)} {entry.rel_path}", file=sys.stderr, flush=True)
+        if entry.suffix == ".ssc":
+            analyzer.validate_ssc_entry(entry)
+        elif entry.suffix == ".rs":
+            analyzer.validate_rs_entry(entry)
 
     # 4. Validate Mod Manifest Init.con (missing parent mods in game.addModPath & BF2 contamination)
     manifest_diags: List[Diagnostic] = []
