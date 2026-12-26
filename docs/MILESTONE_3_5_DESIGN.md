@@ -178,50 +178,51 @@ Both topics already have strong empirical docs in `docs/knowledge/vanilla-bf1942
 
 ---
 
-## 8. Planned UX & Workflow Polish Backlog (`Stage 3.5F+`)
+## 8. Deterministic Audit Lifecycle & UX Polish (`Stage 3.5F+`)
 
-> **Status:** Planned Backlog (Deferred for careful edge-case review — full mod re-validation remains the deterministic default until incremental invalidation is fully proven).
+> **Status:** Approved Architecture (Ready for Phased Implementation)
+> **Core Principle:** Never rely on fragile per-folder or per-extension staleness guesses (which silently break whenever new validators like `animations/`, `menu/`, or `sound/` are added). Instead, use **one canonical `AuditSnapshot`**, a **file-type-agnostic mod filesystem fingerprint**, and a **whole-file parse cache + full cross-reference pass** inside `bf42_tool.py`.
 
-### 8.1 Audit Report UX (`src/audit_report.js`, `src/vfs_integration.js`)
-- **Stale-Report Banner & Status Bar Hint:**
-  - Show a subtle `• stale` cue in the bottom Status Bar when mod files are modified after a full validation, and a yellow in-webview banner inside the Audit Report tab (`Files changed since this audit — [Re-validate Mod]`) that refreshes the same tab in-place.
-- **`By File` Grouping View:**
-  - Add a 3rd view toggle alongside `By Area / Level` and `By Issue Type` showing every affected file with its finding count (e.g. `landspeeder_m1.sm (3)`) plus per-file `Filter Problems` scoping.
-- **Context Action Links on Issue Subgroups (High-Signal Only):**
-  - `UNDEFINED_COL_MATERIAL` / `UNDEFINED_MATERIAL_GROUP` → **`Material Explorer ↗`**
-  - `MISSING_TEMPLATE` / `UNKNOWN_CHILD_TEMPLATE` → **`Symbols Browser ↗`**
-  - `CROSS_LEVEL_DEPENDENCY` → **`Dependency Matrix ↑`** (expands & scrolls to the top dependency table)
-- **Filtered Markdown Export:**
-  - Make `Open as Markdown` export the currently active scope, severity, file-type, and issue-type filters instead of always dumping the full unfiltered payload.
+### 8.1 Architectural Design: Single Snapshot + Fingerprint + Two-Phase Cache
 
-### 8.2 Mod Browser & Files Sidebar UX (`src/mod_explorer.js`)
-- **`Show Only Issues` Toggle in `Files` (Panel 2):**
-  - Toolbar toggle (`$(error)`) on the `Files` sidebar header that hides clean files/folders and shows only branches with errors or warnings.
-- **Active-Folder Highlight & Flicker Fix:**
-  - Prevent Panel 1 focus-stealing flicker on folder click (`bf1942.activeLevel.focus` timing) and keep the parent top-level folder (e.g. `objects`) marked active when Panel 2 is browsing a subfolder inside it (e.g. `Objects/Vehicles/Sea/Amphibian`).
-- **`.. (Parent Folder)` Step-Up in `Files` (Panel 2):**
-  - When viewing a nested subfolder (e.g. via `↖ Show Files` from the Audit Report), allow stepping up one folder at a time directly from Panel 2.
+1. **Clean Separation of Two Loops (No Drift Between Views):**
+   - **Live Active-File / Active-Level Loop (fast on `Ctrl+S`):** Strictly updates real-time editor squigglies (`diagnosticCollection`) for the file/level currently being edited — never partially mutates or corrupts the mod-wide snapshot.
+   - **Canonical Mod `AuditSnapshot` (single source of truth):** Produced deterministically by `bf42_tool.py` and drives **all three** mod-wide UIs atomically — **Audit Report webview**, **Sidebar error badges**, and **Pinned Problems** (`auditDiagnosticCollection`) — so they can never drift out of sync.
+2. **Future-Proof Staleness via Mod Filesystem Fingerprint + `FileSystemWatcher`:**
+   - Every `AuditSnapshot` is persisted per mod/workspace to VS Code's `globalStorageUri` cache alongside the exact `(path, size, mtime)` fingerprint of the files under the mod root.
+   - **While VS Code is open:** A single lightweight OS-backed `FileSystemWatcher` (debounced ~300ms, zero polling CPU) detects any **save, create, delete, rename, `.sm` paint, Git pull, or Battlecraft save** anywhere in the mod root:
+     - Auto-refreshes the **Mod Browser / Files** sidebar tree on create/delete/rename (no manual `$(refresh)` needed).
+     - Flips the snapshot status to **`Out of date (N files changed)`** (listing changed files on hover) without blocking mid-edit.
+   - **On VS Code reopen / mod switch:** A ~15ms fingerprint diff against disk restores the saved snapshot immediately — marked **`Up to date`** if nothing changed, or **`Out of date (N files changed)`** with a 1-click **`Re-validate`** button if files changed while VS Code was closed.
+   - **Future-proof by design:** Any new archive/folder validator added later (`animations/`, `menu/`, `sound/`, `texture/`, etc.) automatically participates in the fingerprint and cache with zero changes to staleness logic.
+3. **Speed Without Guesswork (Two-Phase Whole-File Parse Cache in `bf42_tool.py`):**
+   - **Phase 1 — Whole-File Parse Cache (`(path, size, mtime) -> parsed commands/facts`):** The cache unit is always a **whole file** (never individual lines). Unchanged files skip disk/RFA reads and regex parsing; any file with even 1 byte changed is 100% re-parsed from line 1 to EOF.
+   - **Phase 2 — Full Cross-Reference Pass (ALWAYS runs across 100% of the mod in memory):** Merges all freshly parsed + cached file facts and re-evaluates **every** cross-file dependency (templates, materials ↔ `.sm` COL IDs, `.ssc` `#include` chains, stateful `run`/`include` cursor chains, cross-level refs, and any future validators).
+   - **Guarantee:** Bit-for-bit identical output to a cold full-mod audit with zero missed cross-file dependencies, while keeping re-validation near-instant on large multi-level mods.
 
-### 8.3 Editor & 3D Studio Live Polish (`src/extension.js`, `src/viewer_3d.js`, `src/vfs_integration.js`)
-- **Live Auto-Refresh of 3D Studio on `.con` / `.rs` Save:**
-  - Automatically reload the open 3D Studio scene when saving an edited `.con` or `.rs` referenced by the displayed entity/mesh, while preserving camera angle, visibility toggles (LOD/COL/Helpers), and selected part.
-- **Material ID Hover Card in `.con` Files:**
-  - Hovering any numeric material ID on `setMaterial`, `attGroup`, `defGroup`, or `setCell` shows the resolved `Game.rfa` material name/role + a clickable link to open that ID in the Material Explorer.
+---
 
-### 8.4 Deterministic Incremental Audit Refresh (Needs Full Dependency Proof Before Implementation)
-Goal: avoid unnecessary full multi-level re-scans on trivial local edits **without ever risking stale or missed cross-file diagnostics**.
+### 8.2 Phased Implementation Roadmap (`Step A` → `Step B` → `Step C`)
 
-**Initial Dependency Tier Analysis (To Be Exhaustively Audited Before Building):**
-1. **In-place edit of a `.sm` mesh** (e.g. painting COL material IDs in 3D Studio): cannot define templates or materials; potentially safe to re-check only that `.sm`'s COL material IDs against the cached `Game.rfa` material set.
-2. **In-place edit of a file inside a single level (`bf1942/levels/<MapA>/...`)**: only safe to splice `<MapA>` if **no other level** references `<MapA>` in `dependency_graph` AND no file was created/deleted/renamed.
-3. **In-place edit of an existing `.ssc` or `.rs` file**: `.con` files reference `.ssc`/`.rs` by filename only (not internal symbols), so content-only edits may only affect that file — **except** creating/deleting/renaming the file, or `.ssc` `#include` chains where editing an included base `.ssc` (e.g. `impact.ssc`) affects every `.ssc` that `#include`s it!
-4. **Any mod-wide `.con` script** (`objects/`, `bf1942/game/`, `menu/`, `Init.con`) or **any file creation/deletion/rename**: can invalidate templates, materials, or asset paths across any level or `.sm` mesh — **must trigger/prompt full re-validation**.
+#### Step A — Canonical Snapshot Persistence, Live Watcher & Staleness UX (`src/vfs_integration.js`, `src/audit_report.js`, `src/mod_explorer.js`)
+- Persist `AuditSnapshot` + mod `(path, size, mtime)` fingerprint in `globalStorageUri` so Audit Report, Sidebar badges, and Pinned Problems survive closing & reopening VS Code.
+- Stop partial in-place mutations from drifting Problems away from the Audit Report; keep active-file `Ctrl+S` squigglies cleanly separated.
+- Add a debounced `FileSystemWatcher` on the active mod root so creating, deleting, or renaming files auto-refreshes **Mod Browser / Files** immediately and tracks changed files deterministically.
+- Surface clear **`Up to date`** vs **`Out of date (N files changed)` + `[Re-validate]`** status in both the **Audit Report webview banner** and the **bottom Status Bar** (plus tooltip listing changed filenames).
 
-**Open Edge Cases to Verify Before Ever Enabling Incremental Splicing:**
-- `.ssc` `#include` reverse-dependency fan-out (editing a shared included `.ssc` like `Common/Sounds/impact.ssc` affects all parent `.ssc` files).
-- `.rs` shader files referenced by multiple `.sm` meshes (e.g. if `.sm` validation ever inspects `.rs` subshader count/names).
-- Cross-level references where Map B references a previously missing file in Map A (not yet in `dependency_graph` if the ref failed before, or already flagged as `CROSS_LEVEL_DEPENDENCY`).
-- Case-insensitive overrides across VFS layers (creating a local file that shadows a vanilla `.rfa` file).
-- External edits outside VS Code (Git checkout/pull/merge, Battlecraft saves, external texture/mesh tools) requiring filesystem watchers or explicit full re-validation.
+#### Step B — Whole-File Parse Cache in `bf42_tool.py` (`Scripts/tools/bf42_tool.py`)
+- Implement the two-phase whole-file `(path, size, mtime)` parse cache in `bf42_tool.py` (stored in `--cache-dir`), caching parsed commands/definitions/references/local-diags per file while always running the full in-memory cross-reference & stateful `run`/`include`/`#include` pass across the whole mod + all levels.
+- Add automated parity tests verifying cached re-validation produces **bit-for-bit identical** diagnostics to a cold scan across edits, creates, deletes, and cross-level/template/material changes.
 
-**Decision:** Keep **full mod re-validation** as the sole deterministic source of truth for now, and revisit incremental splicing only after every reverse-dependency edge case above has an explicit, tested invalidation rule.
+#### Step C — Sidebar, Audit Report & 3D Studio UX Polish (`src/audit_report.js`, `src/mod_explorer.js`, `src/viewer_3d.js`, `src/extension.js`, `src/vfs_integration.js`)
+- **Audit Report:**
+  - **`By File`** grouping view toggle alongside `By Area / Level` and `By Issue Type` (with per-file counts & `Filter Problems`).
+  - **Context Action Links** on high-signal issue subgroups: `UNDEFINED_COL_MATERIAL` / `UNDEFINED_MATERIAL_GROUP` → **`Material Explorer ↗`**, `MISSING_TEMPLATE` / `UNKNOWN_CHILD_TEMPLATE` → **`Symbols Browser ↗`**, `CROSS_LEVEL_DEPENDENCY` → **`Dependency Matrix ↑`**.
+  - **Filtered Markdown Export:** `Open as Markdown` exports the currently active scope/severity/file-type/issue-type filter.
+- **Mod Browser & Files Sidebar:**
+  - **`Show Only Issues`** toggle (`$(error)`) on the **`Files`** panel title bar (left sidebar) to hide clean files/folders.
+  - **Fix green active-folder flicker** on click + highlight the parent top-level folder (`objects`) when `Files` is showing a subfolder inside it.
+  - **`.. (Parent Folder)`** step-up entry in `Files` when viewing a nested subfolder (e.g. via `↖ Show Files`).
+- **Editor & 3D Studio:**
+  - **Live Auto-Refresh of 3D Studio** on `.con` / `.rs` save (preserving camera angle, visibility toggles, and selected part).
+  - **Material ID Hover Card** in `.con` files (`setMaterial`, `attGroup`, `defGroup`, `setCell`) showing `Game.rfa` material name/role + clickable `Open in Material Explorer` link.
