@@ -11,56 +11,8 @@ const debugRunner = require("./debug_runner");
 const modExplorer = require("./mod_explorer");
 
 let cachedDocs = null;
+let cachedSscDocs = null;
 let cachedConSnippets = null;
-
-// Grounded in MDT Reference/SSC Editor & scanned BF1942 .ssc files
-const SSC_DOCS = {
-    newpatch: { usage: "newPatch", desc: "Starts a new sound patch container (each patch holds one or more .wav layers and effects)." },
-    load: { usage: "load @ROOT/Sound/@RTD/<file.wav>", desc: "Loads a .wav sample into the current patch. Usually prefixed with `@ROOT/Sound/@RTD/`." },
-    mindistance: { usage: "minDistance <meters>", desc: "Minimum distance (meters) from the sound source before distance attenuation begins." },
-    priority: { usage: "priority <integer>", desc: "Playback priority relative to other active sounds (higher values take precedence when channels are full)." },
-    volume: { usage: "volume <0.0..1.0>", desc: "Base playback volume multiplier for the current .wav layer." },
-    doppleroff: { usage: "dopplerOff", desc: "Disables Doppler pitch shift caused by relative velocity between source and listener." },
-    randomstartpitch: { usage: "randomStartPitch <left> / <right>", desc: "Randomizes the starting pitch of the sample across the specified range." },
-    relativeposition: { usage: "relativePosition <x/y/z>", desc: "3D offset (X/Y/Z in meters) of the sound origin relative to the parent object." },
-    loop: { usage: "loop", desc: "Enables continuous looping playback for the current .wav sample." },
-    stereo: { usage: "stereo", desc: "Flags the .wav sample for stereo playback (typically used on close/1P layers)." },
-    randomplay: { usage: "randomPlay <1|0>", desc: "Adds this .wav file to a random-selection pool so one sample is chosen at random each trigger." },
-    trigger: { usage: "trigger <Volume|Release>", desc: "Sets the method used to trigger playback of this .wav sample." },
-    stop: { usage: "stop <FinishSample|Immediate>", desc: "Controls how playback stops: `FinishSample` lets the sample finish naturally; `Immediate` cuts it short." },
-    begineffect: { usage: "beginEffect", desc: "Starts a dynamic sound modulation effect block (ended by `endEffect`)." },
-    endeffect: { usage: "endEffect", desc: "Ends the current `beginEffect` modulation block." },
-    beginskip: { usage: "beginSkip", desc: "Starts a skipped/disabled section in a sound script (ended by `endSkip`)." },
-    endskip: { usage: "endSkip", desc: "Ends a `beginSkip` section." },
-    controldestination: { usage: "controlDestination <Volume|Pitch>", desc: "Target audio parameter controlled by this effect (`Volume` or `Pitch`)." },
-    controlsource: { usage: "controlSource <Distance|Time|Default|TimeRelease|Extern|Speed|Acceleration|Rpm|Angle|DiveAngle>", desc: "Engine input signal driving this effect's envelope." },
-    envelope: { usage: "envelope <Ramp|Linear>", desc: "Curve shape mapping `controlSource` to `controlDestination` using the following `param` values." },
-    param: { usage: "param <number>", desc: "Numeric parameter for the current `envelope` (e.g. Ramp start distance, end distance, start value, slope/delta)." },
-    "#include": { usage: "#include <path.ssc>", desc: "Includes another `.ssc` sound script file at this location." },
-    "#templatelevel": { usage: "#templateLevel <LOW|MEDIUM|HIGH>", desc: "Marks the audio detail/quality tier for this sound script." },
-    "#beginmap": { usage: "#beginMap", desc: "Starts a conditional map/sound mapping section." },
-    "#endmap": { usage: "#endMap", desc: "Ends a `#beginMap` section." },
-    "@root": { usage: "@ROOT", desc: "Sound path macro expanding to the game/mod root Sound directory." },
-    "@rtd": { usage: "@RTD", desc: "Sound path macro expanding to the active sample-rate folder (e.g., `11kHz`, `22kHz`, `44kHz`)." },
-    "@language": { usage: "@Language", desc: "Sound path macro expanding to the localized language audio subfolder." },
-    volume_enum: { usage: "Volume", desc: "Audio loudness destination/trigger in `.ssc` effects." },
-    pitch: { usage: "Pitch", desc: "Audio frequency/pitch destination in `.ssc` effects." },
-    distance: { usage: "Distance", desc: "Control source: 3D distance between sound emitter and listener." },
-    time: { usage: "Time", desc: "Control source: elapsed playback time." },
-    timerelease: { usage: "TimeRelease", desc: "Control source: elapsed time since the trigger/key was released." },
-    default: { usage: "Default", desc: "Control source: default constant/object trigger input." },
-    extern: { usage: "Extern", desc: "Control source: external parameter driven by engine/template state." },
-    speed: { usage: "Speed", desc: "Control source: object movement speed." },
-    acceleration: { usage: "Acceleration", desc: "Control source: object acceleration." },
-    rpm: { usage: "Rpm", desc: "Control source: vehicle engine RPM." },
-    angle: { usage: "Angle", desc: "Control source: rotation/steering angle." },
-    diveangle: { usage: "DiveAngle", desc: "Control source: aircraft dive angle." },
-    ramp: { usage: "Ramp", desc: "Envelope type: ramped attenuation/curve between two control thresholds." },
-    linear: { usage: "Linear", desc: "Envelope type: linear scaling (`value = param1 * source + param2`)." },
-    release: { usage: "Release", desc: "Trigger mode: plays when the control/weapon input is released." },
-    finishsample: { usage: "FinishSample", desc: "Stop mode: allows the currently playing sample to finish before stopping." },
-    immediate: { usage: "Immediate", desc: "Stop mode: cuts off playback immediately." }
-};
 
 // Grounded in scanned BF1942 .rs shader/material files (StandardMesh/*.rs, Watershader.rs)
 const RS_DOCS = {
@@ -104,6 +56,25 @@ function loadDocs(extensionPath) {
         cachedDocs = { properties: {}, types: {}, constants: {}, enums: {}, prefixes: [] };
     }
     return cachedDocs;
+}
+
+/**
+ * Load bundled SoundScript documentation index (data/ssc-docs.json) once.
+ * Single source of truth shared with Scripts/tools/bf42_tool.py.
+ * @param {string} [extensionPath]
+ */
+function loadSscDocs(extensionPath) {
+    if (cachedSscDocs) {
+        return cachedSscDocs;
+    }
+    const rootDir = extensionPath || path.resolve(__dirname, "..");
+    const sscPath = path.join(rootDir, "data", "ssc-docs.json");
+    try {
+        cachedSscDocs = JSON.parse(fs.readFileSync(sscPath, "utf8"));
+    } catch (_err) {
+        cachedSscDocs = { directives: {}, macros: {}, enums: {} };
+    }
+    return cachedSscDocs;
 }
 
 /**
@@ -1038,12 +1009,44 @@ function resolveConCompletions(docs, linePrefix, activeTemplateCtx, conSnippets)
 }
 
 /**
- * Resolve hover markdown for a .ssc sound script line.
+ * Resolve hover markdown for a .ssc sound script line (backed by shared data/ssc-docs.json).
  */
-function resolveSscHover(lineText, charIndex) {
+function resolveSscHover(lineText, charIndex, sscDocsOpt = null) {
     if (/^\s*(?:##|\*{2,}|;)/.test(lineText)) {
         return null;
     }
+    const sscDocs = sscDocsOpt || loadSscDocs();
+    const dirs = sscDocs.directives || {};
+    const macros = sscDocs.macros || {};
+    const enums = sscDocs.enums || {};
+
+    const formatHover = (usage, desc, provenance) => {
+        const badge = provenance === "retail_exe" ? " *(Verified in retail `BF1942.exe`)*" : "";
+        return `\`${usage}\`${badge}\n\n${desc}`;
+    };
+
+    // Match full Extern #map<Group::Var> references first when hovering inside #map<...>
+    const mapRegex = /#map<([A-Za-z0-9_]+::[A-Za-z0-9_]+)>/gi;
+    let mm;
+    while ((mm = mapRegex.exec(lineText)) !== null) {
+        const start = mm.index;
+        const end = mm.index + mm[0].length;
+        if (charIndex >= start && charIndex <= end) {
+            const fullTarget = `extern #map<${mm[1].toLowerCase()}>`;
+            const extList = (enums.controlSource && Array.isArray(enums.controlSource.extern_maps))
+                ? enums.controlSource.extern_maps
+                : [];
+            const hit = extList.find((e) => String(e.label || "").toLowerCase() === fullTarget);
+            if (hit) {
+                return { markdown: formatHover(hit.label, hit.desc, "retail_exe"), start, end };
+            }
+            const mapDoc = dirs["#map"];
+            if (mapDoc) {
+                return { markdown: formatHover(mm[0], mapDoc.desc, mapDoc.provenance), start, end };
+            }
+        }
+    }
+
     const tokRegex = /[#@]?[A-Za-z][A-Za-z0-9_]*/g;
     let m;
     while ((m = tokRegex.exec(lineText)) !== null) {
@@ -1054,15 +1057,40 @@ function resolveSscHover(lineText, charIndex) {
         }
         const raw = m[0];
         const lower = raw.toLowerCase();
-        // Disambiguate `volume` command at line start vs `Volume` enum after controlDestination/trigger
         let entry = null;
+
+        // Disambiguate `volume` directive at line start vs `Volume` enum after controlDestination/trigger/addGroup
         if (lower === "volume" && !/^\s*volume\b/i.test(lineText)) {
-            entry = SSC_DOCS.volume_enum;
+            if (/^\s*trigger\b/i.test(lineText)) {
+                entry = enums.trigger && enums.trigger.values && enums.trigger.values.volume;
+            } else {
+                entry = enums.controlDestination && enums.controlDestination.values && enums.controlDestination.values.volume;
+            }
+        } else if (dirs[lower]) {
+            entry = dirs[lower];
+        } else if (macros[lower]) {
+            entry = macros[lower];
         } else {
-            entry = SSC_DOCS[lower];
+            // Check context-specific enum group first, then any enum group
+            const lineKwMatch = /^\s*([#A-Za-z][A-Za-z0-9_]*)\b/.exec(lineText);
+            const lineKw = lineKwMatch ? lineKwMatch[1].toLowerCase() : "";
+            for (const [eName, eGroup] of Object.entries(enums)) {
+                if (eName.toLowerCase() === lineKw && eGroup && eGroup.values && eGroup.values[lower]) {
+                    entry = eGroup.values[lower];
+                    break;
+                }
+            }
+            if (!entry) {
+                for (const eGroup of Object.values(enums)) {
+                    if (eGroup && eGroup.values && eGroup.values[lower]) {
+                        entry = eGroup.values[lower];
+                        break;
+                    }
+                }
+            }
         }
         if (entry) {
-            return { markdown: `\`${entry.usage}\`\n\n${entry.desc}`, start, end };
+            return { markdown: formatHover(entry.usage || raw, entry.desc || "", entry.provenance), start, end };
         }
         break;
     }
@@ -1070,25 +1098,82 @@ function resolveSscHover(lineText, charIndex) {
 }
 
 /**
- * Resolve context-aware completions for a .ssc sound script line.
+ * Resolve context-aware completions for a .ssc sound script line (backed by shared data/ssc-docs.json).
  */
-function resolveSscCompletions(linePrefix) {
+function resolveSscCompletions(linePrefix, sscDocsOpt = null) {
     if (/^\s*(?:##|\*{2,}|;)/.test(linePrefix)) {
         return [];
     }
+    const sscDocs = sscDocsOpt || loadSscDocs();
+    const dirs = sscDocs.directives || {};
+    const enums = sscDocs.enums || {};
+
+    // Special case: `controlSource Extern <...>` completes `#map<Group::Var>`
+    if (/^\s*controlSource\s+Extern\s+\S*$/i.test(linePrefix)) {
+        const extMaps = (enums.controlSource && Array.isArray(enums.controlSource.extern_maps))
+            ? enums.controlSource.extern_maps
+            : [];
+        return extMaps.map((em, idx) => {
+            const mapPart = String(em.label || "").replace(/^Extern\s+/i, "");
+            return {
+                label: mapPart,
+                insertText: mapPart,
+                isSnippet: false,
+                kind: "EnumMember",
+                detail: "SSC Engine Variable Map",
+                documentation: em.desc || "",
+                sortText: `0_${String(idx).padStart(2, "0")}_${mapPart.toLowerCase()}`
+            };
+        });
+    }
+
+    // `controlSource <...>` suggests retail sources + real Extern #map<...> bindings
+    if (/^\s*controlSource\s+\S*$/i.test(linePrefix)) {
+        const srcEnum = enums.controlSource || {};
+        const valid = Array.isArray(srcEnum.valid) ? srcEnum.valid : [];
+        const vals = srcEnum.values || {};
+        const extMaps = Array.isArray(srcEnum.extern_maps) ? srcEnum.extern_maps : [];
+        const out = valid.map((v, idx) => {
+            const doc = vals[v.toLowerCase()];
+            return {
+                label: v,
+                insertText: v,
+                isSnippet: false,
+                kind: "EnumMember",
+                detail: "SSC Control Source",
+                documentation: doc ? doc.desc : "",
+                sortText: `0_${String(idx).padStart(2, "0")}_${v.toLowerCase()}`
+            };
+        });
+        for (let i = 0; i < extMaps.length; i++) {
+            const em = extMaps[i];
+            out.push({
+                label: em.label,
+                insertText: em.label,
+                isSnippet: false,
+                kind: "EnumMember",
+                detail: "SSC Engine Variable Map",
+                documentation: em.desc || "",
+                sortText: `1_${String(i).padStart(2, "0")}_${em.label.toLowerCase()}`
+            });
+        }
+        return out;
+    }
+
     const argRules = [
-        [/^\s*controlDestination\s+\S*$/i, ["Volume", "Pitch"]],
-        [/^\s*controlSource\s+\S*$/i, ["Distance", "Time", "Default", "TimeRelease", "Extern", "Speed", "Acceleration", "Rpm", "Angle", "DiveAngle"]],
-        [/^\s*envelope\s+\S*$/i, ["Ramp", "Linear"]],
-        [/^\s*trigger\s+\S*$/i, ["Volume", "Release"]],
-        [/^\s*stop\s+\S*$/i, ["FinishSample", "Immediate"]],
-        [/^\s*#templateLevel\s+\S*$/i, ["LOW", "MEDIUM", "HIGH"]]
+        [/^\s*controlDestination\s+\S*$/i, "controlDestination"],
+        [/^\s*envelope\s+\S*$/i, "envelope"],
+        [/^\s*trigger\s+\S*$/i, "trigger"],
+        [/^\s*stop\s+\S*$/i, "stop"],
+        [/^\s*#templateLevel\s+\S*$/i, "#templateLevel"]
     ];
-    for (const [pat, values] of argRules) {
+    for (const [pat, enumKey] of argRules) {
         if (pat.test(linePrefix)) {
-            return values.map((v) => {
-                const key = v.toLowerCase() === "volume" ? "volume_enum" : v.toLowerCase();
-                const doc = SSC_DOCS[key];
+            const eGroup = enums[enumKey] || {};
+            const values = Array.isArray(eGroup.valid) ? eGroup.valid : [];
+            const valDocs = eGroup.values || {};
+            return values.map((v, idx) => {
+                const doc = valDocs[v.toLowerCase()];
                 return {
                     label: v,
                     insertText: v,
@@ -1096,7 +1181,7 @@ function resolveSscCompletions(linePrefix) {
                     kind: "EnumMember",
                     detail: "SSC Value",
                     documentation: doc ? doc.desc : "",
-                    sortText: `0_${v.toLowerCase()}`
+                    sortText: `0_${String(idx).padStart(2, "0")}_${v.toLowerCase()}`
                 };
             });
         }
@@ -1108,7 +1193,7 @@ function resolveSscCompletions(linePrefix) {
             isSnippet: true,
             kind: "Value",
             detail: "3D Sound Offset (X/Y/Z)",
-            documentation: SSC_DOCS.relativeposition.desc,
+            documentation: (dirs.relativeposition && dirs.relativeposition.desc) || "",
             sortText: "0_vec3"
         }];
     }
@@ -1119,47 +1204,26 @@ function resolveSscCompletions(linePrefix) {
             isSnippet: true,
             kind: "Value",
             detail: "Standard BF1942 WAV path",
-            documentation: SSC_DOCS.load.desc,
+            documentation: (dirs.load && dirs.load.desc) || "",
             sortText: "0_load"
         }];
     }
-    // Line-start SSC commands
+    // Line-start SSC directives (driven by data/ssc-docs.json, hiding unused binary-only tokens)
     if (/^\s*[#A-Za-z]*$/.test(linePrefix)) {
-        const cmds = [
-            ["newPatch", "newPatch", false],
-            ["load", "load @ROOT/Sound/@RTD/${1:Sound.wav}", true],
-            ["minDistance", "minDistance ${1:10}", true],
-            ["priority", "priority ${1:5}", true],
-            ["volume", "volume ${1:1}", true],
-            ["relativePosition", "relativePosition ${1:0}/${2:0}/${3:0}", true],
-            ["randomStartPitch", "randomStartPitch ${1:0.0} / ${2:0.0}", true],
-            ["loop", "loop", false],
-            ["stereo", "stereo", false],
-            ["dopplerOff", "dopplerOff", false],
-            ["randomPlay", "randomPlay ${1:1}", true],
-            ["trigger", "trigger ${1|Volume,Release|}", true],
-            ["stop", "stop ${1|FinishSample,Immediate|}", true],
-            ["beginEffect", "beginEffect", false],
-            ["endEffect", "endEffect", false],
-            ["controlDestination", "controlDestination ${1|Volume,Pitch|}", true],
-            ["controlSource", "controlSource ${1|Distance,Time,Default,TimeRelease,Extern,Speed,Acceleration,Rpm,Angle,DiveAngle|}", true],
-            ["envelope", "envelope ${1|Ramp,Linear|}", true],
-            ["param", "param ${1:0}", true],
-            ["#include", "#include ${1:Sounds/Common.ssc}", true],
-            ["#templateLevel", "#templateLevel ${1|HIGH,MEDIUM,LOW|}", true]
-        ];
-        return cmds.map(([label, insertText, isSnippet]) => {
-            const doc = SSC_DOCS[label.toLowerCase()];
-            return {
-                label,
-                insertText,
-                isSnippet,
+        const out = [];
+        for (const entry of Object.values(dirs)) {
+            if (!entry || entry.hideFromCompletions) continue;
+            out.push({
+                label: entry.label,
+                insertText: entry.snippet || entry.label,
+                isSnippet: Boolean(entry.isSnippet),
                 kind: "Keyword",
-                detail: doc ? doc.usage : label,
-                documentation: doc ? doc.desc : "",
-                sortText: `0_${label.toLowerCase()}`
-            };
-        });
+                detail: entry.usage || entry.label,
+                documentation: entry.desc || "",
+                sortText: `0_${String(entry.label || "").toLowerCase()}`
+            });
+        }
+        return out;
     }
     return [];
 }
@@ -3011,10 +3075,11 @@ function activate(context) {
     });
 
     // --- .ssc providers ---
+    const sscDocs = loadSscDocs(context.extensionPath);
     const sscHover = vscode.languages.registerHoverProvider("bf1942-ssc", {
         async provideHover(document, position) {
             const lineText = document.lineAt(position.line).text;
-            const hit = resolveSscHover(lineText, position.character);
+            const hit = resolveSscHover(lineText, position.character, sscDocs);
             if (hit) {
                 return new vscode.Hover(
                     new vscode.MarkdownString(hit.markdown),
@@ -3042,7 +3107,7 @@ function activate(context) {
         {
             provideCompletionItems(document, position) {
                 const linePrefix = document.lineAt(position.line).text.slice(0, position.character);
-                return toVsCodeCompletionItems(vscode, resolveSscCompletions(linePrefix));
+                return toVsCodeCompletionItems(vscode, resolveSscCompletions(linePrefix, sscDocs));
             }
         },
         " ", "#", "@"
@@ -3302,6 +3367,7 @@ module.exports = {
     activate,
     deactivate,
     loadDocs,
+    loadSscDocs,
     loadConSnippets,
     findPropertyDoc,
     findActiveObjectTemplateType,

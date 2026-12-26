@@ -64,9 +64,44 @@ describe("extension.js — Hover & Completion Intelligence", () => {
         assert.ok(labels.has("magsize") || labels.has("setmagsize") || labels.has("reloadtime"), "Valid HandFireArms properties must appear");
     });
 
-    it("provides hover docs for .ssc and .rs keywords", () => {
-        const sscHover = ext.resolveSscHover("controlDestination Volume", 5);
+    it("provides hover docs and completions for .ssc (from shared data/ssc-docs.json) and .rs", () => {
+        const sscDocs = ext.loadSscDocs(REPO_ROOT);
+        assert.ok(sscDocs && sscDocs.directives && sscDocs.directives.newpatch);
+
+        const sscHover = ext.resolveSscHover("controlDestination Volume", 5, sscDocs);
         assert.ok(sscHover && /Volume\|Pitch/.test(sscHover.markdown));
+        assert.match(sscHover.markdown, /Verified in retail `BF1942\.exe`/);
+
+        const rpHover = ext.resolveSscHover("randomStartPitch 0.05 / 0.0", 4, sscDocs);
+        assert.ok(rpHover && /<down> \/ <up>/.test(rpHover.markdown) && /1\.0 - down/.test(rpHover.markdown));
+
+        const mdHover = ext.resolveSscHover("minDistance 10", 3, sscDocs);
+        assert.ok(mdHover && /minDistance \/ distance/.test(mdHover.markdown));
+
+        const mapHover = ext.resolveSscHover("    controlSource Extern #map<Engine::Rpm>", 32, sscDocs);
+        assert.ok(mapHover && /Engine::Rpm/.test(mapHover.markdown));
+
+        const volCmdHover = ext.resolveSscHover("volume 0.5", 2, sscDocs);
+        const volTrigHover = ext.resolveSscHover("trigger Volume", 10, sscDocs);
+        assert.ok(volCmdHover && /Master playback gain/.test(volCmdHover.markdown));
+        assert.ok(volTrigHover && /delays sample start/i.test(volTrigHover.markdown));
+
+        const srcComps = ext.resolveSscCompletions("    controlSource ", sscDocs);
+        const srcLabels = new Set(srcComps.map((c) => c.label));
+        assert.ok(srcLabels.has("Extern #map<Engine::Rpm>"), "Must offer real Extern #map<Engine::Rpm>");
+        assert.ok(srcLabels.has("Altitude"), "Must include retail Altitude controlSource");
+        assert.ok(!srcLabels.has("Rpm") && !srcLabels.has("Angle") && !srcLabels.has("DiveAngle"), "Must not suggest bare Rpm/Angle/DiveAngle");
+
+        const extComps = ext.resolveSscCompletions("    controlSource Extern ", sscDocs);
+        assert.ok(extComps.some((c) => c.label === "#map<Engine::Rpm>"));
+
+        const stopComps = ext.resolveSscCompletions("stop ", sscDocs);
+        assert.deepEqual(stopComps.map((c) => c.label), ["FinishSample", "Immediate", "ImmediateReset"]);
+
+        const lineComps = ext.resolveSscCompletions("", sscDocs);
+        const lineLabels = new Set(lineComps.map((c) => c.label));
+        assert.ok(lineLabels.has("newPatch") && lineLabels.has("addGroup"));
+        assert.ok(!lineLabels.has("stream") && !lineLabels.has("pan"), "Unused binary-only tokens must stay hidden from autocomplete");
 
         const rsHover = ext.resolveRsHover('    blendSrc sourceAlpha;', 6);
         assert.ok(rsHover && /Source blend factor/i.test(rsHover.markdown));

@@ -44,6 +44,9 @@ class TestSscValidation(unittest.TestCase):
                         "load @ROOT/Sound/@RTD/Explosion.wav // inline comment",
                         "load @ROOT/Sound/@RTD/@Language/Victory.wav",
                         "randomStartPitch 0.05 / 0.05",
+                        "stop FinishSample",
+                        "stop Immediate",
+                        "stop ImmediateReset",
                         "beginEffect",
                         "    controlDestination Volume",
                         "    controlSource Distance",
@@ -61,6 +64,7 @@ class TestSscValidation(unittest.TestCase):
 
             vfs = _make_base_vfs(root)
             an = bt.BF42Analyzer(vfs)
+            self.assertTrue(an.ref.loaded_ssc, "ReferenceData must load data/ssc-docs.json")
             an.load_standalone_files([ssc_file])
             an.validate_references()
             self.assertEqual([], an.diagnostics)
@@ -87,6 +91,7 @@ class TestSscValidation(unittest.TestCase):
                         "    controlDestination Pan",
                         "    envelope Curve",
                         "    trigger Loop",
+                        "    stop BogusStopMode",
                     ]
                 ),
                 encoding="utf-8",
@@ -94,6 +99,7 @@ class TestSscValidation(unittest.TestCase):
 
             vfs = _make_base_vfs(root)
             an = bt.BF42Analyzer(vfs)
+            self.assertTrue(an.ref.loaded_ssc, "ReferenceData must load data/ssc-docs.json")
             an.load_standalone_files([ssc_file])
             by_code = {d.code: d for d in an.diagnostics}
             codes = [d.code for d in an.diagnostics]
@@ -111,6 +117,8 @@ class TestSscValidation(unittest.TestCase):
             self.assertIn("SSC_INVALID_EFFECT_DEST", by_code)
             self.assertIn("SSC_INVALID_ENVELOPE", by_code)
             self.assertIn("SSC_INVALID_TRIGGER", by_code)
+            self.assertIn("SSC_INVALID_STOP", by_code)
+            self.assertEqual(by_code["SSC_INVALID_STOP"].severity, "ERROR")
 
 
 class TestRsValidation(unittest.TestCase):

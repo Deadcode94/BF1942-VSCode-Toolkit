@@ -85,6 +85,11 @@ Entry `.ssc` scripts route to quality-specific implementations (`814` `#template
 | `#templateLevel` | `#templateLevel <HIGH\|MEDIUM\|LOW>` | `[EXE]` `[RFA]` | `814` | Quality tier dispatch matching `SoundHigh` / `SoundMedium` / `SoundLow`. |
 | `#beginMap` / `#endMap` | `#beginMap <Group> ... #endMap` | `[EXE]` `[RFA]` | `3` | Declares named external engine variable maps (`Engine`, `Effect`, `HeartBeat`) referenced via `Extern #map<Group::Var>`. |
 | `beginSkip` / `endSkip` | `beginSkip ... endSkip` | `[EXE]` `[RFA]` | `1` | Skips/disables an enclosed section of the `.ssc` file during parsing. |
+| `beginEffect` / `endEffect` | `beginEffect ... endEffect` | `[EXE]` `[RFA]` | `9,890` | Encloses a real-time modulation block (`controlDestination`, `controlSource`, `envelope`, `param`...). See §3 below. |
+| `controlDestination` | `controlDestination <Volume\|Pitch>` | `[EXE]` `[RFA]` | `9,890` | Target audio parameter modulated by an effect block (`Volume` or `Pitch`). |
+| `controlSource` | `controlSource <Source\|Extern #map<...>>` | `[EXE]` `[RFA]` | `9,890` | Runtime input signal driving an effect block (see §3.3 for all 7 vanilla sources + `Altitude`). |
+| `envelope` | `envelope <Ramp\|Linear>` | `[EXE]` `[RFA]` | `9,890` | Curve shape mapping `controlSource` to `controlDestination` (`Ramp` or `Linear`). |
+| `param` | `param <number>` | `[EXE]` `[RFA]` | `39,132` | Numeric curve parameter inside an effect block (`param -1` on fade-outs terminates and frees the voice channel). |
 | `addGroup` | `addGroup Volume <GroupName>` | `[EXE]` `[RFA]` | *(menu)* | Routes patch volume through a named mixer group (e.g. `addGroup Volume Menu`). |
 | `stream`, `pan`, `paramController` | *(parser tokens)* | `[EXE]` | `0` | Present in retail `BF1942.exe` `.ssc` parser table (`0x547644`), unused in shipped vanilla `.ssc` scripts. |
 

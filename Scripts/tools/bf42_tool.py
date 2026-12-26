@@ -314,9 +314,18 @@ class ReferenceData:
         self.all_matrix_obj_props: Set[str] = set()
         self.all_matrix_geom_props: Set[str] = set()
         self.vec3_properties: Set[str] = set()
+        self.ssc_preprocessor_directives: Set[str] = {
+            "#include", "#templatelevel", "#beginmap", "#endmap", "#map",
+            "#define", "#ifdef", "#ifndef", "#else", "#endif", "#undef", "#pragma",
+        }
+        self.ssc_valid_dests: Set[str] = {"volume", "pitch"}
+        self.ssc_valid_envelopes: Set[str] = {"ramp", "linear"}
+        self.ssc_valid_triggers: Set[str] = {"volume", "release"}
+        self.ssc_valid_stops: Set[str] = {"finishsample", "immediate", "immediatereset"}
         self.loaded_constants = False
         self._cache_fp: Optional[str] = None
         self.loaded_mdt = False
+        self.loaded_ssc = False
         self._load()
 
     def _load(self) -> None:
@@ -362,6 +371,27 @@ class ReferenceData:
                     self.geom_type_props_orig[tkey.lower()] = {p.lower(): p for p in raw_props}
                     self.all_matrix_geom_props.update(pset)
                 self.loaded_mdt = True
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        ssc_path = self.repo_root / "data" / "ssc-docs.json"
+        if ssc_path.is_file():
+            try:
+                ssc_data = json.loads(ssc_path.read_text(encoding="utf-8"))
+                pre = ssc_data.get("preprocessor_directives")
+                if isinstance(pre, list) and pre:
+                    self.ssc_preprocessor_directives = {str(x).lower() for x in pre}
+                enums = ssc_data.get("enums", {})
+                if isinstance(enums, dict):
+                    def _enum_set(name: str, default_set: Set[str]) -> Set[str]:
+                        grp = enums.get(name)
+                        vals = grp.get("valid") if isinstance(grp, dict) else None
+                        return {str(v).lower() for v in vals} if isinstance(vals, list) and vals else default_set
+                    self.ssc_valid_dests = _enum_set("controlDestination", self.ssc_valid_dests)
+                    self.ssc_valid_envelopes = _enum_set("envelope", self.ssc_valid_envelopes)
+                    self.ssc_valid_triggers = _enum_set("trigger", self.ssc_valid_triggers)
+                    self.ssc_valid_stops = _enum_set("stop", self.ssc_valid_stops)
+                self.loaded_ssc = True
             except (OSError, json.JSONDecodeError):
                 pass
 
@@ -451,7 +481,7 @@ class ReferenceData:
         if self._cache_fp is not None:
             return self._cache_fp
         parts: List[Any] = [FILE_PARSE_CACHE_VERSION]
-        for rel in ("reference/constants.txt", "data/mdt-docs.json"):
+        for rel in ("reference/constants.txt", "data/mdt-docs.json", "data/ssc-docs.json"):
             p = self.repo_root / rel
             if p.is_file():
                 try:
@@ -2678,13 +2708,11 @@ class BF42Analyzer:
         has_base = bool(self.vfs.base_files or self.vfs.level_files)
         in_level = bool(self.vfs.level_files) or entry.layer == "LEVEL"
 
-        _SSC_DIRECTIVES = {
-            "#include", "#templatelevel", "#beginmap", "#endmap",
-            "#define", "#ifdef", "#ifndef", "#else", "#endif", "#undef", "#pragma",
-        }
-        _SSC_VALID_DESTS = {"volume", "pitch"}
-        _SSC_VALID_ENVELOPES = {"ramp", "linear"}
-        _SSC_VALID_TRIGGERS = {"volume", "release"}
+        _SSC_DIRECTIVES = self.ref.ssc_preprocessor_directives
+        _SSC_VALID_DESTS = self.ref.ssc_valid_dests
+        _SSC_VALID_ENVELOPES = self.ref.ssc_valid_envelopes
+        _SSC_VALID_TRIGGERS = self.ref.ssc_valid_triggers
+        _SSC_VALID_STOPS = self.ref.ssc_valid_stops
 
         stripped = self._strip_c_comments_preserve_lines(raw_text)
         effect_stack: List[int] = []
@@ -2833,6 +2861,21 @@ class BF42Analyzer:
                             rfa_mem,
                         )
                     )
+            elif kw_low == "stop":
+                val = parts[1] if len(parts) > 1 else ""
+                if val.lower() not in _SSC_VALID_STOPS:
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "SSC_INVALID_STOP",
+                            "ERROR",
+                            disp,
+                            line_no,
+                            f"Invalid stop mode '{val}' (expected 'FinishSample', 'Immediate', or 'ImmediateReset').",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
             elif kw_low == "randomstartpitch":
                 rest = s[len(parts[0]):].strip()
                 m_rp = re.match(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*/\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))$", rest)
@@ -2843,7 +2886,7 @@ class BF42Analyzer:
                             "WARN",
                             disp,
                             line_no,
-                            f"Malformed randomStartPitch '{rest}' (expected '<min> / <max>', e.g. '0.05 / 0.05').",
+                            f"Malformed randomStartPitch '{rest}' (expected '<down> / <up>', e.g. '0.05 / 0.0').",
                             abs_str,
                             rfa_str,
                             rfa_mem,

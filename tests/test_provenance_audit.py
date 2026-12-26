@@ -250,6 +250,36 @@ class TestProvenanceAudit(unittest.TestCase):
         self.assertEqual(missing_header, [], "Knowledge docs missing `> **Provenance:**` header:\n" + "\n".join(missing_header))
         self.assertEqual(missing_badge, [], "Knowledge docs missing provenance badge ([EXE]/[DBG]/[RFA]/[MDT]/[INVALID]):\n" + "\n".join(missing_badge))
 
+    def test_ssc_docs_json_schema_provenance_and_md_parity(self) -> None:
+        ssc_json_path = REPO_ROOT / "data" / "ssc-docs.json"
+        ssc_md_path = REPO_ROOT / "docs" / "knowledge" / "vanilla-bf1942" / "07-sound-and-music.md"
+        self.assertTrue(ssc_json_path.is_file(), "data/ssc-docs.json must exist")
+        ssc = json.loads(ssc_json_path.read_text(encoding="utf-8"))
+        md_text = ssc_md_path.read_text(encoding="utf-8")
+
+        directives = ssc.get("directives", {})
+        self.assertGreaterEqual(len(directives), 20)
+        for key, entry in directives.items():
+            self.assertEqual(key, key.lower())
+            self.assertIn(entry.get("provenance"), VALID_PROVENANCES, f"Invalid provenance on SSC directive '{key}'")
+            self.assertTrue(entry.get("label") and entry.get("usage") and entry.get("desc"))
+            if not entry.get("hideFromCompletions"):
+                self.assertIn(
+                    f"`{entry['label']}`",
+                    md_text,
+                    f"SSC directive '{entry['label']}' in data/ssc-docs.json is missing from 07-sound-and-music.md",
+                )
+
+        enums = ssc.get("enums", {})
+        for e_name in ("controlDestination", "controlSource", "envelope", "trigger", "stop", "#templateLevel"):
+            grp = enums.get(e_name)
+            self.assertIsInstance(grp, dict, f"Missing enum group '{e_name}' in data/ssc-docs.json")
+            self.assertTrue(grp.get("valid"), f"Empty valid list for enum '{e_name}'")
+            for v in grp["valid"]:
+                v_doc = grp.get("values", {}).get(v.lower())
+                self.assertIsNotNone(v_doc, f"Missing value doc for {e_name}.{v}")
+                self.assertIn(v_doc.get("provenance"), VALID_PROVENANCES)
+
 
 if __name__ == "__main__":
     unittest.main()

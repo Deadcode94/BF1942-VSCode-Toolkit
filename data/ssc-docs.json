@@ -1,0 +1,469 @@
+{
+    "schema_version": 1,
+    "provenance_note": "Single source of truth for BF1942 (.ssc) directives, enums, macros, and Extern #map bindings. Verified against retail BF1942.exe v1.61 parser tables (0x547644, 0x547988), 984 vanilla .ssc scripts, and explicitly labeled community-tested runtime formulas.",
+    "preprocessor_directives": [
+        "#include",
+        "#templatelevel",
+        "#beginmap",
+        "#endmap",
+        "#map",
+        "#define",
+        "#ifdef",
+        "#ifndef",
+        "#else",
+        "#endif",
+        "#undef",
+        "#pragma"
+    ],
+    "directives": {
+        "newpatch": {
+            "label": "newPatch",
+            "usage": "newPatch",
+            "snippet": "newPatch",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 1553,
+            "desc": "Starts the next 0-based positional sound patch slot. BF1942 binds events strictly by patch index (not by ### comments) — inserting or removing a `newPatch` shifts all subsequent slots."
+        },
+        "load": {
+            "label": "load",
+            "usage": "load @ROOT/Sound/@RTD/<file.wav>",
+            "snippet": "load @ROOT/Sound/@RTD/${1:Sound.wav}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 4726,
+            "desc": "Loads a `.wav` sample into the current patch. All subsequent commands apply to this sample until the next `load` or `newPatch`. Use 1-channel Mono WAVs for 3D spatial sounds."
+        },
+        "mindistance": {
+            "label": "minDistance",
+            "usage": "minDistance <meters>",
+            "snippet": "minDistance ${1:10}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 4126,
+            "desc": "Inner radius (meters) before natural 3D distance roll-off begins. Community-tested attenuation formula: `volume = min(1.0, minDistance / distance)` (scaled by `Sound.setRolloffFactor`)."
+        },
+        "priority": {
+            "label": "priority",
+            "usage": "priority <-10..11>",
+            "snippet": "priority ${1:5}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 4133,
+            "desc": "Voice channel-stealing priority (`-10` = lowest background ambience, `-2` = detail/starter, `9` = primary engine/gun, `10` = highest SFX, `11` = reserved for radio/UI/announcer)."
+        },
+        "volume": {
+            "label": "volume",
+            "usage": "volume <0.0..1.0>",
+            "snippet": "volume ${1:1}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 2414,
+            "desc": "Master playback gain multiplier (`0.0` silent to `1.0` full) for the active `load` layer. All `Volume` envelopes multiply against this master gain."
+        },
+        "doppleroff": {
+            "label": "dopplerOff",
+            "usage": "dopplerOff",
+            "snippet": "dopplerOff",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 2525,
+            "desc": "Disables 3D Doppler pitch shift caused by relative velocity between source and listener (Doppler is ON by default; disable on 1P weapons, cockpit layers, and UI)."
+        },
+        "randomstartpitch": {
+            "label": "randomStartPitch",
+            "usage": "randomStartPitch <down> / <up>",
+            "snippet": "randomStartPitch ${1:0.05} / ${2:0.0}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 2710,
+            "desc": "Randomizes starting pitch around `1.0` across `[1.0 - down, 1.0 + up]` (community-tested: e.g. `0.05 / 0.0` → `0.95×..1.00×`, `0.75 / 0.25` → `0.25×..1.25×`). Prevents repetitive phasing on automatic fire and footsteps."
+        },
+        "relativeposition": {
+            "label": "relativePosition",
+            "usage": "relativePosition <x/y/z>",
+            "snippet": "relativePosition ${1:0}/${2:0}/${3:0}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 954,
+            "desc": "3D offset (`X/Y/Z` in meters: right/up/forward) of the sound origin relative to the owning component (e.g., exhaust pipe vs. muzzle)."
+        },
+        "loop": {
+            "label": "loop",
+            "usage": "loop",
+            "snippet": "loop",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 1355,
+            "desc": "Loops the `.wav` sample continuously while active. Always pair looping sounds with a `Distance` or `Time`/`TimeRelease` volume ramp ending in `param -1` to free the channel. Also required on projectile `.ssc` scripts so distance updates in flight."
+        },
+        "stereo": {
+            "label": "stereo",
+            "usage": "stereo",
+            "snippet": "stereo",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 186,
+            "desc": "Plays a 2-channel stereo `.wav` non-positionally (centered on the listener's ears, disabling 3D spatialization; doubles `.wav` file size). Used on 1P weapons, UI, and ambience."
+        },
+        "randomplay": {
+            "label": "randomPlay",
+            "usage": "randomPlay <1|0>",
+            "snippet": "randomPlay ${1:1}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 247,
+            "desc": "When `1`, randomly picks one `load` sample inside the current `newPatch` per trigger instead of playing all loaded `.wav` layers simultaneously."
+        },
+        "trigger": {
+            "label": "trigger",
+            "usage": "trigger <Volume|Release>",
+            "snippet": "trigger ${1|Volume,Release|}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 1342,
+            "desc": "Controls when playback starts: `Volume` starts the sample from `t=0` only when a `Time` volume ramp rises above `0` (required for delayed sounds); `Release` fires on trigger release / engine shutdown."
+        },
+        "stop": {
+            "label": "stop",
+            "usage": "stop <FinishSample|Immediate|ImmediateReset>",
+            "snippet": "stop ${1|FinishSample,Immediate,ImmediateReset|}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 417,
+            "desc": "Controls how a looping sample stops: `FinishSample` plays the current `.wav` cycle to completion (prevents cut-off gun taps); `Immediate` cuts off immediately; `ImmediateReset` stops and resets immediately."
+        },
+        "begineffect": {
+            "label": "beginEffect",
+            "usage": "beginEffect",
+            "snippet": "beginEffect",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 9890,
+            "desc": "Starts a dynamic sound modulation effect block (`controlDestination`, `controlSource`, `envelope`, `param`...), closed by `endEffect`."
+        },
+        "endeffect": {
+            "label": "endEffect",
+            "usage": "endEffect",
+            "snippet": "endEffect",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 9889,
+            "desc": "Closes the current `beginEffect` modulation block."
+        },
+        "beginskip": {
+            "label": "beginSkip",
+            "usage": "beginSkip",
+            "snippet": "beginSkip",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 1,
+            "desc": "Starts a skipped/disabled section in a sound script (closed by `endSkip`)."
+        },
+        "endskip": {
+            "label": "endSkip",
+            "usage": "endSkip",
+            "snippet": "endSkip",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 1,
+            "desc": "Closes a `beginSkip` section."
+        },
+        "controldestination": {
+            "label": "controlDestination",
+            "usage": "controlDestination <Volume|Pitch>",
+            "snippet": "controlDestination ${1|Volume,Pitch|}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 9890,
+            "desc": "Target audio property modulated by this effect block (`Volume` or `Pitch`)."
+        },
+        "controlsource": {
+            "label": "controlSource",
+            "usage": "controlSource <Distance|Time|Default|TimeRelease|Speed|Acceleration|Altitude|Extern #map<Group::Var>>",
+            "snippet": "controlSource ${1|Distance,Time,Default,TimeRelease,Speed,Acceleration,Extern #map<Engine::Rpm>,Extern #map<Engine::DiveAngle>,Extern #map<Effect::Speed>,Extern #map<Effect::Angle>,Extern #map<HeartBeat::Pitch>,Extern #map<HeartBeat::Volume>|}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 9890,
+            "desc": "Runtime input signal driving this effect's envelope. Engine/effect variables like RPM or DiveAngle must use `Extern #map<Group::Var>`."
+        },
+        "envelope": {
+            "label": "envelope",
+            "usage": "envelope <Ramp|Linear>",
+            "snippet": "envelope ${1|Ramp,Linear|}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 9890,
+            "desc": "Curve shape mapping `controlSource` to `controlDestination`: `Ramp` (4-param `x0, x1, yStart, yDelta` or 6-param eased ramp) or `Linear` (2-param `offset, slope`)."
+        },
+        "param": {
+            "label": "param",
+            "usage": "param <number>",
+            "snippet": "param ${1:0}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 39132,
+            "desc": "Numeric parameter for the active `envelope`. For 4-param `Ramp`: `x0`, `x1`, `yStart`, `yDelta` — use `yDelta = -1` (e.g. `param 1` then `param -1`) on fade-out ramps to terminate the sound and free its voice channel. 6-param `Ramp` adds easing mode `{0..3}` and curve weight."
+        },
+        "addgroup": {
+            "label": "addGroup",
+            "usage": "addGroup Volume <GroupName>",
+            "snippet": "addGroup Volume ${1:Menu}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 1,
+            "desc": "Routes the current sound's volume through a named engine mixer group (e.g. `addGroup Volume Menu` in menu UI audio)."
+        },
+        "#include": {
+            "label": "#include",
+            "usage": "#include <relPath.ssc>",
+            "snippet": "#include ${1:Sounds/Common.ssc}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 1006,
+            "desc": "Includes another `.ssc` sound script inline (commonly inside `#templateLevel` blocks or shared scripts like `ShellBounce.ssc`)."
+        },
+        "#templatelevel": {
+            "label": "#templateLevel",
+            "usage": "#templateLevel <HIGH|MEDIUM|LOW>",
+            "snippet": "#templateLevel ${1|HIGH,MEDIUM,LOW|}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 814,
+            "desc": "Selects the audio detail tier (`HIGH`, `MEDIUM`, or `LOW`) matching `SoundHigh.con` / `SoundMedium.con` / `SoundLow.con`."
+        },
+        "#beginmap": {
+            "label": "#beginMap",
+            "usage": "#beginMap <GroupName>",
+            "snippet": "#beginMap ${1:Engine}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 3,
+            "desc": "Declares a named external engine variable mapping block (closed by `#endMap`), referenced via `Extern #map<Group::Var>`."
+        },
+        "#endmap": {
+            "label": "#endMap",
+            "usage": "#endMap",
+            "snippet": "#endMap",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 3,
+            "desc": "Closes a `#beginMap` external variable mapping block."
+        },
+        "#map": {
+            "label": "#map",
+            "usage": "#map<Group::Var>",
+            "snippet": "#map<${1:Engine::Rpm}>",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 788,
+            "hideFromCompletions": true,
+            "desc": "References a mapped external engine variable after `controlSource Extern` (vanilla maps: `Engine::Rpm`, `Engine::DiveAngle`, `Effect::Speed`, `Effect::Angle`, `HeartBeat::Pitch`, `HeartBeat::Volume`)."
+        },
+        "stream": {
+            "label": "stream",
+            "usage": "stream",
+            "snippet": "stream",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 0,
+            "hideFromCompletions": true,
+            "desc": "Parser token present in retail `BF1942.exe` (`0x547644`) for streamed audio playback, unused in shipped vanilla `.ssc` scripts."
+        },
+        "pan": {
+            "label": "pan",
+            "usage": "pan <value>",
+            "snippet": "pan ${1:0}",
+            "isSnippet": true,
+            "provenance": "retail_exe",
+            "vanilla_uses": 0,
+            "hideFromCompletions": true,
+            "desc": "Parser token present in retail `BF1942.exe` (`0x547644`) for static stereo pan, unused in shipped vanilla `.ssc` scripts."
+        },
+        "paramcontroller": {
+            "label": "paramController",
+            "usage": "paramController",
+            "snippet": "paramController",
+            "isSnippet": false,
+            "provenance": "retail_exe",
+            "vanilla_uses": 0,
+            "hideFromCompletions": true,
+            "desc": "Parser token present in retail `BF1942.exe` (`0x547644`), unused in shipped vanilla `.ssc` scripts."
+        }
+    },
+    "macros": {
+        "@root": {
+            "usage": "@ROOT",
+            "provenance": "retail_exe",
+            "desc": "Sound path macro expanding to the active mod/game root directory (cascading through `game.addModPath`)."
+        },
+        "@rtd": {
+            "usage": "@RTD",
+            "provenance": "retail_exe",
+            "desc": "Sound path macro expanding to the player's sample-rate tier folder (`11khz`, `22khz`, or `44khz` matching `game.setQuality`)."
+        },
+        "@language": {
+            "usage": "@Language",
+            "provenance": "retail_exe",
+            "desc": "Sound path macro expanding to the unit's localized faction voice subfolder (`English`, `UsEnglish`, `German`, `Japanese`, `Russian`, `Canadian`, or custom mod language folders)."
+        }
+    },
+    "enums": {
+        "controlDestination": {
+            "valid": ["Volume", "Pitch"],
+            "values": {
+                "volume": {
+                    "usage": "Volume",
+                    "provenance": "retail_exe",
+                    "desc": "Modulates sample loudness (`0.0..1.0`, or `-1` delta to terminate and free the voice channel)."
+                },
+                "pitch": {
+                    "usage": "Pitch",
+                    "provenance": "retail_exe",
+                    "desc": "Modulates playback pitch/frequency multiplier (`1.0` = original pitch)."
+                }
+            }
+        },
+        "controlSource": {
+            "valid": ["Distance", "Time", "Default", "TimeRelease", "Extern", "Speed", "Acceleration", "Altitude"],
+            "extern_maps": [
+                {
+                    "label": "Extern #map<Engine::Rpm>",
+                    "desc": "Mapped vehicle engine RPM (`0..1`, 442 vanilla uses)."
+                },
+                {
+                    "label": "Extern #map<Engine::DiveAngle>",
+                    "desc": "Mapped aircraft dive angle (`0..1`, used on Stuka/plane dive wind)."
+                },
+                {
+                    "label": "Extern #map<Effect::Speed>",
+                    "desc": "Mapped effect/impact speed (194 vanilla uses: tire skids, whizzes, shell bounces)."
+                },
+                {
+                    "label": "Extern #map<Effect::Angle>",
+                    "desc": "Mapped effect/impact angle (148 vanilla uses: ricochets, skids)."
+                },
+                {
+                    "label": "Extern #map<HeartBeat::Pitch>",
+                    "desc": "Mapped low-health heartbeat pitch (`Game.rfa/Bf1942/Game/Heartbeats.ssc`)."
+                },
+                {
+                    "label": "Extern #map<HeartBeat::Volume>",
+                    "desc": "Mapped low-health heartbeat volume (`Game.rfa/Bf1942/Game/Heartbeats.ssc`)."
+                }
+            ],
+            "values": {
+                "distance": {
+                    "usage": "Distance",
+                    "provenance": "retail_exe",
+                    "desc": "Control source: 3D distance (meters) between emitter and listener."
+                },
+                "time": {
+                    "usage": "Time",
+                    "provenance": "retail_exe",
+                    "desc": "Control source: seconds elapsed since sound trigger started."
+                },
+                "default": {
+                    "usage": "Default",
+                    "provenance": "retail_exe",
+                    "desc": "Control source: object's primary runtime scalar (`0..1`, e.g. engine load/RPM or rotational speed)."
+                },
+                "timerelease": {
+                    "usage": "TimeRelease",
+                    "provenance": "retail_exe",
+                    "desc": "Control source: seconds elapsed since the trigger/engine was released (weapon tails, engine shutdown)."
+                },
+                "extern": {
+                    "usage": "Extern #map<Group::Var>",
+                    "provenance": "retail_exe",
+                    "desc": "Control source: named external engine variable declared via `#beginMap` (e.g. `Extern #map<Engine::Rpm>`)."
+                },
+                "speed": {
+                    "usage": "Speed",
+                    "provenance": "retail_exe",
+                    "desc": "Control source: object linear speed (wind rush, tires, tank treads)."
+                },
+                "acceleration": {
+                    "usage": "Acceleration",
+                    "provenance": "retail_exe",
+                    "desc": "Control source: object rate of speed change (engine rev surge/strain)."
+                },
+                "altitude": {
+                    "usage": "Altitude",
+                    "provenance": "retail_exe",
+                    "desc": "Control source present in retail `BF1942.exe` (`0x547988`), unused in vanilla `.ssc` scripts."
+                }
+            }
+        },
+        "envelope": {
+            "valid": ["Ramp", "Linear"],
+            "values": {
+                "ramp": {
+                    "usage": "Ramp",
+                    "provenance": "retail_exe",
+                    "desc": "Clamped ramp curve: 4 params (`x0`, `x1`, `yStart`, `yDelta` — use `-1` to terminate voice) or 6 params (adds easing mode `{0..3}` and curve weight)."
+                },
+                "linear": {
+                    "usage": "Linear",
+                    "provenance": "retail_exe",
+                    "desc": "2-parameter linear scaling (`param offset`, `param slope`) commonly used for continuous RPM/speed-to-pitch curves."
+                }
+            }
+        },
+        "trigger": {
+            "valid": ["Volume", "Release"],
+            "values": {
+                "volume": {
+                    "usage": "Volume",
+                    "provenance": "retail_exe",
+                    "desc": "Trigger mode: delays sample start until a `Time` volume ramp rises above `0`, so the `.wav` plays from its beginning."
+                },
+                "release": {
+                    "usage": "Release",
+                    "provenance": "retail_exe",
+                    "desc": "Trigger mode: plays when the trigger/input is released (reverb tail, engine shutdown)."
+                }
+            }
+        },
+        "stop": {
+            "valid": ["FinishSample", "Immediate", "ImmediateReset"],
+            "values": {
+                "finishsample": {
+                    "usage": "FinishSample",
+                    "provenance": "retail_exe",
+                    "desc": "Stop mode: lets the current `.wav` cycle finish cleanly before stopping (415 vanilla uses; prevents clipped gunfire taps)."
+                },
+                "immediate": {
+                    "usage": "Immediate",
+                    "provenance": "retail_exe",
+                    "desc": "Stop mode: cuts playback off immediately (2 vanilla uses)."
+                },
+                "immediatereset": {
+                    "usage": "ImmediateReset",
+                    "provenance": "retail_exe",
+                    "desc": "Stop mode present in retail `BF1942.exe` (`0x547644`): stops immediately and resets playback cursor."
+                }
+            }
+        },
+        "#templateLevel": {
+            "valid": ["HIGH", "MEDIUM", "LOW"],
+            "values": {
+                "high": {
+                    "usage": "HIGH",
+                    "provenance": "retail_exe",
+                    "desc": "High audio quality tier (`SoundHigh.con`: 32 channels, `44khz`)."
+                },
+                "medium": {
+                    "usage": "MEDIUM",
+                    "provenance": "retail_exe",
+                    "desc": "Medium audio quality tier (`SoundMedium.con`: 16 channels, `22khz`)."
+                },
+                "low": {
+                    "usage": "LOW",
+                    "provenance": "retail_exe",
+                    "desc": "Low audio quality tier (`SoundLow.con`: 16 channels, `11khz`)."
+                }
+            }
+        }
+    }
+}
