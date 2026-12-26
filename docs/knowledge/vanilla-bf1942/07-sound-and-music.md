@@ -1,7 +1,7 @@
 # Vanilla Battlefield 1942 — Sound System, `.ssc` Scripts & Bink Music
 
-> **Provenance:** **`[RFA]`** + **`[EXE]`** — Audited across all `981` vanilla `.ssc` scripts and `sound.rfa`, cross-checked against retail `BF1942.exe` `SoundScript` and Bink behavior.
-> **Scope:** Deep, archive-verified reference of Battlefield 1942's audio architecture in vanilla `Mods/bf1942/` (v1.61): `sound.rfa` + `sound_001.rfa` sample-rate tiers and WAV RIFF format specs, `@Language` faction voice folders, complete `.ssc` SoundScript grammar & positional `newPatch` slot tables, `Ramp`/`Linear` envelope math, `#beginMap` external engine variables, `AreaObject` river sound polylines, `Settings/Default/Sound*.con` presets, and loose Bink `.bik` music.
+> **Provenance:** **`[EXE]`** + **`[RFA]`** *(plus explicitly tagged community-tested formulas)* — Audited across all `984` vanilla `.ssc` scripts (`Objects.rfa`, `Game.rfa`, `sound*.rfa`), cross-checked against retail `BF1942.exe` v1.61 `.ssc` parser tables (`0x547644`, `0x547988`), with community-verified runtime math (`bfmods.com` thread `t=1278`: Kerfuffle/Senshi, `exe` 2014, `metan` 2025) clearly separated from `[EXE]`/`[RFA]` facts.
+> **Scope:** Deep, archive- and binary-verified reference of Battlefield 1942's audio architecture in vanilla `Mods/bf1942/` (v1.61): `sound.rfa` + `sound_001.rfa` sample-rate tiers and WAV RIFF format specs, `@Language` faction voice folders, complete `.ssc` SoundScript grammar & positional `newPatch` slot tables, `minDistance` & `Ramp`/`Linear` envelope math, `-1` channel termination, `#beginMap` external engine variables, practical pitfalls/debunked myths, `AreaObject` river sound polylines, `Settings/Default/Sound*.con` presets, and loose Bink `.bik` music.
 >
 > **Companion files:**
 > - [01-architecture-and-archives.md](./01-architecture-and-archives.md) — Engine boot and `.rfa` layering
@@ -64,56 +64,103 @@ Entry `.ssc` scripts route to quality-specific implementations (`814` `#template
 | **Menu UI** (`menu/MenuSound.ssc`) | `0`: `Victory` → `1`: `toggleItem` → `2`: `selectItem` → ... (using `addGroup Volume Menu`) |
 | **`EffectBundle` / Explosions** (`e_ExplSmall2/Sounds/explsmall2.ssc`) | **All `newPatch` tracks fire simultaneously** as parallel layers (e.g., `impact` + 2× `debrie` + `draft` + `rev` + `impactdist`), each independently gated by its own `randomPlay 1` and `Distance`/`Time` envelopes. |
 
-### 2.3 Complete Verified `.ssc` Keyword Census (`Objects.rfa`, 981 files)
+### 2.3 Complete Verified `.ssc` Keyword Census (`[EXE]` + `[RFA]`, 984 Vanilla Files)
 
-| Directive | Uses | Purpose |
-| :--- | :---: | :--- |
-| `newPatch` | `1,538` | Starts the next positional sound slot. |
-| `load <path>` | `4,700` | Adds a `.wav` layer to the current patch (pair multiple `load` lines with `randomPlay 1` for randomized variants). |
-| `minDistance <m>` | `4,126` | Inner radius (meters) before 3D volume roll-off begins. |
-| `priority <n>` | `4,118` | Channel-stealing priority (`11` = UI/announcer/radio, `9` = primary engine/gun, `-2` = starter/detail, `-10` = background wind/river). |
-| `randomStartPitch <r> / <o>` | `2,710` | Random pitch jitter (`range / offset`) to prevent repetitive phasing on automatic gunfire & footsteps. |
-| `dopplerOff` | `2,525` | Disables 3D Doppler pitch shift (cockpit/1P weapons, UI, starter motors). |
-| `volume <0..1>` | `2,414` | Base gain multiplier for the active `load` layer. |
-| `loop` | `1,354` | Loops the sample continuously while active. |
-| `trigger <mode>` | `1,342` | **Only 2 valid values in vanilla**: `Volume` (`1,244`) and `Release` (`98`, fires reverb/echo tail on trigger release). |
-| `relativePosition x/y/z` | `954` | Offsets the 3D sound origin relative to parent object (e.g., exhaust pipe vs. muzzle). |
-| `stop` | `417` | Terminates playback cleanly when an envelope fades to zero. |
-| `randomPlay 1` | `238` | Randomly selects one `load` sample per trigger instead of layering all of them simultaneously. |
-| `stereo` | `185` | Plays a 2-channel stereo sample non-positionally. |
-| `addGroup Volume Menu` | *(menu)* | Routes patch volume through the Menu mixer group. |
+| Directive | Signature | Provenance | Vanilla Uses | Purpose |
+| :--- | :--- | :---: | :---: | :--- |
+| `newPatch` | `newPatch` | `[EXE]` `[RFA]` | `1,553` | Starts the next 0-based positional sound slot. |
+| `load` | `load <path.wav>` | `[EXE]` `[RFA]` | `4,726` | Adds a `.wav` layer to the current patch (`@ROOT/Sound/@RTD/...`). All subsequent commands apply to this sample until the next `load` or `newPatch`. |
+| `minDistance` | `minDistance <meters>` | `[EXE]` `[RFA]` | `4,126` | Inner radius (meters) before 3D volume roll-off begins. Community-tested attenuation formula: `volume = min(1.0, minDistance / distance)` (scaled by `Sound.setRolloffFactor`). |
+| `priority` | `priority <-10..11>` | `[EXE]` `[RFA]` | `4,133` | Voice channel-stealing priority (`-10` = lowest background wind/river, `-2` = starter/detail, `9` = primary engine/gun, `10` = highest SFX, `11` = reserved for radio/UI/announcer). |
+| `randomStartPitch` | `randomStartPitch <down> / <up>` | `[EXE]` `[RFA]` | `2,710` | Randomizes starting pitch in `[1.0 - down, 1.0 + up]` (e.g. `0.05 / 0.0` → `[0.95, 1.00]`; `0.75 / 0.25` → `[0.25, 1.25]`) to avoid phasing on automatic gunfire & footsteps. |
+| `dopplerOff` | `dopplerOff` | `[EXE]` `[RFA]` | `2,525` | Disables 3D Doppler pitch shift (cockpit/1P weapons, UI, starter motors). Doppler is ON by default. |
+| `volume` | `volume <0.0..1.0>` | `[EXE]` `[RFA]` | `2,414` | Master gain multiplier for the active `load` layer; all `Volume` ramps multiply against this peak (e.g., `volume 0.5` × ramp `0.5` = `0.25`). |
+| `loop` | `loop` | `[EXE]` `[RFA]` | `1,355` | Loops the sample continuously while active (no finite repeat count; gate with `Time`/`Distance` ramps). |
+| `trigger` | `trigger <Volume\|Release>` | `[EXE]` `[RFA]` | `1,342` | `Volume` (`1,244`): starts sample cleanly from `t=0` of the `.wav` only when a `Time` volume ramp rises above 0. `Release` (`98`): triggers on stop/exit/release (reverb tail, engine shutdown). |
+| `relativePosition` | `relativePosition <x/y/z>` | `[EXE]` `[RFA]` | `954` | Offsets the 3D sound origin in meters relative to the owning component (e.g., exhaust pipe vs. muzzle). |
+| `stop` | `stop <FinishSample\|Immediate\|ImmediateReset>` | `[EXE]` `[RFA]` | `417` | Controls how a looping sample stops: `FinishSample` (`415`) lets the current cycle finish cleanly (prevents clipped gun taps); `Immediate` (`2`) cuts short; `ImmediateReset` is parsed by retail `BF1942.exe` (`[EXE]`). |
+| `randomPlay` | `randomPlay <1\|0>` | `[EXE]` `[RFA]` | `247` | Randomly selects one `load` sample inside the current `newPatch` per trigger instead of layering all of them simultaneously. |
+| `stereo` | `stereo` | `[EXE]` `[RFA]` | `186` | Plays a 2-channel stereo sample non-positionally (centered on listener's ears, disables 3D panning; 2× `.wav` size). |
+| `#include` | `#include <relPath.ssc>` | `[EXE]` `[RFA]` | `1,006` | Includes another `.ssc` file inline (commonly inside `#templateLevel` blocks or shared `ShellBounce.ssc`). |
+| `#templateLevel` | `#templateLevel <HIGH\|MEDIUM\|LOW>` | `[EXE]` `[RFA]` | `814` | Quality tier dispatch matching `SoundHigh` / `SoundMedium` / `SoundLow`. |
+| `#beginMap` / `#endMap` | `#beginMap <Group> ... #endMap` | `[EXE]` `[RFA]` | `3` | Declares named external engine variable maps (`Engine`, `Effect`, `HeartBeat`) referenced via `Extern #map<Group::Var>`. |
+| `beginSkip` / `endSkip` | `beginSkip ... endSkip` | `[EXE]` `[RFA]` | `1` | Skips/disables an enclosed section of the `.ssc` file during parsing. |
+| `addGroup` | `addGroup Volume <GroupName>` | `[EXE]` `[RFA]` | *(menu)* | Routes patch volume through a named mixer group (e.g. `addGroup Volume Menu`). |
+| `stream`, `pan`, `paramController` | *(parser tokens)* | `[EXE]` | `0` | Present in retail `BF1942.exe` `.ssc` parser table (`0x547644`), unused in shipped vanilla `.ssc` scripts. |
 
-*(Parser tolerance note: vanilla `Objects.rfa` contains minor DICE typos—`oad` ×4, `volume.2` ×3, `pram` ×2, `endEffec` ×1, `;relativePosition` ×3—confirming Refractor 1 silently ignores malformed lines rather than crashing. Comments use `#`, `***`, `//`, `/* ... */`, or `rem`.)*
+*(Parser tolerance note: vanilla `Objects.rfa` contains minor DICE typos—`oad` ×4, `volume.2` ×3, `pram` ×2, `endEffec` ×1, `;relativePosition` ×3—confirming Refractor 1 silently ignores malformed lines rather than crashing. All valid `.ssc` directives and enum names are **case-sensitive**; `.wav` file paths are case-insensitive on Windows. Comments use `***`, `###`, `//`, `/* ... */`, `;`, or `rem`.)*
 
 ---
 
 ## 3. Real-Time Modulation Envelopes (`beginEffect ... endEffect`)
 
-Across all `981` `Objects.rfa` `.ssc` files (`9,888` effect blocks), modulation targets **only 2 destinations** (`Volume`: `8,562`, `Pitch`: `1,326`), uses **only 2 envelope curve types**, and reads **7 `controlSource` inputs**:
+Across all `984` vanilla `.ssc` files (`9,890` effect blocks), shipped scripts modulate **2 destinations** (`Volume`: `8,563`, `Pitch`: `1,327`), use **2 envelope curve types** (`Ramp`, `Linear`), and read **7 `controlSource` inputs**. Retail `BF1942.exe` (`0x547988`) also contains parser tokens for `Altitude`, `MinDistance`, `Controller`, and unused DirectSound8 DSP effect slots (`Reverb`, `Echo`, `Flanger`, `Chorus`, `Distortion`, `Compressor`, `TVA`, `TVF`).
 
 ### 3.1 `envelope Ramp` (4-Param & 6-Param) vs. `envelope Linear` (2-Param)
-- **`envelope Ramp` — 4 parameters (`8,526` uses)**:
-  `param x0`, `param x1`, `param yStart`, `param yDelta` — linearly interpolates from `yStart` at `x0` to `yStart + yDelta` at `x1`.
-  - *Example (`River.ssc` Distance Fade)*: `param 15`, `param 60`, `param 1`, `param -1` → full volume (`1.0`) up to `15m`, fading linearly by `-1.0` down to `0.0` at `60m`.
-- **`envelope Ramp` — 6 parameters (`573` uses)**:
-  Appends `param clampLow` (`2` = clamp) and `param clampHigh` (`2` = clamp) to pin output strictly outside `[x0, x1]`.
-- **`envelope Linear` — 2 parameters (`786` uses)**:
-  `param slope`, `param offset` → computes `output = slope * input + offset` (commonly used for RPM-to-pitch scaling).
+- **`envelope Ramp` — 4 parameters (`8,528` uses, `[EXE]` `[RFA]`):**
+  `param x0`, `param x1`, `param yStart`, `param yDelta` — linearly interpolates from `yStart` at `x0` to `yStart + yDelta` at `x1`, clamping flat outside `[x0, x1]`.
+  - **Volume example (`River.ssc` Distance Fade):** `param 15`, `param 60`, `param 1`, `param -1` → full volume (`1.0`) up to `15 m`, fading linearly to `0.0` at `60 m`.
+  - **Pitch example (`param 0.2`, `param 0.6`, `param 0.70`, `param 0.30`):** at input `0.2` pitch multiplier is `0.70×`; at input `0.6` pitch reaches `0.70 + 0.30 = 1.00×` (or `yStart + yDelta`, e.g. `1.0 + 0.3 = 1.3×` if `yStart = 1.0`).
+  - **Critical `-1` Channel Termination Rule (`[RFA]` + community-verified):** To **stop and free** a sound voice beyond `x1`, the fade-out delta must reach **`-1` (e.g. `param 1` → `param -1`)** rather than simply fading to a low non-zero floor without termination. Every looping or distant sound should include a distance or time fade-out ending in `param -1`; unterminated voices remain active across the entire map and exhaust the 16–32 voice channel budget.
+- **`envelope Ramp` — 6 parameters (`573` uses, `[RFA]`):**
+  Appends `param 5` (observed values `{0, 1, 2, 3}` in vanilla `Objects.rfa`) and `param 6` (positive curve weight/exponent, observed `0.16`–`6`, commonly `2` or `0.35`) to shape non-linear easing curves across `[x0, x1]`.
+- **`envelope Linear` — 2 parameters (`786` uses, `[EXE]` `[RFA]`):**
+  `param offset`, `param slope` (commonly used for continuous RPM/speed-to-pitch scaling).
 
-### 3.2 All 7 `controlSource` Inputs & All 3 `#beginMap` Engine Variable Maps
+### 3.2 `minDistance` Math & Hard-Cutoff Multi-Ramp Pattern *(Community-Verified: `metan`, 2025)*
+- **Exact `minDistance` Roll-Off Formula:** Ignoring ramps, 3D distance attenuation follows:
+  $$\text{volume}(d) = \min\!\left(1.0,\; \frac{\text{minDistance}}{d}\right)$$
+  scaled by the profile's `Sound.setRolloffFactor` (`1` by default). Raising `minDistance` extends the flat full-volume plateau before inverse-distance decay begins.
+- **Hard Cutoff at a Non-Zero Volume (3-Ramp Pattern):** Because a single fade-out ramp reaches `0` at termination, you can combine `minDistance` + a wide linear fade + a step cutoff ramp (`param D`, `param D`, `param 1`, `param -1`) to cut a sound cleanly at e.g. `50%` volume at `200 m`:
+  ```text
+  minDistance 200
+  *** Audible at >=100m ***
+  beginEffect
+      controlDestination Volume
+      controlSource Distance
+      envelope Ramp
+      param 100
+      param 100
+      param 0
+      param 1
+  endEffect
+  *** Fade 100m..300m (volume = 0.5 at 200m) ***
+  beginEffect
+      controlDestination Volume
+      controlSource Distance
+      envelope Ramp
+      param 100
+      param 300
+      param 1
+      param -1
+  endEffect
+  *** Hard terminate at >=200m ***
+  beginEffect
+      controlDestination Volume
+      controlSource Distance
+      envelope Ramp
+      param 200
+      param 200
+      param 1
+      param -1
+  endEffect
+  ```
+
+### 3.3 All 7 `controlSource` Inputs & All 3 `#beginMap` Engine Variable Maps
 
 | `controlSource` | Uses | Driving Signal |
 | :--- | :---: | :--- |
 | **`Distance`** | `4,699` | Listener-to-source distance in meters (custom attenuation / distant-report crossfading). |
 | **`Time`** | `1,958` | Seconds since trigger start (engine fade-ins, delayed click/explosion layers). |
-| **`Default`** | `1,398` | Object's primary runtime scalar (RPM/throttle on `Engine`, angular velocity on `RotationalBundle`). |
-| **`Extern`** | `786` | Named engine variable declared via `#beginMap <Group> ... #endMap` and referenced as `Extern #map<Group::Var>`. |
-| **`TimeRelease`** | `683` | Seconds elapsed since trigger release (weapon echo/tail fade-out). |
+| **`Default`** | `1,398` | Object's primary runtime scalar (engine load/RPM on `Engine`, angular velocity on `RotationalBundle`, `0..1`). |
+| **`Extern`** | `788` | Named engine variable declared via `#beginMap <Group> ... #endMap` and referenced as `Extern #map<Group::Var>`. |
+| **`TimeRelease`** | `683` | Seconds elapsed since trigger release (weapon echo/tail fade-out, engine shutdown). |
 | **`Speed`** | `348` | Linear velocity of the object (wind rush, tire roll, tank tread clatter). |
 | **`Acceleration`** | `16` | Rate of speed change (engine rev surge / strain). |
+| **`Altitude`** | `0` (`[EXE]`) | Present in retail `BF1942.exe` (`0x547988`), unused in vanilla `.ssc` scripts. |
 
-**Complete list of all 3 `#beginMap` external variable maps in vanilla BF1942:**
-1. **`Engine`** (`DiveAngle`, `Rpm`) — e.g., `Objects/Vehicles/Air/Common/Sounds/Dive.ssc` drives aircraft dive wind / Stuka dive pitch (`0.95` → `1.00` over `DiveAngle 0.2..1.0`) and volume (`0.0` → `1.0` over `DiveAngle 0.2..0.7`) using 6-param clamped `Ramp` blocks:
+**Complete list of all 3 `#beginMap` external variable maps in vanilla BF1942 (`[RFA]`):**
+1. **`Engine`** (`Rpm` ×442, `DiveAngle` ×2) — e.g., `Objects/Vehicles/Air/Common/Sounds/Dive.ssc` drives aircraft dive wind / Stuka dive pitch (`0.95` → `1.00` over `DiveAngle 0.2..1.0`) and volume (`0.0` → `1.0` over `DiveAngle 0.2..0.7`) using 6-param `Ramp` blocks:
    ```text
    beginEffect
        controlDestination Volume
@@ -127,8 +174,18 @@ Across all `981` `Objects.rfa` `.ssc` files (`9,888` effect blocks), modulation 
        param 2
    endEffect
    ```
-2. **`Effect`** (`Angle`, `Speed`) — used on bullet whizzes, tire skids (`SideSqueak_High.ssc`), and shell bounces.
-3. **`HeartBeat`** (`Pitch`, `Volume`) — used in `Game.rfa/Bf1942/Game/Heartbeats.ssc`.
+2. **`Effect`** (`Speed` ×194, `Angle` ×148) — used on bullet whizzes, tire skids (`SideSqueak_High.ssc`), and shell bounces.
+3. **`HeartBeat`** (`Pitch` ×1, `Volume` ×1) — used in `Game.rfa/Bf1942/Game/Heartbeats.ssc`.
+
+### 3.4 Practical `.ssc` Authoring Rules & Debunked Tutorial Myths
+
+- **Delayed `Time` Ramps Require `trigger Volume`:** When delaying a sample with `controlSource Time` (`param 0.77`, `param 0.77`, `param 0`, `param 1`), follow the block with `trigger Volume` so the `.wav` begins playing from `0.00 s` at `0.77 s` instead of starting muted at `t = 0` and fading in mid-sample.
+- **Projectile `.ssc` Sounds Must Use `loop`:** Attach flying-projectile sound scripts inside `physics.con` and mark the sample `loop` (even for one-shot whizzes, terminating with a `Time` volume ramp ending in `param -1`). Non-looping projectile sounds only evaluate distance once at spawn instead of updating continuously in flight.
+- **Avoid Identical `.wav` Overlap (Phasing):** Playing the same `.wav` simultaneously on two layers at matching pitch produces a metallic comb-filter/phaser artifact (useful for multi-prop aircraft, undesirable on weapons or single engines).
+- **Debunked Community Myths (`[INVALID]`):**
+  - *Myth: `### Section Title ###` headers are read by BF1942 to bind sections.* **False (`[EXE]`):** `###` does not appear in retail `BF1942.exe`; binding is strictly by 0-based `newPatch` order, and `###` lines are ignored decorative comments.
+  - *Myth: `randomStartPitch 0.75 / 0.25` multiplies pitch by `0.75` (or randomizes Left vs Right stereo channels).* **False:** Both claims (from the 2012 forum post #1 and Rex Hill's 2003 `SSC_HELP.txt`) are wrong; the real range is `[1.0 - first, 1.0 + second]` (verified by `exe` 2014 and consistent with vanilla `0.03 / 0.0`–`0.05 / 0.0`).
+  - *Myth: `triggerVolume` (one word).* **False (`[EXE]`):** The real syntax is `trigger Volume` (with a space).
 
 ---
 
