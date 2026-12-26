@@ -183,6 +183,40 @@ try:
                     rfa_out[norm] = txt
             out[rfa_path] = rfa_out
         _emit({"ok": True, "data": out})
+    elif op == "scan_wav_sample_rates":
+        out = {}
+        for rfa_path, wanted_list in req["jobs"].items():
+            try:
+                rfa = RefractorFlatArchive(rfa_path, read=True)
+            except Exception:
+                out[rfa_path] = {}
+                continue
+            by_norm = {}
+            for fe in rfa.file_list:
+                by_norm[fe.path.replace("\\", "/").lstrip("/").lower()] = fe
+            rfa_out = {}
+            for wanted in wanted_list:
+                norm = wanted.replace("\\", "/").lstrip("/").lower()
+                fe = by_norm.get(norm)
+                if fe is None:
+                    continue
+                try:
+                    raw = rfa.extract_block(fe.file_info, destination_path=None, as_bytes=True)
+                except Exception:
+                    raw = False
+                if not isinstance(raw, (bytes, bytearray)) or len(raw) < 28 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+                    continue
+                off = 12
+                nlen = len(raw)
+                while off + 8 <= nlen:
+                    cid = raw[off:off + 4]
+                    csz = struct.unpack_from("<I", raw, off + 4)[0]
+                    if cid == b"fmt " and off + 16 <= nlen:
+                        rfa_out[norm] = int(struct.unpack_from("<I", raw, off + 12)[0])
+                        break
+                    off += 8 + csz + (csz & 1)
+            out[rfa_path] = rfa_out
+        _emit({"ok": True, "data": out})
     elif op == "hash_multi":
         out = {}
         for rfa_path, wanted_list in req["jobs"].items():
@@ -206,6 +240,40 @@ try:
                     raw = False
                 if raw is not False:
                     rfa_out[norm] = hashlib.sha256(raw).hexdigest()
+            out[rfa_path] = rfa_out
+        _emit({"ok": True, "data": out})
+    elif op == "scan_wav_sample_rates":
+        out = {}
+        for rfa_path, wanted_list in req["jobs"].items():
+            try:
+                rfa = RefractorFlatArchive(rfa_path, read=True)
+            except Exception:
+                out[rfa_path] = {}
+                continue
+            by_norm = {}
+            for fe in rfa.file_list:
+                by_norm[fe.path.replace("\\", "/").lstrip("/").lower()] = fe
+            rfa_out = {}
+            for wanted in wanted_list:
+                norm = wanted.replace("\\", "/").lstrip("/").lower()
+                fe = by_norm.get(norm)
+                if fe is None:
+                    continue
+                try:
+                    raw = rfa.extract_block(fe.file_info, destination_path=None, as_bytes=True)
+                except Exception:
+                    raw = False
+                if not isinstance(raw, (bytes, bytearray)) or len(raw) < 28 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+                    continue
+                off = 12
+                nlen = len(raw)
+                while off + 8 <= nlen:
+                    cid = raw[off:off + 4]
+                    csz = struct.unpack_from("<I", raw, off + 4)[0]
+                    if cid == b"fmt " and off + 16 <= nlen:
+                        rfa_out[norm] = int(struct.unpack_from("<I", raw, off + 12)[0])
+                        break
+                    off += 8 + csz + (csz & 1)
             out[rfa_path] = rfa_out
         _emit({"ok": True, "data": out})
     elif op == "scan_sm_col_mats":
@@ -257,6 +325,40 @@ try:
                     pos = off + nf * 8
                 if cols:
                     rfa_out[norm] = cols
+            out[rfa_path] = rfa_out
+        _emit({"ok": True, "data": out})
+    elif op == "scan_wav_sample_rates":
+        out = {}
+        for rfa_path, wanted_list in req["jobs"].items():
+            try:
+                rfa = RefractorFlatArchive(rfa_path, read=True)
+            except Exception:
+                out[rfa_path] = {}
+                continue
+            by_norm = {}
+            for fe in rfa.file_list:
+                by_norm[fe.path.replace("\\", "/").lstrip("/").lower()] = fe
+            rfa_out = {}
+            for wanted in wanted_list:
+                norm = wanted.replace("\\", "/").lstrip("/").lower()
+                fe = by_norm.get(norm)
+                if fe is None:
+                    continue
+                try:
+                    raw = rfa.extract_block(fe.file_info, destination_path=None, as_bytes=True)
+                except Exception:
+                    raw = False
+                if not isinstance(raw, (bytes, bytearray)) or len(raw) < 28 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+                    continue
+                off = 12
+                nlen = len(raw)
+                while off + 8 <= nlen:
+                    cid = raw[off:off + 4]
+                    csz = struct.unpack_from("<I", raw, off + 4)[0]
+                    if cid == b"fmt " and off + 16 <= nlen:
+                        rfa_out[norm] = int(struct.unpack_from("<I", raw, off + 12)[0])
+                        break
+                    off += 8 + csz + (csz & 1)
             out[rfa_path] = rfa_out
         _emit({"ok": True, "data": out})
     elif op == "pack_files":
@@ -926,6 +1028,15 @@ class RfaBridge:
         if not serialized:
             return {}
         return dict(self._invoke({"op": "scan_sm_col_mats", "jobs": serialized}))
+
+    def scan_wav_sample_rates_multi(self, jobs: Dict[Path, List[str]]) -> Dict[str, Dict[str, int]]:
+        """Scan winning .wav members across one or more .rfa archives and return {rfa: {norm_rel: sample_rate_hz}}."""
+        if not jobs:
+            return {}
+        serialized = {str(p.resolve()): list(paths) for p, paths in jobs.items() if paths}
+        if not serialized:
+            return {}
+        return dict(self._invoke({"op": "scan_wav_sample_rates", "jobs": serialized}))
 
     def pack_files(
         self,

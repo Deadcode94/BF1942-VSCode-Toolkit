@@ -184,6 +184,12 @@
                 "category": "BF1942"
             },
             {
+                "command": "bf1942.findTemplateUsages",
+                "title": "Explore: Find Template Usages Across All Mod Levels...",
+                "category": "BF1942",
+                "icon": "$(references)"
+            },
+            {
                 "command": "bf1942.traceTemplate",
                 "title": "Explore: Trace Template Tree...",
                 "category": "BF1942",
@@ -677,6 +683,11 @@
                     "command": "bf1942.assembleEntity3D",
                     "when": "editorLangId == bf1942",
                     "group": "navigation@2"
+                },
+                {
+                    "command": "bf1942.findTemplateUsages",
+                    "when": "editorLangId == bf1942",
+                    "group": "navigation@2b"
                 },
                 {
                     "command": "bf1942.traceTemplate",

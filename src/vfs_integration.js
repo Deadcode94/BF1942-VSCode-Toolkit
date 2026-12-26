@@ -7751,6 +7751,12 @@ function createVfsController(vscode, context) {
                             arguments: [{ kind: "obj", key: c.key }],
                             tooltip: `Open ${c.name} in the Entity & Asset Inspector`
                         }));
+                        lenses.push(new vscode.CodeLens(rng, {
+                            title: "$(references) Find Usages",
+                            command: "bf1942.findTemplateUsages",
+                            arguments: [c.name],
+                            tooltip: `Find all usages of ${c.name} across this mod and every level (unpacked & packed .rfa)`
+                        }));
                     }
                 }
                 return lenses;
@@ -7846,7 +7852,111 @@ function createVfsController(vscode, context) {
     const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
     const subCmdInspectEntity = vscode.commands.registerCommand("bf1942.inspectEntity", inspectEntityCommand);
+    async function findTemplateUsagesCommand(prefillName = null) {
+        const cfg = getEffectiveConfig();
+        let targetName = (typeof prefillName === "string" && prefillName.trim()) ? prefillName.trim() : "";
+        if (!targetName) {
+            const ed = vscode.window.activeTextEditor;
+            if (ed && ed.document && ed.document.languageId === "bf1942") {
+                const wr = ed.document.getWordRangeAtPosition(ed.selection.active, /[A-Za-z0-9_]+/);
+                if (wr) targetName = ed.document.getText(wr).trim();
+            }
+        }
+        if (!targetName) {
+            const entered = await vscode.window.showInputBox({
+                title: "BF1942: Find Template Usages Across All Mod Levels",
+                prompt: "Enter an ObjectTemplate or GeometryTemplate name (e.g. bactatank, impart_shell, Willy)",
+                placeHolder: "Template name"
+            });
+            if (!entered || !entered.trim()) return;
+            targetName = entered.trim();
+        }
+
+        const modName = state.activeMod || "bf1942";
+        const cliArgs = [
+            ...buildCommonCliArgs(cfg, modName, state.currentModRoot),
+            "find-usages",
+            targetName,
+            "--json"
+        ];
+
+        const report = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `BF1942: Searching '${targetName}' across ${modName} & all levels...`,
+                cancellable: false
+            },
+            async () => {
+                const res = await execTool(cfg, cliArgs);
+                if (!res || !res.stdout) return { ok: false, error: (res && res.stderr) || "Tool returned no output." };
+                try {
+                    return JSON.parse(res.stdout);
+                } catch (_err) {
+                    return { ok: false, error: res.stderr || "Invalid JSON from find-usages." };
+                }
+            }
+        );
+
+        if (!report || !report.ok) {
+            vscode.window.showErrorMessage(`BF1942 Find Usages failed: ${(report && report.error) || "Unknown error"}`);
+            return;
+        }
+        if (!report.total_hits) {
+            vscode.window.showInformationMessage(
+                `BF1942: No active usages of '${report.template}' found in mod '${report.mod}' or its ${report.levels_scanned} level(s).`
+            );
+            return;
+        }
+
+        const roleIcon = (r) => {
+            if (r === "spawn") return "$(location)";
+            if (r === "create") return "$(symbol-class)";
+            if (r === "active") return "$(edit)";
+            if (r === "child") return "$(type-hierarchy-sub)";
+            return "$(references)";
+        };
+        const items = [];
+        const modHits = Array.isArray(report.mod_hits) ? report.mod_hits : [];
+        if (modHits.length > 0) {
+            items.push({ label: `Mod: ${report.mod} (${modHits.length} hit${modHits.length === 1 ? "" : "s"})`, kind: vscode.QuickPickItemKind.Separator });
+            for (const h of modHits) {
+                items.push({
+                    label: `${roleIcon(h.role)} [${h.role}] ${h.file}:${h.line}`,
+                    description: h.snippet,
+                    hit: h
+                });
+            }
+        }
+        for (const lv of (Array.isArray(report.level_hits) ? report.level_hits : [])) {
+            items.push({ label: `Level: ${lv.level} (${lv.count} hit${lv.count === 1 ? "" : "s"})`, kind: vscode.QuickPickItemKind.Separator });
+            for (const h of (lv.hits || [])) {
+                items.push({
+                    label: `${roleIcon(h.role)} [${h.role}] ${h.file}:${h.line}`,
+                    description: h.snippet,
+                    hit: h
+                });
+            }
+        }
+
+        const picked = await vscode.window.showQuickPick(items, {
+            title: `Usages of '${report.template}' — ${report.total_hits} hit(s) in ${report.mod} + ${report.levels_matched}/${report.levels_scanned} level(s)`,
+            placeHolder: "Select a usage to jump to that file and line",
+            matchOnDescription: true
+        });
+        if (picked && picked.hit) {
+            const h = picked.hit;
+            await openAuditLocation({
+                absPath: h.abs_path || "",
+                rfaPath: h.rfa_path || "",
+                rfaMember: h.rfa_member || "",
+                layer: h.layer || "MOD",
+                line: h.line || 1
+            }, vscode.ViewColumn.Active);
+        }
+    }
+
     const subCmdAssembleEntity = vscode.commands.registerCommand("bf1942.assembleEntity3D", assembleEntity3DCommand);
+    const subCmdFindTemplateUsages = vscode.commands.registerCommand("bf1942.findTemplateUsages", findTemplateUsagesCommand);
     const subCmdTraceTemplate = vscode.commands.registerCommand("bf1942.traceTemplate", traceTemplateCommand);
     const subCmdExportBundle = vscode.commands.registerCommand("bf1942.exportBundle", exportBundleCommand);
     const subCmdShowCallers = vscode.commands.registerCommand("bf1942.showFileCallers", showFileCallersCommand);
@@ -9038,7 +9148,7 @@ function createVfsController(vscode, context) {
         diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter, modFilesChangeEmitter,
         { dispose: disposeModFileWatcher },
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdFindTemplateUsages, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );

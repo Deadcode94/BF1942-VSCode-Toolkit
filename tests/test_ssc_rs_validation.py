@@ -292,5 +292,127 @@ class TestAuditModIncludesSscRsAndAnimations(unittest.TestCase):
             self.assertIn("RS_INVALID_BLEND_MODE", all_codes)
 
 
+def _make_pcm_wav(sample_rate: int, channels: int = 1, bits: int = 16) -> bytes:
+    import struct
+    byte_rate = sample_rate * channels * (bits // 8)
+    block_align = channels * (bits // 8)
+    fmt = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, channels, sample_rate, byte_rate, block_align, bits)
+    data = struct.pack("<4sI", b"data", 4) + b"\x00\x00\x00\x00"
+    return struct.pack("<4sI4s", b"RIFF", 4 + len(fmt) + len(data), b"WAVE") + fmt + data
+
+
+class TestStrayConWavRateOverrideAndFindUsages(unittest.TestCase):
+    def test_unknown_con_statement_flags_stray_paths_and_rem_missing_space(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lvl = Path(tmp) / "MapTest"
+            lvl.mkdir(parents=True)
+            (lvl / "Init.con").write_text(
+                "\n".join(
+                    [
+                        "rem valid comment",
+                        "var v_mode = 1",
+                        "v_mode = 2",
+                        "echo ok",
+                        "raytracer.light.create",
+                        "bf1942/levels/MapTest/sky",
+                        "*** BOAT WOOD ARMOR ***",
+                        "rem------",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            vfs = bt.VFSIndex(level_dir=lvl)
+            an = bt.BF42Analyzer(vfs)
+            an.load_level()
+            stray = [d for d in an.diagnostics if d.code == "UNKNOWN_CON_STATEMENT"]
+            self.assertEqual(len(stray), 3)
+            self.assertEqual([d.line_no for d in stray], [6, 7, 8])
+            self.assertIn("Missing space after 'rem'", stray[2].message)
+
+    def test_wav_sample_rate_mismatch_in_mod_and_level(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "MyMod"
+            (root / "sound" / "44khz").mkdir(parents=True)
+            (root / "sound" / "22khz").mkdir(parents=True)
+            (root / "bf1942" / "levels" / "MapA" / "Sound" / "44khz").mkdir(parents=True)
+            (root / "bf1942" / "levels" / "MapA" / "Init.con").write_text("rem ok\n", encoding="utf-8")
+
+            (root / "sound" / "44khz" / "good.wav").write_bytes(_make_pcm_wav(44100))
+            (root / "sound" / "44khz" / "bad_low.wav").write_bytes(_make_pcm_wav(11025))
+            (root / "sound" / "22khz" / "bad_low2.wav").write_bytes(_make_pcm_wav(11025))
+            (root / "bf1942" / "levels" / "MapA" / "Sound" / "44khz" / "lvl_bad.wav").write_bytes(_make_pcm_wav(22050))
+
+            bridge = bt.RfaBridge(None, None)
+            cm = bt.LayerCacheManager(enabled=False)
+            report = bt.run_audit_mod(bridge, cm, mode="all", mod_name="MyMod", mod_root=root, include_levels=True)
+            wav_diags = [d for r in report["results"] for d in r["diagnostics"] if d["code"] == "WAV_SAMPLE_RATE_MISMATCH"]
+            self.assertEqual(len(wav_diags), 3)
+            joined = " ".join(d["file"] for d in wav_diags).lower()
+            self.assertIn("bad_low.wav", joined)
+            self.assertIn("bad_low2.wav", joined)
+            self.assertIn("lvl_bad.wav", joined)
+            self.assertNotIn("good.wav", joined)
+
+    def test_level_init_preemption_emits_info_override_not_warn_duplicate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "MyMod"
+            (root / "objects" / "Vehicles" / "Tank").mkdir(parents=True)
+            (root / "objects" / "Vehicles" / "Tank" / "Objects.con").write_text(
+                "ObjectTemplate.create PlayerControlObject BactaTank\nObjectTemplate.hitpoints 30\n",
+                encoding="utf-8",
+            )
+            lvl = root / "bf1942" / "levels" / "MapA"
+            (lvl / "Objects" / "Bacta").mkdir(parents=True)
+            (lvl / "Init.con").write_text("run Objects/Bacta/Objects\n", encoding="utf-8")
+            (lvl / "Objects" / "Bacta" / "Objects.con").write_text(
+                "ObjectTemplate.create PlayerControlObject BactaTank\nObjectTemplate.hitpoints 15\n",
+                encoding="utf-8",
+            )
+
+            bridge = bt.RfaBridge(None, None)
+            cm = bt.LayerCacheManager(enabled=False)
+            report = bt.run_audit_mod(bridge, cm, mode="all", mod_name="MyMod", mod_root=root, include_levels=True)
+            all_diags = [d for r in report["results"] for d in r["diagnostics"]]
+            overrides = [d for d in all_diags if d["code"] == "LEVEL_TEMPLATE_OVERRIDE"]
+            dups = [d for d in all_diags if d["code"] == "DUPLICATE_TEMPLATE_CREATE"]
+            self.assertEqual(len(overrides), 1)
+            self.assertEqual(overrides[0]["severity"], "INFO")
+            self.assertEqual(len(dups), 0)
+
+    def test_find_template_usages_across_mod_and_levels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "MyMod"
+            (root / "objects" / "Vehicles" / "Bacta").mkdir(parents=True)
+            (root / "objects" / "Vehicles" / "Bacta" / "Objects.con").write_text(
+                "rem bactatank comment ignored\n"
+                "ObjectTemplate.create PlayerControlObject bactatank\n"
+                "ObjectTemplate.addTemplate bactatankComplex\n",
+                encoding="utf-8",
+            )
+            for lvl_name, body in [
+                ("MapA", "ObjectTemplate.setObjectTemplate 1 bactatank\n"),
+                ("MapB", "Object.create bactatank\nrem Object.create bactatank\n"),
+                ("MapC", "Object.create other_prop\n"),
+            ]:
+                ld = root / "bf1942" / "levels" / lvl_name
+                (ld / "Conquest").mkdir(parents=True)
+                (ld / "Init.con").write_text("rem init\n", encoding="utf-8")
+                (ld / "Conquest" / "ObjectSpawns.con").write_text(body, encoding="utf-8")
+
+            bridge = bt.RfaBridge(None, None)
+            res = bt.run_find_template_usages(bridge, "bactatank", mod_name="MyMod", mod_root=root)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["levels_scanned"], 3)
+            self.assertEqual(res["levels_matched"], 2)
+            self.assertEqual(len(res["mod_hits"]), 1)
+            self.assertEqual(res["mod_hits"][0]["role"], "create")
+            by_lvl = {x["level"]: x["hits"] for x in res["level_hits"]}
+            self.assertEqual(set(by_lvl.keys()), {"MapA", "MapB"})
+            self.assertEqual(by_lvl["MapA"][0]["role"], "spawn")
+            self.assertEqual(by_lvl["MapB"][0]["role"], "spawn")
+            self.assertEqual(len(by_lvl["MapB"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

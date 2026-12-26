@@ -48,8 +48,67 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 9
-FILE_PARSE_CACHE_VERSION = 1
+CACHE_SCHEMA_VERSION = 10
+
+# Expected PCM sample rates for BF1942's three audio quality tier folders (verified in BF1942_r.exe)
+WAV_TIER_SAMPLE_RATES: Dict[str, int] = {
+    "11khz": 11025,
+    "22khz": 22050,
+    "44khz": 44100,
+}
+
+# Valid dotless keywords / directives in Refractor 1 .con scripts (verified in BF1942.exe FUN_0059D950)
+CON_DOTLESS_KEYWORDS: Set[str] = {
+    "rem", "beginrem", "endrem", "beginnoexecution", "endnoexecution",
+    "if", "elseif", "else", "endif", "while", "endwhile",
+    "var", "const", "run", "include", "return", "quit", "exit",
+    "alias", "unalias", "listalias", "echo",
+}
+
+
+def _wav_folder_expected_rate(rel_path: str) -> Optional[Tuple[str, int]]:
+    """Return (tier_folder, expected_hz) when rel_path sits under sound/{11khz|22khz|44khz}/..."""
+    norm = rel_path.replace("\\", "/").lstrip("/").lower()
+    if not norm.endswith(".wav"):
+        return None
+    parts = norm.split("/")
+    for i in range(len(parts) - 2):
+        if parts[i] == "sound" and parts[i + 1] in WAV_TIER_SAMPLE_RATES:
+            tier = parts[i + 1]
+            return (tier, WAV_TIER_SAMPLE_RATES[tier])
+    return None
+
+
+def _parse_wav_sample_rate_bytes(raw: bytes) -> Optional[int]:
+    """Parse PCM sample rate (Hz) from RIFF/WAVE header bytes."""
+    if not raw or len(raw) < 28 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        return None
+    off = 12
+    nlen = len(raw)
+    while off + 8 <= nlen:
+        cid = raw[off:off + 4]
+        csz = struct.unpack_from("<I", raw, off + 4)[0]
+        if cid == b"fmt " and off + 16 <= nlen:
+            return int(struct.unpack_from("<I", raw, off + 12)[0])
+        off += 8 + csz + (csz & 1)
+    return None
+
+
+def _read_wav_sample_rate_file(path: Path) -> Optional[int]:
+    try:
+        with path.open("rb") as fh:
+            hdr = fh.read(256)
+        rate = _parse_wav_sample_rate_bytes(hdr)
+        if rate is not None:
+            return rate
+        # Fallback for unusually large metadata chunks before `fmt `
+        if len(hdr) == 256 and hdr[:4] == b"RIFF" and hdr[8:12] == b"WAVE":
+            with path.open("rb") as fh:
+                return _parse_wav_sample_rate_bytes(fh.read(4096))
+    except OSError:
+        return None
+    return None
+FILE_PARSE_CACHE_VERSION = 3
 
 _SM_COL_MAGIC = b"\xfa\xc2\x97\xeb\x05\x00\x00\x00"
 
@@ -1119,6 +1178,21 @@ def compile_con_text_to_ir(text: str, ref: ReferenceData) -> Tuple[Any, ...]:
         stmt_text = RE_RETURN_BIND.sub("", stripped)
         m_stmt = RE_STATEMENT.match(stmt_text)
         if not m_stmt:
+            tok0 = stmt_text.split(None, 1)[0].lower() if stmt_text else ""
+            is_dotted_cmd = bool(re.match(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$", tok0))
+            if tok0 and not is_dotted_cmd and tok0 not in CON_DOTLESS_KEYWORDS and not tok0.startswith(("v_", "c_", "pb_")):
+                preview = stripped if len(stripped) <= 72 else (stripped[:69] + "...")
+                if tok0.startswith("rem") and len(tok0) > 3:
+                    msg = (
+                        f"Missing space after 'rem' in '{preview}' — Refractor 1 splits tokens on whitespace, "
+                        "so 'rem...' without a space is rejected as 'Unknown object or method!'."
+                    )
+                else:
+                    msg = (
+                        f"Unrecognized statement '{preview}' — expected 'Class.method' or a keyword/'rem ' comment "
+                        "(BF1942_r.exe logs 'Unknown object or method!')."
+                    )
+                ops.append(("D", "UNKNOWN_CON_STATEMENT", "WARN", line_no, msg))
             continue
 
         cls_orig = m_stmt.group(1)
@@ -1722,6 +1796,7 @@ class VFSIndex:
         preloaded_rfa_listings: Optional[Dict[str, List[Dict[str, Any]]]] = None,
         preloaded_rfa_texts: Optional[Dict[str, Dict[str, str]]] = None,
         preloaded_level_sm_cols: Optional[Dict[str, Dict[str, List[List[int]]]]] = None,
+        preloaded_level_wav_rates: Optional[Dict[str, Dict[str, int]]] = None,
         base_dir_layers: Optional[List[Tuple[str, Path]]] = None,
         game_dir: Optional[Path] = None,
         mod_name: Optional[str] = None,
@@ -1745,6 +1820,7 @@ class VFSIndex:
         self._preloaded_rfa_listings = preloaded_rfa_listings
         self._preloaded_rfa_texts = preloaded_rfa_texts
         self._preloaded_level_sm_cols = preloaded_level_sm_cols
+        self._preloaded_level_wav_rates = preloaded_level_wav_rates
         self.game_dir: Optional[Path] = game_dir.resolve() if game_dir else (preloaded_base.game_dir if preloaded_base else None)
         self.mod_name: Optional[str] = mod_name or (preloaded_base.mod_name if preloaded_base else None)
         self._foreign_level_entries: Dict[str, Dict[str, VFSEntry]] = {}
@@ -3512,7 +3588,8 @@ class BF42Analyzer:
             self.entry_files.append(entry)
             self._execute_recursive(entry, visited=visited_runs, record_warnings=True)
 
-        # Detect orphan / unwired .con/.inc files and validate level .ssc / .rs scripts
+        # Detect orphan / unwired .con/.inc files, validate level .ssc / .rs scripts, and check level WAV sample rates
+        self.validate_wav_sample_rates(in_level=True)
         for rel, entry in sorted(self.vfs.level_files.items()):
             if entry.suffix == ".ssc":
                 self.validate_ssc_entry(entry)
@@ -4153,6 +4230,24 @@ class BF42Analyzer:
             stmt_text = RE_RETURN_BIND.sub("", stripped)
             m_stmt = RE_STATEMENT.match(stmt_text)
             if not m_stmt:
+                if record_syntax_warnings:
+                    tok0 = stmt_text.split(None, 1)[0].lower() if stmt_text else ""
+                    is_dotted_cmd = bool(re.match(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$", tok0))
+                    if tok0 and not is_dotted_cmd and tok0 not in CON_DOTLESS_KEYWORDS and not tok0.startswith(("v_", "c_", "pb_")):
+                        preview = stripped if len(stripped) <= 72 else (stripped[:69] + "...")
+                        if tok0.startswith("rem") and len(tok0) > 3:
+                            msg = (
+                                f"Missing space after 'rem' in '{preview}' — Refractor 1 splits tokens on whitespace, "
+                                "so 'rem...' without a space is rejected as 'Unknown object or method!'."
+                            )
+                        else:
+                            msg = (
+                                f"Unrecognized statement '{preview}' — expected 'Class.method' or a keyword/'rem ' comment "
+                                "(BF1942_r.exe logs 'Unknown object or method!')."
+                            )
+                        self.diagnostics.append(
+                            Diagnostic("UNKNOWN_CON_STATEMENT", "WARN", disp, line_no, msg, abs_str, rfa_str, rfa_mem)
+                        )
                 continue
 
             cls_orig = m_stmt.group(1)
@@ -4666,6 +4761,24 @@ class BF42Analyzer:
             type_conflict = bool(prev_type and t_type and prev_type.lower() != t_type.lower())
             sev = "ERROR" if type_conflict else "WARN"
             active_cmd = f"{kind}.active" if kind == "ObjectTemplate" else f"{kind}.setActive"
+            rel_base = os.path.basename(rel_path.replace("\\", "/")).lower()
+            is_init_level_preempt = (
+                layer == "LEVEL"
+                and prev_layer != "LEVEL"
+                and not type_conflict
+                and bucket == "common"
+                and rel_base not in ("staticobjects.con", "cullradius.con")
+            )
+            if is_init_level_preempt:
+                msg = (
+                    f"Level Init.con pre-empts {prev_layer} {kind} '{display_name}' ({prev_type or 'unknown'} at {prev_disp}:{prev_line}): "
+                    f"because BF1942 runs level Init.con before Objects.rfa, this level definition wins on this map while the {prev_layer} copy logs "
+                    "'create fails.' in BF1942_r.exe. Verify this override is intentional and not a stale copy."
+                )
+                self.diagnostics.append(
+                    Diagnostic("LEVEL_TEMPLATE_OVERRIDE", "INFO", disp, line_no, msg, abs_str, rfa_str, rfa_mem)
+                )
+                break
             if prev_layer != layer:
                 msg = (
                     f"Duplicate {kind}.create '{display_name}' (type '{t_type}') collides with existing {prev_layer} template "
@@ -4687,6 +4800,72 @@ class BF42Analyzer:
             )
             break
         sites.append((layer, bucket, disp, line_no, t_type))
+
+    def validate_wav_sample_rates(
+        self,
+        in_level: bool = False,
+        target_layers: Optional[Set[str]] = None,
+    ) -> None:
+        """Check that .wav files under sound/11khz, 22khz, 44khz match their folder's expected sample rate."""
+        pool = self.vfs.level_files if in_level else self.vfs.base_files
+        disk_checks: List[Tuple[VFSEntry, str, int]] = []
+        rfa_checks: List[Tuple[VFSEntry, str, int, Path, str]] = []
+        for rel, entry in sorted(pool.items()):
+            if target_layers is not None and entry.layer not in target_layers:
+                continue
+            tier_info = _wav_folder_expected_rate(rel)
+            if tier_info is None:
+                continue
+            tier, expected_hz = tier_info
+            if entry.source_kind == "disk" and entry.disk_path:
+                disk_checks.append((entry, tier, expected_hz))
+            elif entry.source_kind == "rfa" and entry.rfa_path and entry.rfa_member:
+                rfa_checks.append((entry, tier, expected_hz, entry.rfa_path, normalize_rfa_member(entry.rfa_member)))
+
+        def _emit_mismatch(entry: VFSEntry, tier: str, expected_hz: int, actual_hz: int) -> None:
+            abs_str = str(entry.disk_path) if entry.disk_path else ""
+            rfa_str = str(entry.rfa_path) if entry.rfa_path else ""
+            rfa_mem = entry.rfa_member or ""
+            self.diagnostics.append(
+                Diagnostic(
+                    "WAV_SAMPLE_RATE_MISMATCH",
+                    "WARN",
+                    entry.display_path(),
+                    1,
+                    f"WAV sample rate is {actual_hz} Hz inside '{tier}/' folder (expected {expected_hz} Hz; BF1942_r.exe logs 'has different sample rate').",
+                    abs_str,
+                    rfa_str,
+                    rfa_mem,
+                )
+            )
+
+        for entry, tier, expected_hz in disk_checks:
+            if not entry.disk_path:
+                continue
+            actual = _read_wav_sample_rate_file(entry.disk_path)
+            if actual is not None and actual != expected_hz:
+                _emit_mismatch(entry, tier, expected_hz, actual)
+
+        if rfa_checks:
+            preloaded = self.vfs._preloaded_level_wav_rates if in_level else None
+            missing_jobs: Dict[Path, List[str]] = defaultdict(list)
+            for _, _, _, rfa_p, norm_m in rfa_checks:
+                rfa_str = str(rfa_p.resolve())
+                if preloaded is not None and rfa_str in preloaded:
+                    continue
+                missing_jobs[rfa_p].append(norm_m)
+            scanned: Dict[str, Dict[str, int]] = {}
+            if missing_jobs and self.vfs.rfa_bridge is not None:
+                try:
+                    scanned = self.vfs.rfa_bridge.scan_wav_sample_rates_multi(missing_jobs)
+                except RfaBridgeError:
+                    scanned = {}
+            for entry, tier, expected_hz, rfa_p, norm_m in rfa_checks:
+                rfa_str = str(rfa_p.resolve())
+                rate_map = (preloaded.get(rfa_str) if (preloaded is not None and rfa_str in preloaded) else scanned.get(rfa_str)) or {}
+                actual = rate_map.get(norm_m)
+                if actual is not None and actual != expected_hz:
+                    _emit_mismatch(entry, tier, expected_hz, actual)
 
     def _get_or_create_template(
         self,
@@ -6308,8 +6487,9 @@ def run_audit_mod(
         except OSError:
             pass
 
-    # 5. Validate all references originating strictly from target mod layers (no vanilla bleed-through)
+    # 5. Validate all references & WAV sample-rate tiers originating strictly from target mod layers (no vanilla bleed-through)
     analyzer.validate_references(target_layers=tuple(target_layers))
+    analyzer.validate_wav_sample_rates(in_level=False, target_layers=target_layer_set)
 
     target_prefixes = tuple(f"[{ly}" for ly in target_layers)
     all_diags: List[Diagnostic] = list(manifest_diags)
@@ -6403,11 +6583,13 @@ def run_audit_mod(
             chunk = level_targets[start_idx:start_idx + chunk_size]
             chunk_jobs: Dict[Path, List[str]] = defaultdict(list)
             chunk_sm_jobs: Dict[Path, List[str]] = defaultdict(list)
+            chunk_wav_jobs: Dict[Path, List[str]] = defaultdict(list)
             for lvl_name, rfas, _ in chunk:
                 if not rfas:
                     continue
                 winning: Dict[str, Tuple[Path, str]] = {}
                 winning_sm: Dict[str, Tuple[Path, str]] = {}
+                winning_wav: Dict[str, Tuple[Path, str]] = {}
                 for rfa_p in rfas:
                     rfa_str = str(rfa_p.resolve())
                     for item in lvl_rfa_listings.get(rfa_str, []):
@@ -6417,6 +6599,8 @@ def run_audit_mod(
                             winning[rel] = (rfa_p, norm_m)
                         elif rel.endswith(".sm"):
                             winning_sm[rel] = (rfa_p, norm_m)
+                        elif rel.endswith(".wav") and _wav_folder_expected_rate(rel) is not None:
+                            winning_wav[rel] = (rfa_p, norm_m)
                 by_rfa: Dict[Path, Set[str]] = defaultdict(set)
                 for rfa_p, norm_m in winning.values():
                     by_rfa[rfa_p].add(norm_m)
@@ -6428,9 +6612,16 @@ def run_audit_mod(
                         sm_by_rfa[rfa_p].add(norm_m)
                     for rfa_p, members in sm_by_rfa.items():
                         chunk_sm_jobs[rfa_p].extend(sorted(members))
+                if winning_wav:
+                    wav_by_rfa: Dict[Path, Set[str]] = defaultdict(set)
+                    for rfa_p, norm_m in winning_wav.values():
+                        wav_by_rfa[rfa_p].add(norm_m)
+                    for rfa_p, members in wav_by_rfa.items():
+                        chunk_wav_jobs[rfa_p].extend(sorted(members))
 
             chunk_texts: Dict[str, Dict[str, str]] = bridge.read_files_multi_batch(chunk_jobs) if chunk_jobs else {}
             chunk_sm_cols: Dict[str, Dict[str, List[List[int]]]] = bridge.scan_sm_col_mats_multi(chunk_sm_jobs) if chunk_sm_jobs else {}
+            chunk_wav_rates: Dict[str, Dict[str, int]] = bridge.scan_wav_sample_rates_multi(chunk_wav_jobs) if chunk_wav_jobs else {}
 
             for lvl_name, rfas, disk_dir in chunk:
                 done_lvls += 1
@@ -6444,6 +6635,7 @@ def run_audit_mod(
                     preloaded_rfa_listings=lvl_rfa_listings if rfas else None,
                     preloaded_rfa_texts=chunk_texts if rfas else None,
                     preloaded_level_sm_cols=chunk_sm_cols if rfas else None,
+                    preloaded_level_wav_rates=chunk_wav_rates if rfas else None,
                 )
                 if not lvl_vfs.level_name:
                     lvl_vfs.level_name = lvl_name
@@ -6519,6 +6711,253 @@ def run_audit_mod(
     }
 
 
+def _classify_usage_role(stripped_line: str, target_low: str) -> str:
+    low = stripped_line.lower()
+    if re.match(r"^(?:objecttemplate|geometrytemplate|lodselectortemplate|aitemplate|networkableinfo)\.create\b", low):
+        return "create"
+    if re.match(r"^(?:objecttemplate|geometrytemplate)\.(?:set)?active\b", low):
+        return "active"
+    if re.match(r"^object\.create\b", low) or re.match(r"^objecttemplate\.setobjecttemplate\b", low):
+        return "spawn"
+    if re.match(
+        r"^(?:objecttemplate\.(?:addtemplate|geometry|(?:set)?projectiletemplate|addarmoreffect|aitemplate|lodselector|(?:set)?visiblebarreltemplate|(?:set)?startoneffects|template)|game\.set(?:kit|teamskin))\b",
+        low,
+    ):
+        return "child"
+    return "reference"
+
+
+def _scan_con_text_for_template(
+    text: str,
+    tok_re: re.Pattern,
+    target_low: str,
+    disp: str,
+    layer: str,
+    abs_path: str = "",
+    rfa_path: str = "",
+    rfa_member: str = "",
+) -> List[Dict[str, Any]]:
+    hits: List[Dict[str, Any]] = []
+    if target_low not in text.lower():
+        return hits
+    in_block = False
+    for line_no, raw in enumerate(text.splitlines(), start=1):
+        s = raw.strip()
+        if not s:
+            continue
+        if in_block:
+            if RE_END_REM.match(s):
+                in_block = False
+            continue
+        if RE_BEGIN_REM.match(s):
+            in_block = True
+            continue
+        if RE_LINE_COMMENT.match(s):
+            continue
+        if not tok_re.search(s):
+            continue
+        hits.append({
+            "file": disp,
+            "line": line_no,
+            "role": _classify_usage_role(s, target_low),
+            "snippet": s if len(s) <= 120 else (s[:117] + "..."),
+            "abs_path": abs_path,
+            "rfa_path": rfa_path,
+            "rfa_member": rfa_member,
+            "layer": layer,
+        })
+    return hits
+
+
+def run_find_template_usages(
+    bridge: RfaBridge,
+    template_name: str,
+    game_dir: Optional[Path] = None,
+    mod_name: Optional[str] = None,
+    mod_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Find all active (.con/.inc) usages of a template across the mod AND every level (unpacked & packed .rfa)."""
+    tpl = template_name.strip()
+    if not tpl:
+        raise ValueError("Template name must not be empty.")
+    target_low = tpl.lower()
+    tok_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(tpl)}(?![A-Za-z0-9_])", re.IGNORECASE)
+
+    resolved_root: Optional[Path] = None
+    manifest_mods_dir: Optional[Path] = None
+    active_mod = mod_name or "bf1942"
+    mod_hits: List[Dict[str, Any]] = []
+    level_targets: List[Tuple[str, List[Path], Optional[Path]]] = []
+    seen_levels: Set[str] = set()
+
+    if mod_root is not None:
+        stack = discover_mod_root_layers(mod_root, mod_name, fallback_game_dir=game_dir)
+        resolved_root = stack["mod_root"]
+        active_mod = stack["mod_name"]
+        manifest_mods_dir = stack.get("manifest_mods_dir")
+
+        # 1a. Scan unpacked mod scripts (objects/, bf1942/game/, animations/)
+        for root_sub in ("objects", "animations"):
+            sub_dir = next((p for p in resolved_root.iterdir() if p.is_dir() and p.name.lower() == root_sub), None)
+            if not sub_dir:
+                continue
+            for dp, _, fns in os.walk(sub_dir):
+                for fn in sorted(fns):
+                    if not fn.lower().endswith((".con", ".inc")):
+                        continue
+                    fp = Path(dp) / fn
+                    try:
+                        txt = fp.read_text(encoding="latin-1", errors="ignore")
+                    except OSError:
+                        continue
+                    rel = fp.relative_to(resolved_root).as_posix()
+                    mod_hits.extend(_scan_con_text_for_template(txt, tok_re, target_low, f"[{active_mod.upper()}]/{rel}", active_mod.upper(), abs_path=str(fp.resolve())))
+        bf_sub = next((p for p in resolved_root.iterdir() if p.is_dir() and p.name.lower() == "bf1942"), None)
+        game_sub = next((p for p in bf_sub.iterdir() if p.is_dir() and p.name.lower() == "game"), None) if bf_sub else None
+        if game_sub:
+            for dp, _, fns in os.walk(game_sub):
+                for fn in sorted(fns):
+                    if not fn.lower().endswith((".con", ".inc")):
+                        continue
+                    fp = Path(dp) / fn
+                    try:
+                        txt = fp.read_text(encoding="latin-1", errors="ignore")
+                    except OSError:
+                        continue
+                    rel = fp.relative_to(resolved_root).as_posix()
+                    mod_hits.extend(_scan_con_text_for_template(txt, tok_re, target_low, f"[{active_mod.upper()}]/{rel}", active_mod.upper(), abs_path=str(fp.resolve())))
+
+        # 1b. Collect unpacked levels in mod_root
+        lvls_sub = next((p for p in bf_sub.iterdir() if p.is_dir() and p.name.lower() == "levels"), None) if bf_sub else None
+        if lvls_sub and lvls_sub.is_dir():
+            for child in sorted(lvls_sub.iterdir(), key=lambda p: p.name.lower()):
+                if child.is_dir() and any(p.is_file() and p.name.lower() == "init.con" for p in child.iterdir()):
+                    seen_levels.add(child.name.lower())
+                    level_targets.append((child.name, [], child.resolve()))
+        if manifest_mods_dir is not None:
+            grouped_local, _ = discover_mod_levels(resolved_root, active_mod)
+            for lvl_name, rfas in grouped_local:
+                if lvl_name.lower() not in seen_levels:
+                    seen_levels.add(lvl_name.lower())
+                    level_targets.append((lvl_name, rfas, None))
+    elif game_dir is not None:
+        # Packed installed mod: scan Objects/Game/Animations .rfa archives of the active mod
+        layers = discover_game_archive_layers(game_dir, active_mod)
+        mod_rfas: List[Path] = []
+        for lbl, rfa_list in layers:
+            if lbl.upper() == active_mod.upper() or (active_mod.lower() == "bf1942" and lbl.upper() == "VANILLA"):
+                for rp in rfa_list:
+                    bn = rp.name.lower()
+                    if bn.startswith(("objects", "game", "animations")):
+                        mod_rfas.append(rp)
+        if mod_rfas:
+            listings = bridge.list_entries_multi(mod_rfas)
+            winning_mod: Dict[str, Tuple[Path, str]] = {}
+            for rp in mod_rfas:
+                for item in listings.get(str(rp.resolve()), []):
+                    nm = item["norm"]
+                    if nm.endswith((".con", ".inc")):
+                        winning_mod[nm] = (rp, item["orig"])
+            jobs: Dict[Path, List[str]] = defaultdict(list)
+            orig_lookup: Dict[Tuple[str, str], str] = {}
+            for nm, (rp, orig) in sorted(winning_mod.items()):
+                jobs[rp].append(nm)
+                orig_lookup[(str(rp.resolve()), nm)] = orig
+            extracted = bridge.read_files_multi_batch(jobs) if jobs else {}
+            for rp_str, fmap in extracted.items():
+                rp_name = Path(rp_str).name
+                for nm, txt in sorted(fmap.items()):
+                    orig = orig_lookup.get((rp_str, nm), nm)
+                    mod_hits.extend(_scan_con_text_for_template(
+                        txt, tok_re, target_low,
+                        f"[{active_mod.upper()}:{rp_name}]/{orig}", active_mod.upper(),
+                        rfa_path=rp_str, rfa_member=orig,
+                    ))
+        grouped_mod, _ = discover_mod_levels(game_dir, active_mod)
+        for lvl_name, rfas in grouped_mod:
+            seen_levels.add(lvl_name.lower())
+            level_targets.append((lvl_name, rfas, None))
+
+    # 2. Scan ALL levels (unpacked disk + batched packed .rfa)
+    level_hits_out: List[Dict[str, Any]] = []
+    packed_rfas: List[Path] = []
+    for _, rfas, _ in level_targets:
+        packed_rfas.extend(rfas)
+    rfa_listings = bridge.list_entries_multi(packed_rfas) if packed_rfas else {}
+
+    # Batch extract all .con/.inc from packed levels in chunks of 15
+    chunk_size = 15
+    for start in range(0, len(level_targets), chunk_size):
+        chunk = level_targets[start:start + chunk_size]
+        chunk_jobs: Dict[Path, List[str]] = defaultdict(list)
+        chunk_winning: Dict[str, Dict[str, Tuple[Path, str, str]]] = {}
+        for lvl_name, rfas, _ in chunk:
+            if not rfas:
+                continue
+            win: Dict[str, Tuple[Path, str, str]] = {}
+            for rp in rfas:
+                for item in rfa_listings.get(str(rp.resolve()), []):
+                    nm = item["norm"]
+                    rel = RE_LEVEL_RFA_PREFIX.sub("", nm)
+                    if rel.endswith((".con", ".inc")):
+                        win[rel] = (rp, nm, item["orig"])
+            chunk_winning[lvl_name] = win
+            by_rfa: Dict[Path, Set[str]] = defaultdict(set)
+            for rp, nm, _ in win.values():
+                by_rfa[rp].add(nm)
+            for rp, mems in by_rfa.items():
+                chunk_jobs[rp].extend(sorted(mems))
+        chunk_texts = bridge.read_files_multi_batch(chunk_jobs) if chunk_jobs else {}
+
+        for lvl_name, rfas, disk_dir in chunk:
+            l_hits: List[Dict[str, Any]] = []
+            if disk_dir is not None and disk_dir.is_dir():
+                for dp, _, fns in os.walk(disk_dir):
+                    for fn in sorted(fns):
+                        if not fn.lower().endswith((".con", ".inc")):
+                            continue
+                        fp = Path(dp) / fn
+                        try:
+                            txt = fp.read_text(encoding="latin-1", errors="ignore")
+                        except OSError:
+                            continue
+                        rel = fp.relative_to(disk_dir).as_posix()
+                        l_hits.extend(_scan_con_text_for_template(
+                            txt, tok_re, target_low,
+                            f"[LEVEL:{lvl_name}]/{rel}", "LEVEL",
+                            abs_path=str(fp.resolve()),
+                        ))
+            elif lvl_name in chunk_winning:
+                for rel, (rp, nm, orig) in sorted(chunk_winning[lvl_name].items()):
+                    rp_str = str(rp.resolve())
+                    txt = chunk_texts.get(rp_str, {}).get(nm, "")
+                    if not txt:
+                        continue
+                    l_hits.extend(_scan_con_text_for_template(
+                        txt, tok_re, target_low,
+                        f"[LEVEL:{lvl_name}]/{rel}", "LEVEL",
+                        rfa_path=rp_str, rfa_member=orig,
+                    ))
+            if l_hits:
+                level_hits_out.append({
+                    "level": lvl_name,
+                    "count": len(l_hits),
+                    "hits": l_hits,
+                })
+
+    total_hits = len(mod_hits) + sum(x["count"] for x in level_hits_out)
+    return {
+        "ok": True,
+        "template": tpl,
+        "mod": active_mod,
+        "levels_scanned": len(level_targets),
+        "levels_matched": len(level_hits_out),
+        "total_hits": total_hits,
+        "mod_hits": mod_hits,
+        "level_hits": level_hits_out,
+    }
+
+
 # --- Schema Extractor ---
 
 def infer_arg_type(token: str) -> str:
@@ -6575,6 +7014,24 @@ def extract_schema(vfs: VFSIndex) -> Dict[str, object]:
             stmt_text = RE_RETURN_BIND.sub("", stripped)
             m_stmt = RE_STATEMENT.match(stmt_text)
             if not m_stmt:
+                if record_syntax_warnings:
+                    tok0 = stmt_text.split(None, 1)[0].lower() if stmt_text else ""
+                    is_dotted_cmd = bool(re.match(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$", tok0))
+                    if tok0 and not is_dotted_cmd and tok0 not in CON_DOTLESS_KEYWORDS and not tok0.startswith(("v_", "c_", "pb_")):
+                        preview = stripped if len(stripped) <= 72 else (stripped[:69] + "...")
+                        if tok0.startswith("rem") and len(tok0) > 3:
+                            msg = (
+                                f"Missing space after 'rem' in '{preview}' — Refractor 1 splits tokens on whitespace, "
+                                "so 'rem...' without a space is rejected as 'Unknown object or method!'."
+                            )
+                        else:
+                            msg = (
+                                f"Unrecognized statement '{preview}' — expected 'Class.method' or a keyword/'rem ' comment "
+                                "(BF1942_r.exe logs 'Unknown object or method!')."
+                            )
+                        self.diagnostics.append(
+                            Diagnostic("UNKNOWN_CON_STATEMENT", "WARN", disp, line_no, msg, abs_str, rfa_str, rfa_mem)
+                        )
                 continue
 
             full_cmd = f"{m_stmt.group(1)}.{m_stmt.group(2)}"
@@ -6722,6 +7179,10 @@ def main() -> int:
     p_audit_mod.add_argument("--mode", choices=["errors", "all"], default="all", help="Audit mode: 'errors' (errors only) or 'all' (errors + warnings).")
     p_audit_mod.add_argument("--include-levels", action="store_true", help="Also audit all unpacked/packed levels belonging to this mod in the same pass.")
     p_audit_mod.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
+
+    p_usages = subparsers.add_parser("find-usages", help="Find all active usages of a template across the mod and every level (unpacked or packed .rfa).")
+    p_usages.add_argument("template", help="ObjectTemplate / GeometryTemplate name to search (case-insensitive exact token).")
+    p_usages.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
     args = parser.parse_args()
     bridge = RfaBridge(readout_dir=args.readout_dir, python_exe=args.rfa_python)
@@ -7142,6 +7603,46 @@ def main() -> int:
                 f"{report['total_errors']} error(s), {report['total_warnings']} warning(s) "
                 f"across {report['levels_with_issues']} section(s)."
             )
+        return 0
+
+    if args.command == "find-usages":
+        gdir = args.game_dir or (load_local_game_install_path() if args.use_local_paths else None)
+        if not gdir and not args.mod_root:
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": "GAME_DIR_REQUIRED", "error": "Pass --game-dir, --mod-root, or --use-local-paths."}))
+            else:
+                print("[GAME_DIR_REQUIRED] Pass --game-dir, --mod-root, or --use-local-paths.", file=sys.stderr)
+            return 2
+        try:
+            report = run_find_template_usages(
+                bridge=bridge,
+                template_name=args.template,
+                game_dir=gdir,
+                mod_name=args.mod,
+                mod_root=args.mod_root,
+            )
+        except (RfaBridgeError, ValueError) as exc:
+            code = exc.code if isinstance(exc, RfaBridgeError) else "USAGE_SEARCH_ERROR"
+            msg = exc.message if isinstance(exc, RfaBridgeError) else str(exc)
+            if args.as_json:
+                print(json.dumps({"ok": False, "code": code, "error": msg}))
+            else:
+                print(f"[{code}] {msg}", file=sys.stderr)
+            return 2
+        if args.as_json:
+            print(json.dumps(report, separators=(",", ":")))
+        else:
+            print(
+                f"Template '{report['template']}' in mod '{report['mod']}': "
+                f"{report['total_hits']} hit(s) across mod ({len(report['mod_hits'])}) "
+                f"and {report['levels_matched']}/{report['levels_scanned']} level(s)."
+            )
+            for h in report["mod_hits"]:
+                print(f"  [{h['role']:9}] {h['file']}:{h['line']}  {h['snippet']}")
+            for lv in report["level_hits"]:
+                print(f"  -- Level: {lv['level']} ({lv['count']} hit(s)) --")
+                for h in lv["hits"]:
+                    print(f"    [{h['role']:9}] {h['file']}:{h['line']}  {h['snippet']}")
         return 0
 
     # Resolve game_dir / mod_root / base_dirs / rfa_layers / level_rfas
