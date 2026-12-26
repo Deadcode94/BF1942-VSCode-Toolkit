@@ -643,3 +643,52 @@ describe("vfs_integration.js — Material ID Hover Token Parser", () => {
         assert.equal(parseMaterialIdHoverToken("MaterialManager.setCell 52 1.5", 29), null);
     });
 });
+
+describe("vfs_integration.js — Local Folder Symbols Overlay (Unreferenced Entities)", () => {
+    const { buildLocalFolderSymbolsOverlay } = require("../../src/vfs_integration");
+
+    it("parses active + sibling .con files into a non-mutating overlay for 3D Assembly", () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bf42-overlay-"));
+        try {
+            const objPath = path.join(tmpDir, "objects.con");
+            const geoPath = path.join(tmpDir, "geometries.con");
+            const objText = [
+                "ObjectTemplate.create PlayercontrolObject Alaris_FuelTank",
+                "ObjectTemplate.addTemplate Alaris_FuelTank_complex",
+                "ObjectTemplate.create Bundle Alaris_FuelTank_complex",
+                "ObjectTemplate.geometry Alaris_FuelTank_m",
+                "ObjectTemplate.addTemplate daiondeflector",
+                "ObjectTemplate.setPosition 47.53/20.83/-102.07",
+                "ObjectTemplate.setRotation 0.0/90.0/0.0",
+                "ObjectTemplate.create Bundle daiondeflector",
+                "ObjectTemplate.geometry iondeflector_m"
+            ].join("\n");
+            const geoText = [
+                "GeometryTemplate.create StandardMesh Alaris_FuelTank_m",
+                "GeometryTemplate.file Alaris_FuelTank",
+                "GeometryTemplate.create StandardMesh iondeflector_m",
+                "GeometryTemplate.file iondeflector"
+            ].join("\n");
+            fs.writeFileSync(objPath, objText, "utf8");
+            fs.writeFileSync(geoPath, geoText, "utf8");
+
+            const baseSymbols = { object_templates: {}, geometry_templates: {}, rfa_table: [] };
+            const fakeDoc = { uri: { scheme: "file", fsPath: objPath }, getText: () => objText };
+            const overlaid = buildLocalFolderSymbolsOverlay(fakeDoc, baseSymbols);
+
+            assert.equal(Object.keys(baseSymbols.object_templates).length, 0, "baseSymbols must not be mutated");
+            assert.ok(overlaid.object_templates.alaris_fueltank);
+            assert.equal(overlaid.object_templates.alaris_fueltank.t, "PlayercontrolObject");
+            const complex = overlaid.object_templates.alaris_fueltank_complex;
+            assert.ok(complex);
+            assert.deepEqual(complex.g, ["alaris_fueltank_m"]);
+            assert.equal(complex.c[0][0], "daiondeflector");
+            assert.deepEqual(complex.c[0][2], [47.53, 20.83, -102.07]);
+            assert.deepEqual(complex.c[0][3], [0, 90, 0]);
+            assert.deepEqual(overlaid.geometry_templates.alaris_fueltank_m.m, ["Alaris_FuelTank"]);
+            assert.deepEqual(overlaid.geometry_templates.iondeflector_m.m, ["iondeflector"]);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+});

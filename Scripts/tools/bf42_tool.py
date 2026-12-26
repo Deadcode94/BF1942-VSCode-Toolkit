@@ -1669,6 +1669,7 @@ class VFSIndex:
         preloaded_base: Optional["VFSIndex"] = None,
         preloaded_rfa_listings: Optional[Dict[str, List[Dict[str, Any]]]] = None,
         preloaded_rfa_texts: Optional[Dict[str, Dict[str, str]]] = None,
+        preloaded_level_sm_cols: Optional[Dict[str, Dict[str, List[List[int]]]]] = None,
         base_dir_layers: Optional[List[Tuple[str, Path]]] = None,
         game_dir: Optional[Path] = None,
         mod_name: Optional[str] = None,
@@ -1691,6 +1692,7 @@ class VFSIndex:
         self._preloaded_base = preloaded_base
         self._preloaded_rfa_listings = preloaded_rfa_listings
         self._preloaded_rfa_texts = preloaded_rfa_texts
+        self._preloaded_level_sm_cols = preloaded_level_sm_cols
         self.game_dir: Optional[Path] = game_dir.resolve() if game_dir else (preloaded_base.game_dir if preloaded_base else None)
         self.mod_name: Optional[str] = mod_name or (preloaded_base.mod_name if preloaded_base else None)
         self._foreign_level_entries: Dict[str, Dict[str, VFSEntry]] = {}
@@ -1755,6 +1757,9 @@ class VFSIndex:
                         rfa_member=orig_member,
                     )
                     self._record_entry(self.base_files, rel, entry)
+                    if rel.endswith(".sm"):
+                        # Higher .rfa layer overrides any lower layer's .sm (even if the new mesh has no COL blocks)
+                        self.sm_col_mats.pop(rel, None)
 
                 for rel, summary in layer_data.get("parsed", {}).items():
                     self.cached_parsed[(layer_label, rel)] = summary
@@ -1872,6 +1877,34 @@ class VFSIndex:
                 for norm_member, uid in pairs:
                     if norm_member in batch:
                         self._rfa_text_cache[uid] = batch[norm_member]
+
+            # Scan winning .sm collision material IDs inside packed level .rfa archives (matches unpacked disk levels)
+            lvl_sm_by_rfa: Dict[Path, List[Tuple[str, str]]] = defaultdict(list)
+            for rel, entry in self.level_files.items():
+                if entry.source_kind == "rfa" and entry.rfa_path and entry.rfa_member and rel.endswith(".sm"):
+                    lvl_sm_by_rfa[entry.rfa_path].append((rel, normalize_rfa_member(entry.rfa_member)))
+            if lvl_sm_by_rfa:
+                missing_sm_jobs: Dict[Path, List[str]] = {}
+                for rfa_p, pairs in lvl_sm_by_rfa.items():
+                    rfa_str = str(rfa_p.resolve())
+                    if self._preloaded_level_sm_cols is not None and rfa_str in self._preloaded_level_sm_cols:
+                        col_map = self._preloaded_level_sm_cols[rfa_str]
+                        for rel, norm_m in pairs:
+                            cols = col_map.get(norm_m)
+                            if cols:
+                                self.level_sm_col_mats[rel] = cols
+                    else:
+                        missing_sm_jobs[rfa_p] = [norm_m for _, norm_m in pairs]
+                if missing_sm_jobs and self.rfa_bridge is not None:
+                    scanned_lvl_sm = self.rfa_bridge.scan_sm_col_mats_multi(missing_sm_jobs)
+                    for rfa_p, pairs in lvl_sm_by_rfa.items():
+                        if rfa_p not in missing_sm_jobs:
+                            continue
+                        col_map = scanned_lvl_sm.get(str(rfa_p.resolve()), {})
+                        for rel, norm_m in pairs:
+                            cols = col_map.get(norm_m)
+                            if cols:
+                                self.level_sm_col_mats[rel] = cols
 
         # 4. Unpacked --level directory (highest priority)
         if self.level_dir and self.level_dir.exists():
@@ -2012,12 +2045,21 @@ class VFSIndex:
 
         # 1. Try relative to current file's parent directory (in VFS first, then direct disk)
         parent_rel = current_entry.parent_rel
+        virt_lvl_parent = ""
+        if in_level and self.level_name:
+            lvl_root_virt = f"bf1942/levels/{self.level_name.lower()}"
+            virt_lvl_parent = f"{lvl_root_virt}/{parent_rel}" if parent_rel else lvl_root_virt
         for cand in candidates_suffix:
             joined = os.path.normpath(f"{parent_rel}/{cand}" if parent_rel else cand).replace("\\", "/").lstrip("./").lower()
             if in_level and joined in self.level_files:
                 return self.level_files[joined]
             if joined in self.base_files:
                 return self.base_files[joined]
+            if virt_lvl_parent and cand.startswith(".."):
+                # Resolve '../../Game/AIdefault.con' from packed level .rfa identically to unpacked disk layout
+                virt_joined = os.path.normpath(f"{virt_lvl_parent}/{cand}").replace("\\", "/").lstrip("./").lower()
+                if virt_joined in self.base_files:
+                    return self.base_files[virt_joined]
 
             if current_entry.source_kind == "disk" and current_entry.disk_path:
                 direct = current_entry.disk_path.parent / cand
@@ -5718,14 +5760,16 @@ def run_audit_levels(
     for start_idx in range(0, total, chunk_size):
         chunk = targets[start_idx:start_idx + chunk_size]
 
-        # Collect winning .con/.inc members per .rfa across this chunk
+        # Collect winning .con/.inc (and .sm for full-mode COL validation) per .rfa across this chunk
         chunk_jobs: Dict[Path, List[str]] = defaultdict(list)
+        chunk_sm_jobs: Dict[Path, List[str]] = defaultdict(list)
         chunk_winning_scripts: Dict[str, Dict[str, Tuple[Path, str, str]]] = {}  # lvl -> {rel: (rfa_path, orig_member, norm_member)}
 
         for lvl_name, rfas, disk_dir in chunk:
             if not rfas:
                 continue
             winning: Dict[str, Tuple[Path, str, str]] = {}
+            winning_sm: Dict[str, Tuple[Path, str]] = {}
             for rfa_p in rfas:
                 rfa_str = str(rfa_p.resolve())
                 for item in rfa_listings.get(rfa_str, []):
@@ -5734,16 +5778,23 @@ def run_audit_levels(
                     rel = RE_LEVEL_RFA_PREFIX.sub("", norm_m)
                     if rel.endswith((".con", ".inc", ".rcm", ".ssc", ".rs")):
                         winning[rel] = (rfa_p, orig_m, norm_m)
+                    elif mode != "deps" and rel.endswith(".sm"):
+                        winning_sm[rel] = (rfa_p, norm_m)
             chunk_winning_scripts[lvl_name] = winning
-            for _, _, norm_m in winning.values():
-                pass
             by_rfa: Dict[Path, Set[str]] = defaultdict(set)
             for rfa_p, _, norm_m in winning.values():
                 by_rfa[rfa_p].add(norm_m)
             for rfa_p, members in by_rfa.items():
                 chunk_jobs[rfa_p].extend(sorted(members))
+            if winning_sm:
+                sm_by_rfa: Dict[Path, Set[str]] = defaultdict(set)
+                for rfa_p, norm_m in winning_sm.values():
+                    sm_by_rfa[rfa_p].add(norm_m)
+                for rfa_p, members in sm_by_rfa.items():
+                    chunk_sm_jobs[rfa_p].extend(sorted(members))
 
         chunk_texts: Dict[str, Dict[str, str]] = bridge.read_files_multi_batch(chunk_jobs) if chunk_jobs else {}
+        chunk_sm_cols: Dict[str, Dict[str, List[List[int]]]] = bridge.scan_sm_col_mats_multi(chunk_sm_jobs) if chunk_sm_jobs else {}
 
         for lvl_name, rfas, disk_dir in chunk:
             done_count += 1
@@ -5819,6 +5870,7 @@ def run_audit_levels(
                     preloaded_base=base_vfs,
                     preloaded_rfa_listings=rfa_listings if rfas else None,
                     preloaded_rfa_texts=chunk_texts if rfas else None,
+                    preloaded_level_sm_cols=chunk_sm_cols if rfas else None,
                 )
                 if not lvl_vfs.level_name:
                     lvl_vfs.level_name = lvl_name
@@ -6179,10 +6231,12 @@ def run_audit_mod(
         for start_idx in range(0, total_lvls, chunk_size):
             chunk = level_targets[start_idx:start_idx + chunk_size]
             chunk_jobs: Dict[Path, List[str]] = defaultdict(list)
+            chunk_sm_jobs: Dict[Path, List[str]] = defaultdict(list)
             for lvl_name, rfas, _ in chunk:
                 if not rfas:
                     continue
                 winning: Dict[str, Tuple[Path, str]] = {}
+                winning_sm: Dict[str, Tuple[Path, str]] = {}
                 for rfa_p in rfas:
                     rfa_str = str(rfa_p.resolve())
                     for item in lvl_rfa_listings.get(rfa_str, []):
@@ -6190,13 +6244,22 @@ def run_audit_mod(
                         rel = RE_LEVEL_RFA_PREFIX.sub("", norm_m)
                         if rel.endswith((".con", ".inc", ".rcm", ".ssc", ".rs")):
                             winning[rel] = (rfa_p, norm_m)
+                        elif rel.endswith(".sm"):
+                            winning_sm[rel] = (rfa_p, norm_m)
                 by_rfa: Dict[Path, Set[str]] = defaultdict(set)
                 for rfa_p, norm_m in winning.values():
                     by_rfa[rfa_p].add(norm_m)
                 for rfa_p, members in by_rfa.items():
                     chunk_jobs[rfa_p].extend(sorted(members))
+                if winning_sm:
+                    sm_by_rfa: Dict[Path, Set[str]] = defaultdict(set)
+                    for rfa_p, norm_m in winning_sm.values():
+                        sm_by_rfa[rfa_p].add(norm_m)
+                    for rfa_p, members in sm_by_rfa.items():
+                        chunk_sm_jobs[rfa_p].extend(sorted(members))
 
             chunk_texts: Dict[str, Dict[str, str]] = bridge.read_files_multi_batch(chunk_jobs) if chunk_jobs else {}
+            chunk_sm_cols: Dict[str, Dict[str, List[List[int]]]] = bridge.scan_sm_col_mats_multi(chunk_sm_jobs) if chunk_sm_jobs else {}
 
             for lvl_name, rfas, disk_dir in chunk:
                 done_lvls += 1
@@ -6209,6 +6272,7 @@ def run_audit_mod(
                     preloaded_base=vfs,
                     preloaded_rfa_listings=lvl_rfa_listings if rfas else None,
                     preloaded_rfa_texts=chunk_texts if rfas else None,
+                    preloaded_level_sm_cols=chunk_sm_cols if rfas else None,
                 )
                 if not lvl_vfs.level_name:
                     lvl_vfs.level_name = lvl_name

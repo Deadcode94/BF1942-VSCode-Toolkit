@@ -522,12 +522,14 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
     function attachRollupDecoration(item, node) {
         const ref = getRollupLookup(node);
         if (!ref) return;
-        const st = lookupRollupStats(ref.bucket, ref.key);
-        if (!st || (st.errors === 0 && st.warnings === 0)) return;
+        // Always assign a consistent resourceUri for rollup-capable nodes so sibling rows
+        // share the same VS Code TreeItem DOM template (prevents virtualized row text overlay glitches).
         item.resourceUri = vscode.Uri.from({
             scheme: EXPLORER_DIAG_SCHEME,
             path: `/${ref.bucket}/${encodeURIComponent(ref.key)}`
         });
+        const st = lookupRollupStats(ref.bucket, ref.key);
+        if (!st || (st.errors === 0 && st.warnings === 0)) return;
         const parts = [];
         if (st.errors > 0) parts.push(`${st.errors} err`);
         if (st.warnings > 0) parts.push(`${st.warnings} warn`);
@@ -1605,13 +1607,17 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
     syncHeaders();
 
     function refresh(clearCaches = false) {
+        if (diagRefreshTimer) {
+            clearTimeout(diagRefreshTimer);
+            diagRefreshTimer = null;
+        }
         if (clearCaches) rfaTreeCache.clear();
         rebuildDiagnosticRollups();
         syncHeaders();
-        diagDecoEmitter.fire(undefined);
         modChangeEmitter.fire();
         activeLevelEmitter.fire();
         outlineEmitter.fire();
+        diagDecoEmitter.fire(undefined);
     }
 
     async function revealActiveFileCommand() {

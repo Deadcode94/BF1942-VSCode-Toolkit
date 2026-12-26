@@ -564,6 +564,188 @@ function findRfaMarkdownLinks(lineText) {
 /**
  * Unpack a compact location tuple [layer, line, action, absPath, rfaIdx, rfaMember] using symbols.rfa_table.
  */
+function parseConTextIntoSymbolOverlay(text, absPath, layer, objOut, geomOut) {
+    const lines = String(text || "").split(/\r?\n/);
+    let inBlockRem = false;
+    let curObj = null;
+    let curGeom = null;
+    let lastAddEntry = null;
+    const parseVec3 = (s) => {
+        const parts = String(s || "").trim().split("/").map((v) => parseFloat(v));
+        if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) return parts;
+        return null;
+    };
+    const ensureObj = (name, typeName, lineNo, action) => {
+        const k = name.toLowerCase();
+        if (!objOut[k]) {
+            objOut[k] = { n: name, t: typeName || "ObjectTemplate", g: [], c: [], l: [], er: 0 };
+        } else {
+            objOut[k] = {
+                n: objOut[k].n || name,
+                t: (typeName && (!objOut[k].t || objOut[k].t === "ObjectTemplate")) ? typeName : (objOut[k].t || typeName || "ObjectTemplate"),
+                g: Array.isArray(objOut[k].g) ? objOut[k].g.slice() : [],
+                c: Array.isArray(objOut[k].c) ? objOut[k].c.map((x) => Array.isArray(x) ? x.slice() : x) : [],
+                l: Array.isArray(objOut[k].l) ? objOut[k].l.slice() : [],
+                er: Number(objOut[k].er) || 0
+            };
+        }
+        if (absPath) {
+            objOut[k].l.push([layer || "LEVEL", lineNo, action, absPath, -1, ""]);
+        }
+        return objOut[k];
+    };
+    const ensureGeom = (name, typeName, lineNo, action) => {
+        const k = name.toLowerCase();
+        if (!geomOut[k]) {
+            geomOut[k] = { n: name, t: typeName || "StandardMesh", m: [], l: [] };
+        } else {
+            geomOut[k] = {
+                n: geomOut[k].n || name,
+                t: typeName || geomOut[k].t || "StandardMesh",
+                m: Array.isArray(geomOut[k].m) ? geomOut[k].m.slice() : [],
+                l: Array.isArray(geomOut[k].l) ? geomOut[k].l.slice() : []
+            };
+        }
+        if (absPath) {
+            geomOut[k].l.push([layer || "LEVEL", lineNo, action, absPath, -1, ""]);
+        }
+        return geomOut[k];
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+        const raw = lines[i].trim();
+        if (!raw) continue;
+        if (inBlockRem) {
+            if (/^endrem\b/i.test(raw)) inBlockRem = false;
+            continue;
+        }
+        if (/^beginrem\b/i.test(raw)) { inBlockRem = true; continue; }
+        if (/^rem(?:\s|$)/i.test(raw)) continue;
+
+        let m;
+        if ((m = /^ObjectTemplate\.create\s+(\S+)\s+(\S+)/i.exec(raw))) {
+            curGeom = null;
+            lastAddEntry = null;
+            curObj = ensureObj(m[2], m[1], i + 1, "create");
+            continue;
+        }
+        if ((m = /^ObjectTemplate\.active\s+(\S+)/i.exec(raw))) {
+            curGeom = null;
+            lastAddEntry = null;
+            curObj = ensureObj(m[1], "", i + 1, "active");
+            continue;
+        }
+        if ((m = /^GeometryTemplate\.create\s+(\S+)\s+(\S+)/i.exec(raw))) {
+            curObj = null;
+            lastAddEntry = null;
+            curGeom = ensureGeom(m[2], m[1], i + 1, "create");
+            continue;
+        }
+        if ((m = /^GeometryTemplate\.(?:active|setActive)\s+(\S+)/i.exec(raw))) {
+            curObj = null;
+            lastAddEntry = null;
+            curGeom = ensureGeom(m[1], "", i + 1, "active");
+            continue;
+        }
+        if (curObj) {
+            if ((m = /^ObjectTemplate\.(?:set)?geometry\s+(\S+)/i.exec(raw))) {
+                const gk = m[1].replace(/^["']+|["']+$/g, "").toLowerCase();
+                if (gk && !curObj.g.includes(gk)) curObj.g.push(gk);
+                continue;
+            }
+            if ((m = /^ObjectTemplate\.addTemplate\s+(\S+)/i.exec(raw))) {
+                const ck = m[1].replace(/^["']+|["']+$/g, "").toLowerCase();
+                if (ck) {
+                    lastAddEntry = [ck, "addTemplate", [0, 0, 0], [0, 0, 0]];
+                    curObj.c.push(lastAddEntry);
+                }
+                continue;
+            }
+            if ((m = /^ObjectTemplate\.addArmorEffect\s+\S+\s+(\S+)(?:\s+(\S+))?/i.exec(raw))) {
+                const ck = m[1].replace(/^["']+|["']+$/g, "").toLowerCase();
+                const pos = m[2] ? (parseVec3(m[2]) || [0, 0, 0]) : [0, 0, 0];
+                if (ck) {
+                    curObj.c.push([ck, "addArmorEffect", pos, [0, 0, 0]]);
+                }
+                continue;
+            }
+            if (lastAddEntry && (m = /^ObjectTemplate\.setPosition\s+(\S+)/i.exec(raw))) {
+                const v = parseVec3(m[1]);
+                if (v) lastAddEntry[2] = v;
+                continue;
+            }
+            if (lastAddEntry && (m = /^ObjectTemplate\.setRotation\s+(\S+)/i.exec(raw))) {
+                const v = parseVec3(m[1]);
+                if (v) lastAddEntry[3] = v;
+                continue;
+            }
+            if ((m = /^ObjectTemplate\.setEntryRadius\s+(\S+)/i.exec(raw))) {
+                const r = parseFloat(m[1]);
+                if (Number.isFinite(r) && r > 0) curObj.er = r;
+                continue;
+            }
+        }
+        if (curGeom) {
+            if ((m = /^GeometryTemplate\.(?:set)?file\s+(.+)$/i.exec(raw))) {
+                const mf = m[1].trim().replace(/^["']+|["']+$/g, "").split(/\s+/)[0];
+                if (mf && !curGeom.m.includes(mf)) curGeom.m.push(mf);
+                continue;
+            }
+        }
+    }
+}
+
+/**
+ * Build a non-mutating symbol overlay by scanning the active script and sibling .con/.inc files
+ * in the same folder. Allows 3D Assembly & Entity Inspection to work even on unreferenced or
+ * work-in-progress entity folders (e.g. orphaned level Objects/<Entity>/ folders).
+ */
+function buildLocalFolderSymbolsOverlay(doc, baseSymbols) {
+    if (!baseSymbols || !doc) return baseSymbols;
+    const objOut = Object.assign({}, baseSymbols.object_templates || {});
+    const geomOut = Object.assign({}, baseSymbols.geometry_templates || {});
+    let addedAny = false;
+    const parsedPaths = new Set();
+
+    const scanText = (text, absPath, layer) => {
+        if (!text) return;
+        parseConTextIntoSymbolOverlay(text, absPath, layer, objOut, geomOut);
+        addedAny = true;
+    };
+
+    if (doc.uri && doc.uri.scheme === "file" && doc.uri.fsPath) {
+        const docPath = path.resolve(doc.uri.fsPath);
+        parsedPaths.add(docPath.toLowerCase());
+        scanText(typeof doc.getText === "function" ? doc.getText() : "", docPath, "LEVEL");
+        const dir = path.dirname(docPath);
+        try {
+            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            let scanned = 0;
+            for (const e of entries) {
+                if (scanned >= 24) break;
+                if (!e.isFile() || !/\.(?:con|inc)$/i.test(e.name)) continue;
+                const full = path.resolve(dir, e.name);
+                if (parsedPaths.has(full.toLowerCase())) continue;
+                parsedPaths.add(full.toLowerCase());
+                try {
+                    const st = fs.statSync(full);
+                    if (st.size > 262144) continue;
+                    scanText(fs.readFileSync(full, "utf8"), full, "LEVEL");
+                    scanned++;
+                } catch (_err) { /* ignore unreadable sibling */ }
+            }
+        } catch (_err) { /* ignore unreadable dir */ }
+    } else if (typeof doc.getText === "function") {
+        scanText(doc.getText(), "", "LEVEL");
+    }
+
+    if (!addedAny) return baseSymbols;
+    return Object.assign({}, baseSymbols, {
+        object_templates: objOut,
+        geometry_templates: geomOut
+    });
+}
+
 function unpackSymbolLocation(symbols, tuple) {
     if (!Array.isArray(tuple) || tuple.length < 6) return null;
     const [layer, line, action, absPath, rfaIdx, rfaMember] = tuple;
@@ -2333,6 +2515,7 @@ function createVfsController(vscode, context) {
         if (!raw || typeof raw !== "object") return null;
         if (raw.mode === "mod-root" && raw.modRoot && fs.existsSync(raw.modRoot)) return raw;
         if (raw.mode === "level" && raw.levelDir && fs.existsSync(raw.levelDir)) return raw;
+        if (raw.mode === "installed-mod" && raw.modName) return raw;
         return null;
     }
 
@@ -2354,6 +2537,17 @@ function createVfsController(vscode, context) {
         const isAuxScriptDoc = (d) => Boolean(
             d && (d.languageId === "bf1942-ssc" || d.languageId === "bf1942-rs")
         );
+
+        if (override && override.mode === "installed-mod") {
+            return {
+                mode: "installed-mod",
+                isManual: true,
+                modRootInfo: null,
+                levelInfo: null,
+                standaloneFile: null,
+                installedModName: String(override.modName || "bf1942")
+            };
+        }
 
         if (override && override.mode === "mod-root") {
             modRootInfo = detectUnpackedModRoot(override.modRoot) || {
@@ -3705,7 +3899,8 @@ function createVfsController(vscode, context) {
                 : resolveDevContextForDoc(doc));
 
         // Preserve restored / active session modRoot or levelDir when no editor doc overrides it
-        if (!explicitLevelRfa && !explicitLevelName && !explicitMod && !devCtx.modRootInfo && !devCtx.levelInfo && !devCtx.standaloneFile) {
+        // (never override an explicit installed-mod workspace pin!)
+        if (!explicitLevelRfa && !explicitLevelName && !explicitMod && devCtx.mode !== "installed-mod" && !devCtx.modRootInfo && !devCtx.levelInfo && !devCtx.standaloneFile) {
             const fallbackModRoot = options.modRootPath || state.currentModRoot;
             const fallbackLevelDir = options.levelDir || state.currentLevelDir;
             if (fallbackModRoot && fs.existsSync(fallbackModRoot)) {
@@ -3742,9 +3937,11 @@ function createVfsController(vscode, context) {
 
         const modName = explicitMod
             ? explicitMod
-            : (modRootInfo
-                ? modRootInfo.modName
-                : (levelInfo ? getModForLevel(levelInfo.levelDir) : (state.activeMod || "bf1942")));
+            : (devCtx.installedModName
+                ? devCtx.installedModName
+                : (modRootInfo
+                    ? modRootInfo.modName
+                    : (levelInfo ? getModForLevel(levelInfo.levelDir) : (state.activeMod || "bf1942"))));
         state.activeMod = modName;
         state.currentModRoot = modRootInfo ? modRootInfo.modRoot : null;
         state.currentLevelDir = levelInfo ? levelInfo.levelDir : null;
@@ -4003,12 +4200,35 @@ function createVfsController(vscode, context) {
         // Dev Environment & Settings controls
         items.push({ label: "Dev Environment & Settings", kind: vscode.QuickPickItemKind.Separator });
         if (override) {
+            const ovDetail = override.mode === "mod-root"
+                ? `Currently pinned to mod root: ${override.modRoot}`
+                : (override.mode === "installed-mod"
+                    ? `Currently pinned to installed mod: ${override.modName}`
+                    : `Currently pinned to level: ${override.levelDir}`);
             items.push({
                 label: "$(sparkle) Reset to Auto-Detect Dev Environment",
-                description: "Clear manual folder override",
-                detail: override.mode === "mod-root" ? `Currently pinned to mod root: ${override.modRoot}` : `Currently pinned to level: ${override.levelDir}`,
+                description: "Clear manual mod/folder override",
+                detail: ovDetail,
                 action: "reset-auto"
             });
+        }
+        // Offer a 1-click return to the open workspace's unpacked mod when currently pinned to an installed mod
+        if (!state.currentModRoot && Array.isArray(vscode.workspace.workspaceFolders)) {
+            for (const wf of vscode.workspace.workspaceFolders) {
+                const wsHit = detectUnpackedModRoot(wf.uri.fsPath);
+                const isRefDump = Boolean(wsHit && referenceDumpRootNorm && path.resolve(wsHit.modRoot).toLowerCase() === referenceDumpRootNorm);
+                if (wsHit && !isRefDump) {
+                    items.push({
+                        label: `$(folder-opened) Workspace Mod: ${wsHit.modName} (Unpacked)`,
+                        description: "Switch back to unpacked workspace mod",
+                        detail: wsHit.modRoot,
+                        action: "select-workspace-mod-root",
+                        modRoot: wsHit.modRoot,
+                        modName: wsHit.modName
+                    });
+                    break;
+                }
+            }
         }
         items.push({
             label: "$(folder-opened) Select Unpacked Mod Folder...",
@@ -4143,28 +4363,38 @@ function createVfsController(vscode, context) {
             await runCheck(null, { silent: false, levelDir: path.resolve(picked) });
             return;
         }
-        if (chosen.action === "select-installed-mod") {
-            // Switching to an installed packed mod clears any manual mod-root override
-            if (override && override.mode === "mod-root") {
-                await setWorkspaceDevEnvOverride(null);
-            }
-            await setModForLevel(levelInfo ? levelInfo.levelDir : null, chosen.modFolder);
-            await context.globalState.update("bf1942.defaultMod", chosen.modFolder);
-            if (levelInfo) await markLevelPrompted(levelInfo.levelDir);
-            state.activeMod = chosen.modFolder;
-            state.currentModRoot = null;
-            if (!levelInfo) {
-                state.currentLevelDir = null;
-                state.currentLevelName = null;
-                state.currentLevelRfa = null;
-            }
+        if (chosen.action === "select-workspace-mod-root" && chosen.modRoot) {
+            await setWorkspaceDevEnvOverride(null);
+            state.activeMod = chosen.modName || path.basename(chosen.modRoot);
+            state.currentModRoot = chosen.modRoot;
+            state.currentLevelDir = null;
+            state.currentLevelName = null;
+            state.currentLevelRfa = null;
             state.symbolsKey = "";
             state.lastSummary = null;
             persistLastSession();
             updateStatusBar();
-            const payload = levelInfo
-                ? await runCheck(activeEditor ? activeEditor.document : null, { silent: false })
-                : await runCheck(null, { silent: false, forceSymbolsMod: chosen.modFolder });
+            const payload = await runCheck(null, { silent: false, modRootPath: chosen.modRoot, modName: state.activeMod });
+            if (payload && payload.symbols && !payload.summary) {
+                const count = Object.keys(payload.symbols.object_templates || {}).length;
+                vscode.window.showInformationMessage(`BF1942: Active dev environment set to '${state.activeMod}' (${count} ObjectTemplates indexed).`);
+            }
+            return;
+        }
+        if (chosen.action === "select-installed-mod") {
+            // Pin this installed packed mod so an open unpacked workspace folder never snaps back automatically
+            await setWorkspaceDevEnvOverride({ mode: "installed-mod", modName: chosen.modFolder });
+            await context.globalState.update("bf1942.defaultMod", chosen.modFolder);
+            state.activeMod = chosen.modFolder;
+            state.currentModRoot = null;
+            state.currentLevelDir = null;
+            state.currentLevelName = null;
+            state.currentLevelRfa = null;
+            state.symbolsKey = "";
+            state.lastSummary = null;
+            persistLastSession();
+            updateStatusBar();
+            const payload = await runCheck(null, { silent: false, forceSymbolsMod: chosen.modFolder });
             if (payload && payload.symbols && !payload.summary) {
                 const count = Object.keys(payload.symbols.object_templates || {}).length;
                 vscode.window.showInformationMessage(`BF1942: Active mod set to '${chosen.modFolder}' (${count} ObjectTemplates indexed).`);
@@ -4182,7 +4412,7 @@ function createVfsController(vscode, context) {
     }
 
     async function inspectEntityAssets(regKind, symKey) {
-        const syms = state.symbols;
+        let syms = state.symbols;
         if (!syms) return { ok: false, error: "No symbols loaded." };
         const regMap = {
             obj: "object_templates",
@@ -4193,9 +4423,18 @@ function createVfsController(vscode, context) {
             aip: "ai_plugins"
         };
         const regName = regMap[regKind] || "object_templates";
-        const reg = syms[regName] || {};
+        let reg = syms[regName] || {};
         const keyLow = String(symKey || "").toLowerCase();
-        const rootRec = reg[keyLow];
+        let rootRec = reg[keyLow];
+        if (!rootRec && (regName === "object_templates" || regName === "geometry_templates")) {
+            const activeDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
+            const overlaid = buildLocalFolderSymbolsOverlay(activeDoc, syms);
+            if (overlaid && overlaid[regName] && overlaid[regName][keyLow]) {
+                syms = overlaid;
+                reg = syms[regName];
+                rootRec = reg[keyLow];
+            }
+        }
         if (!rootRec) return { ok: false, error: `Symbol '${symKey}' not found in current index.` };
 
         const objReg = syms.object_templates || {};
@@ -4741,17 +4980,41 @@ function createVfsController(vscode, context) {
     let assemblyDisposed = true;
     let assemblySeq = 0;
     let assemblyCurrentKey = "";
+    let assemblyFallbackDocPath = "";
 
     async function openAssembledEntityPreview(symKey, options = {}) {
-        const syms = state.symbols;
+        let syms = state.symbols;
         if (!syms || !syms.object_templates) {
             vscode.window.showInformationMessage("BF1942: No symbols loaded yet. Open a BF1942 mod/level first.");
             return;
         }
         const keyLow = String(symKey || "").toLowerCase();
-        const objReg = syms.object_templates;
-        const geomReg = syms.geometry_templates || {};
-        const rootRec = objReg[keyLow];
+        let objReg = syms.object_templates;
+        let geomReg = syms.geometry_templates || {};
+        let rootRec = objReg[keyLow];
+        if (!rootRec) {
+            // Fallback for unreferenced / orphaned entity folders (e.g. level Objects/<Entity>/ not run by Init.con)
+            let overlayDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
+            if (!overlayDoc && assemblyFallbackDocPath && fs.existsSync(assemblyFallbackDocPath)) {
+                const p = assemblyFallbackDocPath;
+                overlayDoc = {
+                    uri: { scheme: "file", fsPath: p },
+                    getText: () => fs.readFileSync(p, "utf8")
+                };
+            }
+            const overlaid = buildLocalFolderSymbolsOverlay(overlayDoc, syms);
+            if (overlaid && overlaid.object_templates && overlaid.object_templates[keyLow]) {
+                syms = overlaid;
+                objReg = syms.object_templates;
+                geomReg = syms.geometry_templates || {};
+                rootRec = objReg[keyLow];
+                if (overlayDoc && overlayDoc.uri && overlayDoc.uri.scheme === "file" && overlayDoc.uri.fsPath) {
+                    assemblyFallbackDocPath = overlayDoc.uri.fsPath;
+                }
+            }
+        } else {
+            assemblyFallbackDocPath = "";
+        }
         if (!rootRec) {
             if (!options.preserveFocus) {
                 vscode.window.showWarningMessage(`BF1942: ObjectTemplate '${symKey}' not found in current index.`);
@@ -5515,7 +5778,14 @@ function createVfsController(vscode, context) {
             const pos = activeEditor.selection.active;
             const wordRange = activeDoc.getWordRangeAtPosition(pos, /[A-Za-z0-9_.-]+/);
             const word = wordRange ? activeDoc.getText(wordRange).toLowerCase() : "";
-            if (word && state.symbols.object_templates && state.symbols.object_templates[word]) {
+            const checkObjReg = (k) => Boolean(state.symbols.object_templates && state.symbols.object_templates[k]);
+            let localOverlay = null;
+            const checkWithOverlay = (k) => {
+                if (checkObjReg(k)) return true;
+                if (!localOverlay) localOverlay = buildLocalFolderSymbolsOverlay(activeDoc, state.symbols);
+                return Boolean(localOverlay && localOverlay.object_templates && localOverlay.object_templates[k]);
+            };
+            if (word && checkWithOverlay(word)) {
                 targetKey = word;
             } else {
                 for (let ln = pos.line; ln >= 0; ln--) {
@@ -5523,7 +5793,7 @@ function createVfsController(vscode, context) {
                     const m = /^ObjectTemplate\.(?:create\s+\S+\s+|active\s+)(\S+)/i.exec(txt);
                     if (m) {
                         const k = m[1].toLowerCase();
-                        if (state.symbols.object_templates && state.symbols.object_templates[k]) {
+                        if (checkWithOverlay(k)) {
                             targetKey = k;
                             break;
                         }
@@ -6598,6 +6868,10 @@ function createVfsController(vscode, context) {
         if (doc.uri.scheme !== "file" || !isBfDocument(doc)) return;
 
         const devCtx = resolveDevContextForDoc(doc);
+        if (devCtx.mode === "installed-mod") {
+            // User explicitly pinned an installed packed mod — don't hijack active mod back to workspace disk files
+            return;
+        }
         const modRootInfo = devCtx.modRootInfo;
         const levelInfo = devCtx.levelInfo;
         const cfg = getEffectiveConfig();
@@ -8526,7 +8800,19 @@ function createVfsController(vscode, context) {
         }
         const saved = loadLastSession();
         const devCtx = resolveDevContextForDoc(null);
-        if (devCtx.modRootInfo) {
+        if (devCtx.mode === "installed-mod" && devCtx.installedModName) {
+            state.activeMod = devCtx.installedModName;
+            state.currentModRoot = null;
+            state.currentLevelDir = null;
+            state.currentLevelName = null;
+            state.currentLevelRfa = null;
+            state.initialized = true;
+            updateStatusBar();
+            const wantedKey = `${state.activeMod}::`;
+            if (state.symbolsKey !== wantedKey) {
+                runCheck(null, { silent: true, forceSymbolsMod: state.activeMod });
+            }
+        } else if (devCtx.modRootInfo) {
             state.activeMod = devCtx.modRootInfo.modName;
             state.currentModRoot = devCtx.modRootInfo.modRoot;
             // Restore last-opened level inside this unpacked mod root if still valid
@@ -9875,6 +10161,7 @@ module.exports = {
     parseRfaUriQuery,
     findRfaMarkdownLinks,
     unpackSymbolLocation,
+    buildLocalFolderSymbolsOverlay,
     lookupExternalTemplateType,
     findExternalSymbolLocations,
     parseMaterialIdHoverToken,
