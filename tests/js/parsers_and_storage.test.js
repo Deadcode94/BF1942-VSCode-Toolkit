@@ -553,6 +553,7 @@ describe("audit_snapshot.js — Mod Fingerprint, Diff & Disk Persistence", () =>
         isIgnoredModWatchPath,
         buildSnapshotKey,
         computeModFingerprint,
+        computeValidatorFingerprint,
         diffModFingerprints,
         saveAuditSnapshot,
         loadAuditSnapshot,
@@ -585,13 +586,26 @@ describe("audit_snapshot.js — Mod Fingerprint, Diff & Disk Persistence", () =>
             const fp1 = computeModFingerprint({ modName: "GCMod", modRoot });
             assert.equal(fp1.fileCount, 2, "must ignore .git/ files and count both objects/ and animations/");
 
+            const vfp1 = computeValidatorFingerprint(path.resolve(__dirname, "..", ".."));
+            assert.ok(vfp1 && vfp1.length === 16, "Validator fingerprint must be a 16-char hex digest");
+
             const samplePayload = { ok: true, audit_kind: "full-mod", mod: "GCMod", results: [] };
-            assert.equal(saveAuditSnapshot(snapDir, keyObj, samplePayload, fp1), true);
+            assert.equal(saveAuditSnapshot(snapDir, keyObj, samplePayload, fp1, vfp1), true);
 
             const loaded = loadAuditSnapshot(snapDir, keyObj);
             assert.ok(loaded);
             assert.equal(loaded.payload.mod, "GCMod");
+            assert.equal(loaded.validatorFingerprint, vfp1);
             assert.equal(diffModFingerprints(loaded.fingerprint, computeModFingerprint({ modName: "GCMod", modRoot })).isStale, false);
+
+            // Editing any bundled validator/schema file must produce a different validator fingerprint
+            const fakeExt = path.join(tmpBase, "fake-ext");
+            fs.mkdirSync(path.join(fakeExt, "data"), { recursive: true });
+            fs.writeFileSync(path.join(fakeExt, "data", "ssc-docs.json"), '{"v":1}');
+            const fv1 = computeValidatorFingerprint(fakeExt);
+            fs.writeFileSync(path.join(fakeExt, "data", "ssc-docs.json"), '{"v":2}');
+            const fv2 = computeValidatorFingerprint(fakeExt);
+            assert.notEqual(fv1, fv2, "Changing data/ssc-docs.json must invalidate validatorFingerprint");
 
             // Modify, add, and delete files — also touch .git/HEAD (must be ignored)
             fs.writeFileSync(path.join(modRoot, ".git", "HEAD"), "ref: refs/heads/dev\n");

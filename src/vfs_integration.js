@@ -8,6 +8,7 @@ const {
     isIgnoredModWatchPath,
     buildSnapshotKey,
     computeModFingerprint,
+    computeValidatorFingerprint,
     diffModFingerprints,
     saveAuditSnapshot,
     loadAuditSnapshot,
@@ -2467,6 +2468,7 @@ function createVfsController(vscode, context) {
 
     const cacheDir = path.join(context.globalStorageUri.fsPath, "cache");
     const auditSnapshotDir = path.join(context.globalStorageUri.fsPath, "audit-snapshots");
+    const validatorFingerprint = computeValidatorFingerprint(context.extensionPath);
     const modFilesChangeEmitter = new vscode.EventEmitter();
     const toolPath = path.join(context.extensionPath, "Scripts", "tools", "bf42_tool.py");
     const localFallback = loadLocalPathsFallback(context.extensionPath);
@@ -2852,6 +2854,7 @@ function createVfsController(vscode, context) {
         if (saved && saved.payload) {
             const currentFp = computeModFingerprint(keyObj);
             const diff = diffModFingerprints(saved.fingerprint, currentFp);
+            const validatorChanged = Boolean(validatorFingerprint && saved.validatorFingerprint !== validatorFingerprint);
             const allDiags = [];
             for (const r of (saved.payload.results || [])) {
                 if (Array.isArray(r.diagnostics)) {
@@ -2863,14 +2866,24 @@ function createVfsController(vscode, context) {
             state.auditSnapshotSavedAt = Number(saved.savedAt) || 0;
             state.auditSnapshotFingerprint = saved.fingerprint || null;
             state.modStaleFilesMap = new Map();
+            if (validatorChanged) {
+                state.modStaleFilesMap.set("__validator__", "Validator / rules updated — re-validate to apply new checks");
+            }
             for (const p of diff.samplePaths) {
                 const cleanKey = p.replace(/^[+-]\s+/, "").toLowerCase();
                 state.modStaleFilesMap.set(cleanKey, p);
             }
-            state.modValidationStale = diff.isStale;
+            const isStale = diff.isStale || validatorChanged;
+            state.modValidationStale = isStale;
             applyAuditDiagnosticList(allDiags, { preserveStale: true });
+            const staleReason = isStale
+                ? [
+                    validatorChanged ? "validator/rules updated" : "",
+                    diff.isStale ? `${diff.changedCount} mod file(s) changed` : ""
+                ].filter(Boolean).join(", ")
+                : "up to date";
             outputChannel.appendLine(
-                `[BF1942] Restored AuditSnapshot for '${keyObj.modName}' (${allDiags.length} finding(s), ${diff.isStale ? `out of date: ${diff.changedCount} changed` : "up to date"})`
+                `[BF1942] Restored AuditSnapshot for '${keyObj.modName}' (${allDiags.length} finding(s), ${isStale ? `out of date: ${staleReason}` : staleReason})`
             );
             pushFreshnessToOpenAuditPanel();
             return;
@@ -6598,7 +6611,7 @@ function createVfsController(vscode, context) {
                 state.auditSnapshotFingerprint = fp;
                 state.modValidationStale = false;
                 state.modStaleFilesMap = new Map();
-                saveAuditSnapshot(auditSnapshotDir, keyObj, auditPayload, fp);
+                saveAuditSnapshot(auditSnapshotDir, keyObj, auditPayload, fp, validatorFingerprint);
                 updateStatusBar();
             } else if (!state.lastModAuditPayload) {
                 state.lastModAuditPayload = auditPayload;
@@ -6750,7 +6763,7 @@ function createVfsController(vscode, context) {
                 state.auditSnapshotFingerprint = fp;
                 state.modValidationStale = false;
                 state.modStaleFilesMap = new Map();
-                saveAuditSnapshot(auditSnapshotDir, keyObj, payload, fp);
+                saveAuditSnapshot(auditSnapshotDir, keyObj, payload, fp, validatorFingerprint);
                 const fileCount = applyAuditDiagnosticList(allDiags);
                 const errCount = Number(payload.total_errors) || 0;
                 const warnCount = Number(payload.total_warnings) || 0;

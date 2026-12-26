@@ -204,10 +204,44 @@ function diffModFingerprints(savedFp, currentFp, maxSamples = 20) {
     };
 }
 
+const VALIDATOR_RULE_FILES = [
+    "Scripts/tools/bf42_tool.py",
+    "Scripts/tools/rfa_bridge.py",
+    "data/mdt-docs.json",
+    "data/ssc-docs.json",
+    "reference/constants.txt"
+];
+
+/**
+ * Compute a deterministic content hash of the bundled validator script and rule/schema files.
+ * Changes automatically whenever the extension is upgraded or any validation/doc rule changes,
+ * ensuring persisted AuditSnapshots from older validator builds are flagged out of date on reload.
+ */
+function computeValidatorFingerprint(extensionRoot) {
+    if (!extensionRoot) return "";
+    const hash = crypto.createHash("sha1");
+    hash.update(`v${SNAPSHOT_VERSION}\n`);
+    for (const rel of VALIDATOR_RULE_FILES) {
+        const full = path.join(extensionRoot, rel);
+        hash.update(`${rel}:`);
+        try {
+            if (fs.existsSync(full)) {
+                hash.update(fs.readFileSync(full));
+            } else {
+                hash.update("MISSING");
+            }
+        } catch (_err) {
+            hash.update("ERR");
+        }
+        hash.update("\n");
+    }
+    return hash.digest("hex").slice(0, 16);
+}
+
 /**
  * Persist an AuditSnapshot atomically to disk.
  */
-function saveAuditSnapshot(snapshotDir, keyObj, payload, fingerprint) {
+function saveAuditSnapshot(snapshotDir, keyObj, payload, fingerprint, validatorFingerprint = "") {
     if (!snapshotDir || !keyObj || !keyObj.fileName || !payload) return false;
     try {
         fs.mkdirSync(snapshotDir, { recursive: true });
@@ -216,6 +250,7 @@ function saveAuditSnapshot(snapshotDir, keyObj, payload, fingerprint) {
         const record = {
             version: SNAPSHOT_VERSION,
             savedAt: Date.now(),
+            validatorFingerprint: String(validatorFingerprint || ""),
             key: {
                 sig: keyObj.sig,
                 modName: keyObj.modName,
@@ -274,6 +309,7 @@ module.exports = {
     isIgnoredModWatchPath,
     buildSnapshotKey,
     computeModFingerprint,
+    computeValidatorFingerprint,
     diffModFingerprints,
     saveAuditSnapshot,
     loadAuditSnapshot,
