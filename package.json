@@ -310,7 +310,8 @@
             {
                 "command": "bf1942.configurePaths",
                 "title": "Settings: Paths, Engine, Backups & Logs...",
-                "category": "BF1942"
+                "category": "BF1942",
+                "icon": "$(gear)"
             }
         ],
         "viewsContainers": {
@@ -569,9 +570,19 @@
                     "group": "inline@2"
                 },
                 {
+                    "command": "bf1942.explorerOpenAuditForTarget",
+                    "when": "view == bf1942.modExplorer && bf1942.hasAuditProblems && (viewItem == packedLevel || viewItem == unpackedLevel)",
+                    "group": "inline@3"
+                },
+                {
                     "command": "bf1942.explorerFilterTargetProblems",
-                    "when": "view == bf1942.modExplorer && bf1942.hasAuditProblems && (viewItem == unpackedModFolder || viewItem == packedArchive || viewItem == packedArchiveStack || viewItem == diskFolder)",
+                    "when": "view == bf1942.modExplorer && bf1942.hasAuditProblems && (viewItem == unpackedModFolder || viewItem == packedArchive || viewItem == packedArchiveStack || viewItem == diskFolder || viewItem == diskFile)",
                     "group": "inline@1"
+                },
+                {
+                    "command": "bf1942.explorerOpenAuditForTarget",
+                    "when": "view == bf1942.modExplorer && bf1942.hasAuditProblems && (viewItem == unpackedModFolder || viewItem == packedArchive || viewItem == packedArchiveStack || viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "inline@2"
                 },
                 {
                     "command": "bf1942.explorerOpenVfs",
@@ -602,6 +613,11 @@
                     "command": "bf1942.explorerFilterTargetProblems",
                     "when": "view == bf1942.activeLevel && bf1942.hasAuditProblems && (viewItem == diskFolder || viewItem == diskFile || viewItem == rfaFolder || viewItem == rfaFile)",
                     "group": "inline@1"
+                },
+                {
+                    "command": "bf1942.explorerOpenAuditForTarget",
+                    "when": "view == bf1942.activeLevel && bf1942.hasAuditProblems && (viewItem == diskFolder || viewItem == diskFile || viewItem == rfaFolder || viewItem == rfaFile)",
+                    "group": "inline@2"
                 },
                 {
                     "command": "bf1942.explorerFilterTargetProblems",

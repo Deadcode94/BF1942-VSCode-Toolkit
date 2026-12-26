@@ -3846,7 +3846,7 @@ function createVfsController(vscode, context) {
             action: "pick-level-dir"
         });
         items.push({
-            label: "$(sliders) Settings: Paths, Engine, Backups & Logs...",
+            label: "$(gear) Settings: Paths, Engine, Backups & Logs...",
             description: "Game folder, Readout Scripts, Python, Backups, Cache & Operation Log",
             detail: "Open the single-page Configuration & Storage dashboard",
             action: "configure-paths"
