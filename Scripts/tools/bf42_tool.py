@@ -48,7 +48,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 10
+CACHE_SCHEMA_VERSION = 11
 
 # Expected PCM sample rates for BF1942's three audio quality tier folders (verified in BF1942_r.exe)
 WAV_TIER_SAMPLE_RATES: Dict[str, int] = {
@@ -108,7 +108,7 @@ def _read_wav_sample_rate_file(path: Path) -> Optional[int]:
     except OSError:
         return None
     return None
-FILE_PARSE_CACHE_VERSION = 3
+FILE_PARSE_CACHE_VERSION = 4
 
 _SM_COL_MAGIC = b"\xfa\xc2\x97\xeb\x05\x00\x00\x00"
 
@@ -1192,7 +1192,7 @@ def compile_con_text_to_ir(text: str, ref: ReferenceData) -> Tuple[Any, ...]:
                         f"Unrecognized statement '{preview}' — expected 'Class.method' or a keyword/'rem ' comment "
                         "(BF1942_r.exe logs 'Unknown object or method!')."
                     )
-                ops.append(("D", "UNKNOWN_CON_STATEMENT", "WARN", line_no, msg))
+                ops.append(("D", "UNKNOWN_CON_STATEMENT", "INFO", line_no, msg))
             continue
 
         cls_orig = m_stmt.group(1)
@@ -4246,7 +4246,7 @@ class BF42Analyzer:
                                 "(BF1942_r.exe logs 'Unknown object or method!')."
                             )
                         self.diagnostics.append(
-                            Diagnostic("UNKNOWN_CON_STATEMENT", "WARN", disp, line_no, msg, abs_str, rfa_str, rfa_mem)
+                            Diagnostic("UNKNOWN_CON_STATEMENT", "INFO", disp, line_no, msg, abs_str, rfa_str, rfa_mem)
                         )
                 continue
 
@@ -4829,7 +4829,7 @@ class BF42Analyzer:
             self.diagnostics.append(
                 Diagnostic(
                     "WAV_SAMPLE_RATE_MISMATCH",
-                    "WARN",
+                    "INFO",
                     entry.display_path(),
                     1,
                     f"WAV sample rate is {actual_hz} Hz inside '{tier}/' folder (expected {expected_hz} Hz; BF1942_r.exe logs 'has different sample rate').",
@@ -7030,7 +7030,7 @@ def extract_schema(vfs: VFSIndex) -> Dict[str, object]:
                                 "(BF1942_r.exe logs 'Unknown object or method!')."
                             )
                         self.diagnostics.append(
-                            Diagnostic("UNKNOWN_CON_STATEMENT", "WARN", disp, line_no, msg, abs_str, rfa_str, rfa_mem)
+                            Diagnostic("UNKNOWN_CON_STATEMENT", "INFO", disp, line_no, msg, abs_str, rfa_str, rfa_mem)
                         )
                 continue
 

@@ -568,6 +568,12 @@ function buildAuditReportHtml(report) {
         background: rgba(55, 148, 255, 0.16);
         font-weight: 600;
     }
+    .sev-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        flex: 0 0 auto;
+    }
     .sev-dot {
         width: 7px;
         height: 7px;
@@ -1185,12 +1191,22 @@ function buildAuditReportHtml(report) {
             const isActive = selectedCodes.has(rec.code);
             const cls = "code-chip" + (isActive ? " active" : (hasSel ? " dimmed" : ""));
             const tipParts = [];
-            if (rec.errors) tipParts.push(rec.errors + " error(s)");
-            if (rec.warnings) tipParts.push(rec.warnings + " warning(s)");
-            if (rec.infos) tipParts.push(rec.infos + " info");
+            const dots = [];
+            if (rec.errors) {
+                tipParts.push(rec.errors + " error(s)");
+                dots.push('<span class="sev-dot sev-dot-ERROR"></span>');
+            }
+            if (rec.warnings) {
+                tipParts.push(rec.warnings + " warning(s)");
+                dots.push('<span class="sev-dot sev-dot-WARN"></span>');
+            }
+            if (rec.infos) {
+                tipParts.push(rec.infos + " info");
+                dots.push('<span class="sev-dot sev-dot-INFO"></span>');
+            }
             chipsHtml +=
                 '<button class="' + cls + '" data-code="' + esc(rec.code) + '" title="' + esc(rec.code + ": " + tipParts.join(", ") + " — click to toggle, double-click to solo") + '">' +
-                    '<span class="sev-dot sev-dot-' + esc(rec.topSev) + '"></span>' +
+                    '<span class="sev-dots">' + dots.join("") + '</span>' +
                     '<span>' + esc(rec.code) + '</span>' +
                     '<span class="code-chip-cnt">(' + rec.count + ')</span>' +
                 '</button>';
@@ -1341,6 +1357,14 @@ function buildAuditReportHtml(report) {
         return html;
     }
 
+    function renderSevPillsForGroup(grp) {
+        const pills = [];
+        if (grp.errors > 0) pills.push('<span class="sev-pill sev-ERROR">ERR</span>');
+        if (grp.warnings > 0) pills.push('<span class="sev-pill sev-WARN">WARN</span>');
+        if (grp.infos > 0) pills.push('<span class="sev-pill sev-INFO">INFO</span>');
+        return pills.join("");
+    }
+
     function renderCountsBadges(errCount, warnCount, infoCount) {
         return (errCount > 0 ? '<span class="badge-err">' + errCount + ' error(s)</span>' : '') +
             (warnCount > 0 ? '<span class="badge-warn">' + warnCount + ' warning(s)</span>' : '') +
@@ -1408,7 +1432,6 @@ function buildAuditReportHtml(report) {
             let subHtml = "";
             for (const grp of codeGroups) {
                 const gk = "lvl:" + li + ":" + grp.code;
-                const sevShort = grp.topSev === "ERROR" ? "ERR" : (grp.topSev === "WARN" ? "WARN" : "INFO");
                 const mixedSev = grp.sevs.size > 1;
                 const subOpenAttr = autoOpenSub ? " open" : "";
                 const rowsHtml = renderDiagRowsHtml(grp.items, gk, mixedSev, false);
@@ -1417,7 +1440,7 @@ function buildAuditReportHtml(report) {
                     '<details class="code-subgroup"' + subOpenAttr + '>' +
                         '<summary>' +
                             '<span class="lvl-arrow">&#9654;</span>' +
-                            '<span class="sev-pill sev-' + esc(grp.topSev) + '">' + sevShort + '</span>' +
+                            renderSevPillsForGroup(grp) +
                             '<span class="sub-name">' + esc(grp.code) + '</span>' +
                             '<span class="sub-cnt">(' + grp.items.length + ')</span>' +
                             ((mixedSev || actBtn) ? '<span class="lvl-counts">' + (mixedSev ? renderCountsBadges(grp.errors, grp.warnings, grp.infos) : '') + actBtn + '</span>' : '') +
@@ -1518,7 +1541,6 @@ function buildAuditReportHtml(report) {
 
         const blocks = [];
         for (const grp of sortedCodes) {
-            const sevShort = grp.topSev === "ERROR" ? "ERR" : (grp.topSev === "WARN" ? "WARN" : "INFO");
             const mixedSev = grp.sevs.size > 1;
             const levelGroups = Array.from(grp.byLevel.values()).sort((a, b) => b.items.length - a.items.length || a.levelName.localeCompare(b.levelName));
             const outerOpen = (sortedCodes.length <= 4 || Boolean(searchTerm) || selectedCodes.size > 0) ? " open" : "";
@@ -1562,7 +1584,7 @@ function buildAuditReportHtml(report) {
                 '<details class="level-card"' + outerOpen + '>' +
                     '<summary>' +
                         '<span class="lvl-arrow">&#9654;</span>' +
-                        '<span class="sev-pill sev-' + esc(grp.topSev) + '">' + sevShort + '</span>' +
+                        renderSevPillsForGroup(grp) +
                         '<span class="lvl-name">' + esc(grp.code) + '</span>' +
                         '<span class="lvl-arch">' + esc(scopeLabel) + '</span>' +
                         '<span class="lvl-counts">' + renderCountsBadges(grp.errors, grp.warnings, grp.infos) + renderIssueActionBtn(grp.code) + '</span>' +

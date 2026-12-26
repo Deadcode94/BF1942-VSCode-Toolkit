@@ -327,6 +327,7 @@ class TestStrayConWavRateOverrideAndFindUsages(unittest.TestCase):
             an.load_level()
             stray = [d for d in an.diagnostics if d.code == "UNKNOWN_CON_STATEMENT"]
             self.assertEqual(len(stray), 3)
+            self.assertTrue(all(d.severity == "INFO" for d in stray))
             self.assertEqual([d.line_no for d in stray], [6, 7, 8])
             self.assertIn("Missing space after 'rem'", stray[2].message)
 
@@ -348,6 +349,7 @@ class TestStrayConWavRateOverrideAndFindUsages(unittest.TestCase):
             report = bt.run_audit_mod(bridge, cm, mode="all", mod_name="MyMod", mod_root=root, include_levels=True)
             wav_diags = [d for r in report["results"] for d in r["diagnostics"] if d["code"] == "WAV_SAMPLE_RATE_MISMATCH"]
             self.assertEqual(len(wav_diags), 3)
+            self.assertTrue(all(d["severity"] == "INFO" for d in wav_diags))
             joined = " ".join(d["file"] for d in wav_diags).lower()
             self.assertIn("bad_low.wav", joined)
             self.assertIn("bad_low2.wav", joined)
