@@ -385,9 +385,16 @@ function parseRsMaterials(rsText) {
                 name,
                 texture: "",
                 diffuse: [0.85, 0.85, 0.85],
+                specular: [0, 0, 0],
+                specularPower: 12.5,
                 transparent: false,
                 twosided: false,
                 lighting: true,
+                lightingSpecular: false,
+                envmap: false,
+                depthWrite: true,
+                blendSrc: "",
+                blendDest: "",
                 alphaTestRef: 0
             };
             map[name.toLowerCase()] = current;
@@ -409,12 +416,30 @@ function parseRsMaterials(rsText) {
                 Math.max(0, Math.min(1, parseFloat(m[2]) || 0)),
                 Math.max(0, Math.min(1, parseFloat(m[3]) || 0))
             ];
+        } else if ((m = /^materialSpecular\s+([\d.+-]+)\s+([\d.+-]+)\s+([\d.+-]+)/i.exec(line))) {
+            current.specular = [
+                Math.max(0, Math.min(1, parseFloat(m[1]) || 0)),
+                Math.max(0, Math.min(1, parseFloat(m[2]) || 0)),
+                Math.max(0, Math.min(1, parseFloat(m[3]) || 0))
+            ];
+        } else if ((m = /^materialSpecularPower\s+([\d.+-]+)/i.exec(line))) {
+            current.specularPower = Math.max(0.1, parseFloat(m[1]) || 12.5);
         } else if ((m = /^transparent\s+(true|false|1|0)/i.exec(line))) {
             current.transparent = (m[1].toLowerCase() === "true" || m[1] === "1");
         } else if ((m = /^twosided\s+(true|false|1|0)/i.exec(line))) {
             current.twosided = (m[1].toLowerCase() === "true" || m[1] === "1");
         } else if ((m = /^lighting\s+(true|false|1|0)/i.exec(line))) {
             current.lighting = (m[1].toLowerCase() === "true" || m[1] === "1");
+        } else if ((m = /^lightingSpecular\s+(true|false|1|0)/i.exec(line))) {
+            current.lightingSpecular = (m[1].toLowerCase() === "true" || m[1] === "1");
+        } else if ((m = /^envmap\s+(true|false|1|0)/i.exec(line))) {
+            current.envmap = (m[1].toLowerCase() === "true" || m[1] === "1");
+        } else if ((m = /^depthWrite\s+(true|false|1|0)/i.exec(line))) {
+            current.depthWrite = (m[1].toLowerCase() === "true" || m[1] === "1");
+        } else if ((m = /^blendSrc\s+([a-zA-Z]+)/i.exec(line))) {
+            current.blendSrc = m[1].toLowerCase();
+        } else if ((m = /^blendDest\s+([a-zA-Z]+)/i.exec(line))) {
+            current.blendDest = m[1].toLowerCase();
         } else if ((m = /^alphaTestRef\s+([\d.+-]+)/i.exec(line))) {
             current.alphaTestRef = Math.max(0, Math.min(1, parseFloat(m[1]) || 0));
         }

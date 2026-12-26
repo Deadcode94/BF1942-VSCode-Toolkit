@@ -22,8 +22,14 @@ describe("sm_parser.js — .rs & MaterialManager Parsing/Patching", () => {
             'subshader "Hull_Mat0" "StandardMesh/Default"',
             "{",
             "    lighting true;",
-            "    lightingSpecular false;",
+            "    lightingSpecular true;",
             "    materialDiffuse 1 1 1;",
+            "    materialSpecular 0.12 0.12 0.12;",
+            "    materialSpecularPower 21;",
+            "    envmap true;",
+            "    depthWrite false;",
+            "    blendSrc sourceAlpha;",
+            "    blendDest one;",
             '    texture "texture/Hull";',
             "}"
         ].join("\n");
@@ -32,6 +38,12 @@ describe("sm_parser.js — .rs & MaterialManager Parsing/Patching", () => {
         assert.ok(parsed && parsed["hull_mat0"]);
         assert.equal(parsed["hull_mat0"].texture, "texture/Hull");
         assert.equal(parsed["hull_mat0"].lighting, true);
+        assert.equal(parsed["hull_mat0"].lightingSpecular, true);
+        assert.equal(parsed["hull_mat0"].envmap, true);
+        assert.equal(parsed["hull_mat0"].depthWrite, false);
+        assert.equal(parsed["hull_mat0"].blendSrc, "sourcealpha");
+        assert.equal(parsed["hull_mat0"].blendDest, "one");
+        assert.equal(parsed["hull_mat0"].specularPower, 21);
 
         const patched = smParser.patchRsSubshaderText(rs, "Hull_Mat0", {
             lighting: false,

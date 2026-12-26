@@ -1053,7 +1053,8 @@ function buildUnified3dHtml(scene) {
         "void main(){ vN = normalize(mat3(uModel) * aNorm); vUv = aUv; gl_Position = uMvp * vec4(aPos, 1.0); }",
         "precision mediump float;" +
         "varying vec3 vN; varying vec2 vUv;" +
-        "uniform sampler2D uTex; uniform float uUseTex; uniform vec3 uColor; uniform float uAlpha; uniform vec3 uTint; uniform float uTintAmt; uniform float uLighting;" +
+        "uniform sampler2D uTex; uniform float uUseTex; uniform float uUseTexAlpha; uniform float uAlphaTest; uniform float uAlphaPass;" +
+        "uniform vec3 uColor; uniform float uAlpha; uniform vec3 uTint; uniform float uTintAmt; uniform float uLighting;" +
         "void main(){" +
         "  vec3 n = normalize(vN);" +
         "  vec3 l1 = normalize(vec3(0.55, 0.82, 0.45));" +
@@ -1062,13 +1063,38 @@ function buildUnified3dHtml(scene) {
         "  float d2 = max(dot(n, l2), 0.0) * 0.35;" +
         "  float shade = uLighting > 0.5 ? (0.34 + 0.66 * (d1 + d2)) : 1.0;" +
         "  vec4 tc = uUseTex > 0.5 ? texture2D(uTex, vUv) : vec4(1.0);" +
+        "  if (uUseTex > 0.5 && uAlphaTest > 0.0 && tc.a < uAlphaTest) discard;" +
+        "  float texA = (uUseTex > 0.5 && uUseTexAlpha > 0.5) ? tc.a : 1.0;" +
+        "  if (uAlphaPass > 0.5 && uAlphaPass < 1.5) {" +
+        "    if (texA < 0.95) discard;" +
+        "    texA = 1.0;" +
+        "  } else if (uAlphaPass > 1.5) {" +
+        "    if (texA >= 0.95 || texA < 0.01) discard;" +
+        "  }" +
         "  vec3 col = tc.rgb * uColor * shade;" +
         "  col = mix(col, uTint, uTintAmt);" +
-        "  float a = tc.a * uAlpha;" +
-        "  if (a < 0.05) discard;" +
+        "  float a = texA * uAlpha;" +
+        "  if (a < 0.01) discard;" +
         "  gl_FragColor = vec4(col, a);" +
         "}"
     );
+
+    function glBlendFactor(name, fallback) {
+        switch (String(name || "").toLowerCase()) {
+            case "zero": return gl.ZERO;
+            case "one": return gl.ONE;
+            case "sourcecolor": return gl.SRC_COLOR;
+            case "invsourcecolor": return gl.ONE_MINUS_SRC_COLOR;
+            case "sourcealpha": return gl.SRC_ALPHA;
+            case "invsourcealpha": return gl.ONE_MINUS_SRC_ALPHA;
+            case "sourcealphasat": return gl.SRC_ALPHA_SATURATE;
+            case "destcolor": return gl.DST_COLOR;
+            case "invdestcolor": return gl.ONE_MINUS_DST_COLOR;
+            case "destalpha": return gl.DST_ALPHA;
+            case "invdestalpha": return gl.ONE_MINUS_DST_ALPHA;
+            default: return fallback;
+        }
+    }
 
     const flatProg = createProgram(
         "attribute vec3 aPos; uniform mat4 uMvp; void main(){ gl_Position = uMvp * vec4(aPos, 1.0); }",
@@ -1666,7 +1692,7 @@ function buildUnified3dHtml(scene) {
         const selSubtree = selectedIdx >= 0 ? getSubtreeSet(selectedIdx) : new Set();
         const hasSubsetSel = !IS_SINGLE && selectedIdx >= 0 && selSubtree.size < PARTS.length;
 
-        // 2. Visual LOD Meshes
+        // 2. Visual LOD Meshes (2-pass: opaque & opaque-alpha pixels with depthWrite first, translucent glass/decals/dimmed second)
         if (activeLod >= 0) {
             // BF1942 left-handed -> WebGL right-handed negated Z, which flips triangle winding to CW!
             gl.frontFace(gl.CW);
@@ -1678,6 +1704,9 @@ function buildUnified3dHtml(scene) {
             const uMvp = gl.getUniformLocation(meshProg, "uMvp");
             const uModel = gl.getUniformLocation(meshProg, "uModel");
             const uUseTex = gl.getUniformLocation(meshProg, "uUseTex");
+            const uUseTexAlpha = gl.getUniformLocation(meshProg, "uUseTexAlpha");
+            const uAlphaTest = gl.getUniformLocation(meshProg, "uAlphaTest");
+            const uAlphaPass = gl.getUniformLocation(meshProg, "uAlphaPass");
             const uColor = gl.getUniformLocation(meshProg, "uColor");
             const uAlpha = gl.getUniformLocation(meshProg, "uAlpha");
             const uTint = gl.getUniformLocation(meshProg, "uTint");
@@ -1687,7 +1716,6 @@ function buildUnified3dHtml(scene) {
             gl.enableVertexAttribArray(aNorm);
             gl.enableVertexAttribArray(aUv);
 
-            // Draw opaque/selected subtree parts first, dimmed outside parts second so alpha blending looks clean
             const drawOrder = [];
             for (let i = 0; i < PARTS.length; i++) drawOrder.push(i);
             if (hasSubsetSel && dimOthers) {
@@ -1697,6 +1725,9 @@ function buildUnified3dHtml(scene) {
                     return sa !== sb ? sa - sb : a - b;
                 });
             }
+
+            const opaqueDraws = [];
+            const translucentDraws = [];
 
             for (const i of drawOrder) {
                 const p = PARTS[i];
@@ -1711,54 +1742,97 @@ function buildUnified3dHtml(scene) {
 
                 const lod = m.lods[Math.min(activeLod, m.lods.length - 1)];
                 const mvp = m4Mul(vp, p.worldMatrixGl);
-                gl.uniformMatrix4fv(uMvp, false, mvp);
-                gl.uniformMatrix4fv(uModel, false, p.worldMatrixGl);
 
                 for (const mat of (lod.materials || [])) {
                     const mk = String(mat.name || "").toLowerCase();
                     const rs = (m.rsMaterials && m.rsMaterials[mk]) || {};
+                    const alphaTest = Number(rs.alphaTestRef) || 0;
+                    // BF1942 invisible material convention ('alphaTestRef 1;')
+                    if (alphaTest >= 0.999) continue;
+
                     const diff = Array.isArray(rs.diffuse) && rs.diffuse.length >= 3 ? rs.diffuse : [0.78, 0.8, 0.84];
                     const texKey = rs.textureKey || "";
                     const hasTex = Boolean(showTextures && texKey && glTextures[texKey]);
                     const isMatHov = (isSel && hoveredMatKey && hoveredMatKey === mk);
+                    const isTransparent = Boolean(rs.transparent);
+                    const wantsDepthWrite = (rs.depthWrite !== false);
+                    const srcFactor = isTransparent ? glBlendFactor(rs.blendSrc, gl.SRC_ALPHA) : gl.SRC_ALPHA;
+                    const dstFactor = isTransparent ? glBlendFactor(rs.blendDest, gl.ONE_MINUS_SRC_ALPHA) : gl.ONE_MINUS_SRC_ALPHA;
+                    const isCustomBlend = isTransparent && (srcFactor !== gl.SRC_ALPHA || dstFactor !== gl.ONE_MINUS_SRC_ALPHA);
 
-                    gl.uniform1f(uUseTex, hasTex ? 1.0 : 0.0);
-                    if (hasTex) {
-                        gl.activeTexture(gl.TEXTURE0);
-                        gl.bindTexture(gl.TEXTURE_2D, glTextures[texKey]);
-                    }
-                    gl.uniform3fv(uColor, diff);
-                    gl.uniform1f(uLighting, rs.lighting === false ? 0.0 : 1.0);
-                    let alpha = rs.transparent ? 0.65 : 1.0;
+                    let alpha = (isTransparent && !hasTex) ? 0.65 : 1.0;
                     if (isDimmed) alpha *= 0.34;
                     if (activeCol !== -1 && !colXray) alpha *= 0.35;
-                    gl.uniform1f(uAlpha, alpha);
 
-                    if (isMatHov) { gl.uniform3fv(uTint, [1.0, 0.72, 0.15]); gl.uniform1f(uTintAmt, 0.45); }
-                    else if (isHov) { gl.uniform3fv(uTint, [1.0, 0.68, 0.12]); gl.uniform1f(uTintAmt, 0.38); }
-                    else if (!IS_SINGLE && isSel && selectedIdx > 0) { gl.uniform3fv(uTint, [0.22, 0.72, 1.0]); gl.uniform1f(uTintAmt, 0.18); }
-                    else { gl.uniform3fv(uTint, [0, 0, 0]); gl.uniform1f(uTintAmt, 0.0); }
+                    let tint = [0, 0, 0], tintAmt = 0.0;
+                    if (isMatHov) { tint = [1.0, 0.72, 0.15]; tintAmt = 0.45; }
+                    else if (isHov) { tint = [1.0, 0.68, 0.12]; tintAmt = 0.38; }
+                    else if (!IS_SINGLE && isSel && selectedIdx > 0) { tint = [0.22, 0.72, 1.0]; tintAmt = 0.18; }
 
-                    if (rs.twosided) gl.disable(gl.CULL_FACE);
-                    else gl.enable(gl.CULL_FACE);
-                    gl.depthMask(!isDimmed && alpha >= 0.99);
+                    const item = {
+                        p, mat, rs, mvp, diff, texKey, hasTex, alphaTest, alpha,
+                        tint, tintAmt, srcFactor, dstFactor,
+                        useTexAlpha: isTransparent && hasTex
+                    };
 
-                    gl.bindBuffer(gl.ARRAY_BUFFER, mat._posBuf);
-                    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
-                    gl.bindBuffer(gl.ARRAY_BUFFER, mat._normBuf);
-                    gl.vertexAttribPointer(aNorm, 3, gl.FLOAT, false, 0, 0);
-                    gl.bindBuffer(gl.ARRAY_BUFFER, mat._uvBuf);
-                    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
-
-                    if (showWireframe) {
-                        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mat._wireBuf);
-                        gl.drawElements(gl.LINES, mat._wireCount, mat._idxType, 0);
+                    const globallyTranslucent = isDimmed || alpha < 0.99;
+                    if (!isTransparent && !globallyTranslucent) {
+                        // Pure opaque or alpha-cutout material (texture alpha is NOT opacity unless alphaTestRef > 0!)
+                        opaqueDraws.push(Object.assign({ alphaPass: 0.0, depthWrite: wantsDepthWrite }, item));
+                    } else if (isTransparent && hasTex && wantsDepthWrite && !isCustomBlend && !globallyTranslucent) {
+                        // Mixed opaque+glass texture (e.g. BactaTank): render opaque pixels (a>=0.95) with depthWrite first,
+                        // then translucent glass pixels (a<0.95) with depthWrite=false so opaque metal never turns see-through!
+                        opaqueDraws.push(Object.assign({ alphaPass: 1.0, depthWrite: true }, item));
+                        translucentDraws.push(Object.assign({ alphaPass: 2.0, depthWrite: false }, item));
                     } else {
-                        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mat._idxBuf);
-                        gl.drawElements(gl.TRIANGLES, mat._idxCount, mat._idxType, 0);
+                        // Pure translucent, additive glow, depthWrite false, or dimmed part
+                        translucentDraws.push(Object.assign({ alphaPass: 0.0, depthWrite: false }, item));
                     }
                 }
             }
+
+            const execMeshDraw = (d) => {
+                gl.uniformMatrix4fv(uMvp, false, d.mvp);
+                gl.uniformMatrix4fv(uModel, false, d.p.worldMatrixGl);
+                gl.uniform1f(uUseTex, d.hasTex ? 1.0 : 0.0);
+                gl.uniform1f(uUseTexAlpha, d.useTexAlpha ? 1.0 : 0.0);
+                gl.uniform1f(uAlphaTest, d.alphaTest);
+                gl.uniform1f(uAlphaPass, d.alphaPass);
+                if (d.hasTex) {
+                    gl.activeTexture(gl.TEXTURE0);
+                    gl.bindTexture(gl.TEXTURE_2D, glTextures[d.texKey]);
+                }
+                gl.uniform3fv(uColor, d.diff);
+                gl.uniform1f(uLighting, d.rs.lighting === false ? 0.0 : 1.0);
+                gl.uniform1f(uAlpha, d.alpha);
+                gl.uniform3fv(uTint, d.tint);
+                gl.uniform1f(uTintAmt, d.tintAmt);
+
+                if (d.rs.twosided) gl.disable(gl.CULL_FACE);
+                else gl.enable(gl.CULL_FACE);
+                gl.depthMask(d.depthWrite);
+                gl.blendFunc(d.srcFactor, d.dstFactor);
+
+                gl.bindBuffer(gl.ARRAY_BUFFER, d.mat._posBuf);
+                gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+                gl.bindBuffer(gl.ARRAY_BUFFER, d.mat._normBuf);
+                gl.vertexAttribPointer(aNorm, 3, gl.FLOAT, false, 0, 0);
+                gl.bindBuffer(gl.ARRAY_BUFFER, d.mat._uvBuf);
+                gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+
+                if (showWireframe) {
+                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, d.mat._wireBuf);
+                    gl.drawElements(gl.LINES, d.mat._wireCount, d.mat._idxType, 0);
+                } else {
+                    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, d.mat._idxBuf);
+                    gl.drawElements(gl.TRIANGLES, d.mat._idxCount, d.mat._idxType, 0);
+                }
+            };
+
+            for (const d of opaqueDraws) execMeshDraw(d);
+            for (const d of translucentDraws) execMeshDraw(d);
+
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
             gl.depthMask(true);
             gl.disable(gl.CULL_FACE);
         }
