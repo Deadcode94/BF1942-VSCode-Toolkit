@@ -4,6 +4,7 @@ const cp = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { showAuditReportPanel, attachAuditReportPanel } = require("./audit_report");
+const { buildUsagesWebviewHtml, formatUsagesMarkdownReport } = require("./usages_panel");
 const {
     isIgnoredModWatchPath,
     buildSnapshotKey,
@@ -8092,6 +8093,7 @@ function createVfsController(vscode, context) {
     const subCmdClearAudit = vscode.commands.registerCommand("bf1942.clearAuditProblems", clearAuditProblemsCommand);
     const subCmdBrowse = vscode.commands.registerCommand("bf1942.browseSymbols", browseSymbolsCommand);
     const subCmdInspectEntity = vscode.commands.registerCommand("bf1942.inspectEntity", inspectEntityCommand);
+    let usagesPanel = null;
     async function findTemplateUsagesCommand(prefillName = null) {
         const cfg = getEffectiveConfig();
         let targetName = (typeof prefillName === "string" && prefillName.trim()) ? prefillName.trim() : "";
@@ -8141,58 +8143,41 @@ function createVfsController(vscode, context) {
             vscode.window.showErrorMessage(`BF1942 Find Usages failed: ${(report && report.error) || "Unknown error"}`);
             return;
         }
-        if (!report.total_hits) {
-            vscode.window.showInformationMessage(
-                `BF1942: No active usages of '${report.template}' found in mod '${report.mod}' or its ${report.levels_scanned} level(s).`
+
+        const panelTitle = `Usages: ${report.template || targetName} (${report.total_hits || 0})`;
+        if (!usagesPanel) {
+            usagesPanel = vscode.window.createWebviewPanel(
+                "bf1942UsagesReport",
+                panelTitle,
+                vscode.ViewColumn.Active,
+                { enableScripts: true, retainContextWhenHidden: true }
             );
-            return;
+            usagesPanel.onDidDispose(() => {
+                usagesPanel = null;
+            });
+            usagesPanel.webview.onDidReceiveMessage(async (msg) => {
+                if (!msg || typeof msg !== "object") return;
+                if (msg.type === "openLocation") {
+                    await openAuditLocation({
+                        absPath: msg.absPath || "",
+                        rfaPath: msg.rfaPath || "",
+                        rfaMember: msg.rfaMember || "",
+                        layer: msg.layer || "MOD",
+                        line: msg.line || 1
+                    }, vscode.ViewColumn.Beside);
+                } else if (msg.type === "searchTemplate" && msg.template) {
+                    await findTemplateUsagesCommand(String(msg.template));
+                } else if (msg.type === "exportMarkdown" && msg.filtered) {
+                    const md = formatUsagesMarkdownReport(msg.filtered);
+                    const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
+                    await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
+                }
+            });
+        } else {
+            usagesPanel.title = panelTitle;
+            usagesPanel.reveal(vscode.ViewColumn.Active);
         }
-
-        const roleIcon = (r) => {
-            if (r === "spawn") return "$(location)";
-            if (r === "create") return "$(symbol-class)";
-            if (r === "active") return "$(edit)";
-            if (r === "child") return "$(type-hierarchy-sub)";
-            return "$(references)";
-        };
-        const items = [];
-        const modHits = Array.isArray(report.mod_hits) ? report.mod_hits : [];
-        if (modHits.length > 0) {
-            items.push({ label: `Mod: ${report.mod} (${modHits.length} hit${modHits.length === 1 ? "" : "s"})`, kind: vscode.QuickPickItemKind.Separator });
-            for (const h of modHits) {
-                items.push({
-                    label: `${roleIcon(h.role)} [${h.role}] ${h.file}:${h.line}`,
-                    description: h.snippet,
-                    hit: h
-                });
-            }
-        }
-        for (const lv of (Array.isArray(report.level_hits) ? report.level_hits : [])) {
-            items.push({ label: `Level: ${lv.level} (${lv.count} hit${lv.count === 1 ? "" : "s"})`, kind: vscode.QuickPickItemKind.Separator });
-            for (const h of (lv.hits || [])) {
-                items.push({
-                    label: `${roleIcon(h.role)} [${h.role}] ${h.file}:${h.line}`,
-                    description: h.snippet,
-                    hit: h
-                });
-            }
-        }
-
-        const picked = await vscode.window.showQuickPick(items, {
-            title: `Usages of '${report.template}' — ${report.total_hits} hit(s) in ${report.mod} + ${report.levels_matched}/${report.levels_scanned} level(s)`,
-            placeHolder: "Select a usage to jump to that file and line",
-            matchOnDescription: true
-        });
-        if (picked && picked.hit) {
-            const h = picked.hit;
-            await openAuditLocation({
-                absPath: h.abs_path || "",
-                rfaPath: h.rfa_path || "",
-                rfaMember: h.rfa_member || "",
-                layer: h.layer || "MOD",
-                line: h.line || 1
-            }, vscode.ViewColumn.Active);
-        }
+        usagesPanel.webview.html = buildUsagesWebviewHtml(report);
     }
 
     const subCmdAssembleEntity = vscode.commands.registerCommand("bf1942.assembleEntity3D", assembleEntity3DCommand);

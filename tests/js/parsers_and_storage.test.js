@@ -902,3 +902,53 @@ describe("audit_report.js & material_matrix.js — Level Selector, Default Colla
         assert.match(html, /table\.hm th\.hm-col\s*\{[\s\S]*?background:\s*transparent;/);
     });
 });
+
+describe("usages_panel.js — Find Template Usages Webview", () => {
+    const { buildUsagesWebviewHtml, formatUsagesMarkdownReport } = require("../../src/usages_panel");
+
+    it("renders interactive Find Usages HTML with valid inline JS and Markdown export", () => {
+        const sample = {
+            ok: true,
+            template: "Willy",
+            mod: "bf1942",
+            total_hits: 3,
+            levels_scanned: 21,
+            levels_matched: 2,
+            mod_hits: [
+                { file: "objects/vehicles/land/willy/objects.con", line: 1, role: "create", snippet: "ObjectTemplate.create PlayerControlObject Willy", rfa_path: "C:\\Objects.rfa", rfa_member: "objects/vehicles/land/willy/objects.con" }
+            ],
+            level_hits: [
+                {
+                    level: "El_Alamein",
+                    count: 1,
+                    hits: [
+                        { file: "conquest/objectspawntemplates.con", line: 12, role: "spawn", snippet: "ObjectTemplate.setObjectTemplate 2 Willy", rfa_path: "C:\\El_Alamein.rfa", rfa_member: "conquest/objectspawntemplates.con" }
+                    ]
+                },
+                {
+                    level: "Dukla_Pass",
+                    count: 1,
+                    hits: [
+                        { file: "conquest/objectspawntemplates.con", line: 9, role: "spawn", snippet: "ObjectTemplate.setObjectTemplate 2 Willy", rfa_path: "C:\\Dukla_Pass.rfa", rfa_member: "conquest/objectspawntemplates.con" }
+                    ]
+                }
+            ]
+        };
+
+        const html = buildUsagesWebviewHtml(sample);
+        assert.match(html, /Template Usages &mdash; <code>Willy<\/code>/);
+        assert.match(html, /id="role-bar"/);
+        assert.match(html, /id="scope-bar"/);
+        assert.match(html, /id="tpl-lookup-form"/);
+        assert.match(html, /VANILLA_BF1942_LEVELS/);
+
+        const scriptMatch = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
+        assert.ok(scriptMatch && scriptMatch[1], "Expected inline script in Usages webview HTML");
+        assert.doesNotThrow(() => new Function(scriptMatch[1]));
+
+        const md = formatUsagesMarkdownReport(sample);
+        assert.match(md, /# BF1942 Template Usages — `Willy`/);
+        assert.match(md, /## Level: El_Alamein \(1\)/);
+        assert.match(md, /\*\*\[spawn\]\*\*/);
+    });
+});
