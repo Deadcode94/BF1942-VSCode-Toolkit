@@ -7016,7 +7016,7 @@ def run_find_template_usages(
                 for item in listings.get(str(rp.resolve()), []):
                     nm = item["norm"]
                     if nm.endswith((".con", ".inc")):
-                        winning_mod[nm] = (rp, item["orig"])
+                        winning_mod[nm] = (rp, item.get("path") or nm)
             jobs: Dict[Path, List[str]] = defaultdict(list)
             orig_lookup: Dict[Tuple[str, str], str] = {}
             for nm, (rp, orig) in sorted(winning_mod.items()):
@@ -7059,7 +7059,7 @@ def run_find_template_usages(
                     nm = item["norm"]
                     rel = RE_LEVEL_RFA_PREFIX.sub("", nm)
                     if rel.endswith((".con", ".inc")):
-                        win[rel] = (rp, nm, item["orig"])
+                        win[rel] = (rp, nm, item.get("path") or nm)
             chunk_winning[lvl_name] = win
             by_rfa: Dict[Path, Set[str]] = defaultdict(set)
             for rp, nm, _ in win.values():
