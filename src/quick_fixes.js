@@ -509,13 +509,28 @@ function computeQuickFixes(ctx) {
             if (code === "RS_TEXTURE_PARENT_TRAVERSAL") {
                 const m = /^(\s*texture\s+")([^"]+)(")/i.exec(lineText);
                 if (m) {
-                    const cleaned = m[2].replace(/\\/g, "/").replace(/^(?:\.\.\/)+/, "");
+                    const norm = m[2].replace(/\\/g, "/");
+                    // Strip leading ../ segments or collapse interior dir/../ segments to mod-root path
+                    let cleaned = norm.replace(/^(?:\.\.\/)+/, "");
+                    if (/(?:^|\/)\.\.(?:\/|$)/.test(cleaned)) {
+                        const segs = [];
+                        for (const seg of cleaned.split("/")) {
+                            if (seg === "..") {
+                                if (segs.length > 0) segs.pop();
+                            } else if (seg && seg !== ".") {
+                                segs.push(seg);
+                            }
+                        }
+                        cleaned = segs.join("/");
+                    }
                     if (cleaned && !/(?:^|\/)\.\.(?:\/|$)/.test(cleaned)) {
                         const start = m[1].length;
                         const end = start + m[2].length;
+                        const isCtd = (di.severity === 0) || /\bCTD\b/i.test(di.message || "");
+                        const reason = isCtd ? "fixes BF1942 CTD" : "fixes TextureManager dot-truncation";
                         pushLineReplace(
                             di,
-                            `Remove '../' traversal -> "${cleaned}" (fixes BF1942 CTD)`,
+                            `Remove '../' traversal -> "${cleaned}" (${reason})`,
                             lineIdx,
                             start,
                             end,

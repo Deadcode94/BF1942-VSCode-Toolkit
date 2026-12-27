@@ -48,7 +48,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 14
+CACHE_SCHEMA_VERSION = 15
 
 # Expected PCM sample rates for BF1942's three audio quality tier folders (verified in BF1942_r.exe)
 WAV_TIER_SAMPLE_RATES: Dict[str, int] = {
@@ -108,7 +108,7 @@ def _read_wav_sample_rate_file(path: Path) -> Optional[int]:
     except OSError:
         return None
     return None
-FILE_PARSE_CACHE_VERSION = 7
+FILE_PARSE_CACHE_VERSION = 8
 
 _SM_COL_MAGIC = b"\xfa\xc2\x97\xeb\x05\x00\x00\x00"
 
@@ -3194,6 +3194,50 @@ class BF42Analyzer:
             for file_map in (self.vfs.base_files, self.vfs.level_files):
                 _index_tex_map(file_map, self._tex_all_paths, self._tex_theater_alt_paths)
 
+    @staticmethod
+    def _bf42_collapse_dir(path_norm: str) -> str:
+        """Exact port of BF1942 FileManager::normalizeDir (BF1942-henk.exe FUN_006242b0)
+        on dirname(path) + '/'. Returning '' triggers FUN_00624c40's resize(size() - 1) CTD."""
+        slash = path_norm.rfind("/")
+        if slash < 0:
+            return ""
+        s = path_norm[: slash + 1]
+        while True:
+            if s.startswith("/"):
+                s = s[1:]
+            idx = s.find("/../")
+            if idx < 0:
+                break
+            prev = s.rfind("/", 0, idx)
+            start = 0 if prev < 0 else prev
+            s = s[:start] + s[idx + 3 :]
+        return s
+
+    @classmethod
+    def _classify_rs_texture_traversal(cls, tex_norm: str) -> Tuple[str, str]:
+        """Classify '..' in a .rs texture path using verified BF1942 engine mechanics:
+        - ('ctd', '') when path has a trailing extension (survives FUN_0060207d find_last_of('.'))
+          AND FUN_006242b0 collapses dirname+'/' to '' -> FUN_00624c40 resize(0xFFFFFFFF) CTD.
+        - ('dot_trunc', stem) when path has no extension after last '/', so FUN_0060207d
+          find_last_of('.') chops the path at '..' -> guaranteed defaultTexture fallback (no CTD).
+        - ('safe', collapsed_path) when path has an extension and dirname remains non-empty.
+        - ('none', tex_norm) when no '..' segment is present.
+        """
+        if not re.search(r"(?:^|/)\.\.(?:/|$)", tex_norm):
+            return ("none", tex_norm)
+        last_slash = tex_norm.rfind("/")
+        last_dot = tex_norm.rfind(".")
+        # FUN_0060207d splits at find_last_of('.'); if there is no dot after the last '/'
+        # (or the dot belongs to a trailing '..'), the path is truncated at '..' before FileManager.
+        tail = tex_norm[last_slash + 1 :]
+        if last_dot <= last_slash or tail in (".", ".."):
+            stem = tex_norm[:last_dot] if last_dot >= 0 else tex_norm
+            return ("dot_trunc", stem)
+        collapsed_dir = cls._bf42_collapse_dir(tex_norm)
+        if collapsed_dir == "":
+            return ("ctd", "")
+        return ("safe", collapsed_dir + tail)
+
     def _resolve_rs_texture(self, entry: VFSEntry, raw_tex: str) -> bool:
         """Resolve a .rs `texture "<path>"` reference across VFS textures, theater folders, and loose .bik."""
         self._ensure_rs_tex_index()
@@ -3202,6 +3246,11 @@ class BF42Analyzer:
             return False
 
         low = cleaned.lower()
+        # Normalize non-empty collapsed '..' paths (e.g. ../../bf1942/levels/Map/Textures/Sky.dds)
+        if re.search(r"(?:^|/)\.\.(?:/|$)", low):
+            kind, collapsed = self._classify_rs_texture_traversal(low)
+            if kind == "safe" and collapsed:
+                low = collapsed.lstrip("/")
         cache_key = (entry.parent_rel if entry.layer == "FILE" else "", low)
         cached = self._rs_tex_resolve_cache.get(cache_key)
         if cached is not None:
@@ -3374,14 +3423,29 @@ class BF42Analyzer:
                 m_tex = re.match(r'^"([^"]*)"$', val_raw)
                 tex_val = m_tex.group(1) if m_tex else val_raw.strip('"')
                 tex_norm = tex_val.replace("\\", "/")
-                if re.search(r"(?:^|/)\.\.(?:/|$)", tex_norm):
+                trav_kind, trav_info = self._classify_rs_texture_traversal(tex_norm)
+                if trav_kind == "ctd":
                     self.diagnostics.append(
                         Diagnostic(
                             "RS_TEXTURE_PARENT_TRAVERSAL",
                             "ERROR",
                             disp,
                             line_no,
-                            f"Texture path '{tex_val}' contains parent traversal ('../'), which can trigger a FileManager underflow crash-to-desktop (CTD) in BF1942.",
+                            f"Texture path '{tex_val}' collapses its directory to empty via '../', triggering a FileManager size()-1 underflow crash-to-desktop (CTD) in BF1942.",
+                            abs_str,
+                            rfa_str,
+                            rfa_mem,
+                        )
+                    )
+                    return
+                if trav_kind == "dot_trunc":
+                    self.diagnostics.append(
+                        Diagnostic(
+                            "RS_TEXTURE_PARENT_TRAVERSAL",
+                            "WARN",
+                            disp,
+                            line_no,
+                            f"Texture path '{tex_val}' contains '../' without a file extension — BF1942's TextureManager (find_last_of('.')) truncates it to '{trav_info}' and falls back to defaultTexture (no CTD). Start from mod root (e.g. 'texture/...' or 'bf1942/levels/...').",
                             abs_str,
                             rfa_str,
                             rfa_mem,

@@ -99,7 +99,7 @@ All checks run deterministically via `Scripts/tools/bf42_tool.py` (on save, on d
 ### `.rs` Shaders
 | Code | Sev | Detects |
 | --- | --- | --- |
-| `RS_TEXTURE_PARENT_TRAVERSAL` ⚡ | `ERROR` | Unsafe `..` traversal in `texture "..."` path (`FileManager` `size()-1` underflow → retail CTD) |
+| `RS_TEXTURE_PARENT_TRAVERSAL` ⚡ | `ERROR`/`WARN` | `..` in `texture "..."` (`ERROR`: with extension + empty-collapsing dir → live-verified `FileManager` CTD; `WARN`: without extension → `TextureManager` `find_last_of('.')` truncation to `defaultTexture`) |
 | `RS_UNBALANCED_BRACES` ⚡ | `ERROR` | Mismatched `{` / `}` braces in shader blocks (aborts remainder of `.rs` file via caught exception) |
 | `RS_INVALID_BLEND_MODE` ⚡ | `WARN` | Invalid `blendSrc` / `blendDest` enum value (corrupts alpha blending without crashing) |
 | `RS_UNKNOWN_SHADER_CLASS` ⚡ / `RS_UNKNOWN_PROPERTY` | `WARN` | Unknown shader class or property name |

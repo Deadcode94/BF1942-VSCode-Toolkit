@@ -260,7 +260,7 @@ class TestRsValidation(unittest.TestCase):
                         "    alphaTestRef 1.5;",
                         "    blendSrc bogusMode;",
                         "    unknownProp 123;",
-                        '    texture "../texture/CrashMe";',
+                        '    texture "texture/../CrashMe.dds";',
                         "}",
                         'subshader "Mat0" "PatchTerrain/Water"',
                         "{",
@@ -293,6 +293,56 @@ class TestRsValidation(unittest.TestCase):
             self.assertIn("RS_INVALID_COLOR", by_code)
             self.assertIn("RS_ALPHATEST_OUT_OF_RANGE", by_code)
             self.assertIn("RS_UNKNOWN_PROPERTY", by_code)
+
+    def test_rs_parent_traversal_distinguishes_ctd_dot_truncation_and_safe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bf1942" / "levels" / "MyMap" / "Textures").mkdir(parents=True)
+            (root / "bf1942" / "levels" / "MyMap" / "Textures" / "Sky.dds").write_bytes(b"DDS ")
+
+            rs_file = root / "standardMesh" / "Paths_M1.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_file.write_text(
+                "\n".join(
+                    [
+                        'subshader "CtdEmptyCollapse" "StandardMesh/Default"',
+                        "{",
+                        '    texture "texture/../crash_test.dds";',
+                        "}",
+                        'subshader "CtdMultiLevelEmpty" "StandardMesh/Default"',
+                        "{",
+                        '    texture "a/b/../../crash_test.dds";',
+                        "}",
+                        'subshader "DuklaDotTrunc" "StandardMesh/Default"',
+                        "{",
+                        '    texture "../texture/o_bunker_conc2_a";',
+                        "}",
+                        'subshader "MatrixDotTrunc" "StandardMesh/Default"',
+                        "{",
+                        '    texture "../../bf1942/levels/MyMap/Textures/Sky";',
+                        "}",
+                        'subshader "SafeWithExt" "StandardMesh/Default"',
+                        "{",
+                        '    texture "../../bf1942/levels/MyMap/Textures/Sky.dds";',
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            vfs = _make_base_vfs(root)
+            an = bt.BF42Analyzer(vfs)
+            an.load_standalone_files([rs_file])
+            trav = [(d.line_no, d.severity, d.code) for d in an.diagnostics]
+            self.assertEqual(
+                trav,
+                [
+                    (3, "ERROR", "RS_TEXTURE_PARENT_TRAVERSAL"),
+                    (7, "ERROR", "RS_TEXTURE_PARENT_TRAVERSAL"),
+                    (11, "WARN", "RS_TEXTURE_PARENT_TRAVERSAL"),
+                    (15, "WARN", "RS_TEXTURE_PARENT_TRAVERSAL"),
+                ],
+            )
 
     def test_rs_legacy_shader_emits_info_without_false_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
