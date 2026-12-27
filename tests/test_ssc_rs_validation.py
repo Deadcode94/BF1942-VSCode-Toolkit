@@ -114,12 +114,62 @@ class TestSscValidation(unittest.TestCase):
             self.assertIn("SSC_UNEXPECTED_END_EFFECT", by_code)
             self.assertEqual(by_code["SSC_UNEXPECTED_END_EFFECT"].severity, "INFO")
             self.assertIn("SSC_UNCLOSED_EFFECT", by_code)
+            self.assertEqual(by_code["SSC_UNCLOSED_EFFECT"].severity, "WARN")
             self.assertEqual(by_code["SSC_UNCLOSED_EFFECT"].line_no, 8)
             self.assertIn("SSC_INVALID_EFFECT_DEST", by_code)
+            self.assertEqual(by_code["SSC_INVALID_EFFECT_DEST"].severity, "WARN")
             self.assertIn("SSC_INVALID_ENVELOPE", by_code)
+            self.assertEqual(by_code["SSC_INVALID_ENVELOPE"].severity, "WARN")
             self.assertIn("SSC_INVALID_TRIGGER", by_code)
+            self.assertEqual(by_code["SSC_INVALID_TRIGGER"].severity, "WARN")
             self.assertIn("SSC_INVALID_STOP", by_code)
-            self.assertEqual(by_code["SSC_INVALID_STOP"].severity, "ERROR")
+            self.assertEqual(by_code["SSC_INVALID_STOP"].severity, "WARN")
+            self.assertNotIn("SSC_COMMAND_BEFORE_PATCH", by_code)
+
+    def test_ssc_command_before_patch_ctd_and_fragment_exemption(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Sound" / "44khz").mkdir(parents=True)
+            (root / "Sound" / "44khz" / "Test.wav").write_bytes(b"RIFF")
+
+            # Top-level .ssc with a command BEFORE newPatch -> retail NULL-deref CTD (ERROR)
+            bad_ssc = root / "Objects" / "BadPrePatch.ssc"
+            bad_ssc.parent.mkdir(parents=True)
+            bad_ssc.write_text(
+                "\n".join(
+                    [
+                        "*** comment before patch is ok",
+                        "volume 0.8",
+                        "newPatch",
+                        "load @ROOT/Sound/@RTD/Test.wav",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            # Pure fragment .ssc (no newPatch at all, meant for #include) -> zero false positives
+            frag_ssc = root / "Objects" / "DistanceFrag.ssc"
+            frag_ssc.write_text(
+                "\n".join(
+                    [
+                        "minDistance 10",
+                        "dopplerOff",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            vfs = _make_base_vfs(root)
+            an = bt.BF42Analyzer(vfs)
+            an.load_standalone_files([bad_ssc, frag_ssc])
+
+            bad_diags = [d for d in an.diagnostics if d.file_path.lower().endswith("badprepatch.ssc")]
+            frag_diags = [d for d in an.diagnostics if d.file_path.lower().endswith("distancefrag.ssc")]
+            self.assertEqual(len(bad_diags), 1)
+            self.assertEqual(bad_diags[0].code, "SSC_COMMAND_BEFORE_PATCH")
+            self.assertEqual(bad_diags[0].severity, "ERROR")
+            self.assertEqual(bad_diags[0].line_no, 2)
+            self.assertEqual([], frag_diags)
 
 
 class TestRsValidation(unittest.TestCase):
@@ -211,7 +261,7 @@ class TestRsValidation(unittest.TestCase):
             self.assertIn("RS_TEXTURE_PARENT_TRAVERSAL", by_code)
             self.assertEqual(by_code["RS_TEXTURE_PARENT_TRAVERSAL"].severity, "ERROR")
             self.assertIn("RS_INVALID_BLEND_MODE", by_code)
-            self.assertEqual(by_code["RS_INVALID_BLEND_MODE"].severity, "ERROR")
+            self.assertEqual(by_code["RS_INVALID_BLEND_MODE"].severity, "WARN")
             self.assertIn("RS_UNBALANCED_BRACES", by_code)
             self.assertEqual(by_code["RS_UNBALANCED_BRACES"].severity, "ERROR")
             self.assertIn("RS_MISSING_TEXTURE", by_code)

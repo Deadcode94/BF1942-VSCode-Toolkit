@@ -51,16 +51,17 @@ All checks run deterministically via `Scripts/tools/bf42_tool.py` (on save, on d
 | --- | --- | --- |
 | `BF2_CONTAMINATION` ⚡ | `ERROR` | Battlefield 2 constructs (`activeSafe`, `.tweak`, `ETNewCar2`, `GenericFireArm`, `import bf2`, `host.registerHandler`) |
 | `BFV_ONLY_TYPE` | `ERROR` | Battlefield Vietnam-only `ObjectTemplate.create` types invalid in BF1942 |
-| `SYNTAX_UNCLOSED_IF` ⚡ / `SYNTAX_UNEXPECTED_ELSE` ⚡ / `SYNTAX_UNEXPECTED_ELSEIF` ⚡ / `SYNTAX_UNEXPECTED_ENDIF` ⚡ | `ERROR` | Unbalanced `if` / `elseif` / `else` / `endif` control blocks |
-| `SYNTAX_UNCLOSED_REM` ⚡ / `SYNTAX_UNEXPECTED_ENDREM` ⚡ | `ERROR` | Unclosed or unmatched `beginrem` / `endrem` block comments |
+| `SYNTAX_UNCLOSED_IF` ⚡ / `SYNTAX_UNEXPECTED_ELSE` ⚡ / `SYNTAX_UNEXPECTED_ELSEIF` ⚡ / `SYNTAX_UNEXPECTED_ENDIF` ⚡ | `WARN`/`INFO` | Unbalanced `if` / `elseif` / `else` / `endif` control blocks (`UNEXPECTED_ENDIF` is `INFO`; unclosed `if` cleans up at EOF) |
+| `SYNTAX_UNCLOSED_REM` ⚡ / `SYNTAX_UNEXPECTED_ENDREM` ⚡ | `WARN`/`INFO` | Unclosed or unmatched `beginrem` / `endrem` block comments (`UNEXPECTED_ENDREM` is `INFO`; unclosed `beginrem` cleans up at EOF) |
 | `UNRESOLVED_RUN` | `ERROR` | `run` or `include` target missing from the active VFS cascade |
 | `FILE_READ_ERROR` / `UNREADABLE_FILE` | `ERROR` | Corrupted or unreadable `.con`/`.rfa` file |
-| `UNKNOWN_ENGINE_PROPERTY` ⚡ | `WARN`/`INFO` | Unknown template property or invalid one-way `set`-prefix (obsolete flare cmds downgraded to `INFO`) |
+| `UNKNOWN_ENGINE_PROPERTY` ⚡ / `OBSOLETE_ENGINE_PROPERTY` / `BFV_ONLY_PROPERTY` | `WARN`/`INFO` | Unknown template property, invalid one-way `set`-prefix, Battlefield Vietnam-only property (`WARN`), or removed pre-release flare command (`INFO`) |
+| `UNKNOWN_CON_STATEMENT` | `INFO` | Stray non-comment dotless statement ignored as a no-op by the engine |
 | `UNKNOWN_CLASS_METHOD` ⚡ | `WARN` | Unknown command on any non-template class (opt out via `--no-class-method-check`) |
 | `UNKNOWN_TEMPLATE_TYPE` ⚡ | `WARN` | Unrecognized `ObjectTemplate` / `GeometryTemplate` type |
 | `PROPERTY_TYPE_MISMATCH` | `WARN` | Property legal on another class, but not on the active `create <Type>` |
 | `UNKNOWN_CONSTANT` | `WARN` | Unknown `c_*` engine constant not in `reference/constants.txt` |
-| `DUPLICATE_TEMPLATE_CREATE` ⚡ | `WARN`/`INFO` | Duplicate `create` for the same template name in the same layer |
+| `DUPLICATE_TEMPLATE_CREATE` ⚡ / `LEVEL_TEMPLATE_OVERRIDE` | `ERROR`/`WARN`/`INFO` | Duplicate `create` for the same template name (`ERROR` on type conflict, `WARN` in same layer, `INFO` for intentional `Init.con` level pre-emption) |
 | `VEC3_SCALAR_SHORTHAND` ⚡ | `INFO` | Single scalar passed to a Vec3 property (suggests explicit `x/y/z`) |
 
 ### References, Assets, Level & Mod Integrity
@@ -88,18 +89,19 @@ All checks run deterministically via `Scripts/tools/bf42_tool.py` (on save, on d
 ### `.ssc` Sound Scripts
 | Code | Sev | Detects |
 | --- | --- | --- |
-| `SSC_UNCLOSED_EFFECT` ⚡ / `SSC_UNEXPECTED_END_EFFECT` ⚡ | `ERROR` | Unbalanced `beginEffect` / `endEffect` blocks |
-| `SSC_INVALID_TRIGGER` ⚡ / `SSC_INVALID_EFFECT_DEST` ⚡ / `SSC_INVALID_ENVELOPE` ⚡ | `ERROR` | Invalid trigger name, effect destination, or malformed envelope control point |
-| `SSC_MISSING_INCLUDE` | `ERROR`/`WARN` | Unresolved `#include` in `.ssc` |
-| `SSC_MISSING_WAV` | `WARN` | Missing `.wav` target referenced by `load` |
-| `SSC_INVALID_RANDOM_PITCH` ⚡ | `WARN` | Invalid `randomPitch` range |
+| `SSC_COMMAND_BEFORE_PATCH` | `ERROR` | Sound command before `newPatch` (NULL `soundTemplate` dereference → retail CTD) |
+| `SSC_MISSING_INCLUDE` | `ERROR`/`WARN` | Unresolved `#include` in `.ssc` (`WARN` under `#templateLevel LOW`) |
+| `SSC_UNCLOSED_EFFECT` ⚡ / `SSC_UNEXPECTED_END_EFFECT` ⚡ | `WARN`/`INFO` | Unbalanced `beginEffect` / `endEffect` blocks (`UNCLOSED` asserts & discards; `UNEXPECTED_END` is `INFO`) |
+| `SSC_INVALID_TRIGGER` ⚡ / `SSC_INVALID_EFFECT_DEST` ⚡ / `SSC_INVALID_ENVELOPE` ⚡ / `SSC_INVALID_STOP` | `WARN` | Invalid trigger, effect destination, envelope, or stop mode (no retail CTD) |
+| `SSC_MISSING_WAV` / `WAV_SAMPLE_RATE_MISMATCH` | `WARN`/`INFO` | Missing `.wav` target referenced by `load`, or `.wav` PCM sample rate mismatched with `11khz`/`22khz`/`44khz` folder (`INFO`) |
+| `SSC_INVALID_RANDOM_PITCH` ⚡ | `WARN` | Invalid `randomStartPitch` range |
 
 ### `.rs` Shaders
 | Code | Sev | Detects |
 | --- | --- | --- |
-| `RS_UNBALANCED_BRACES` ⚡ | `ERROR` | Mismatched `{` / `}` braces in shader blocks |
-| `RS_INVALID_BLEND_MODE` ⚡ | `ERROR` | Invalid `blendSrc` / `blendDest` enum value |
-| `RS_TEXTURE_PARENT_TRAVERSAL` ⚡ | `ERROR` | Unsafe `..` traversal in `texture "..."` path |
+| `RS_TEXTURE_PARENT_TRAVERSAL` ⚡ | `ERROR` | Unsafe `..` traversal in `texture "..."` path (`FileManager` `size()-1` underflow → retail CTD) |
+| `RS_UNBALANCED_BRACES` ⚡ | `ERROR` | Mismatched `{` / `}` braces in shader blocks (aborts remainder of `.rs` file via caught exception) |
+| `RS_INVALID_BLEND_MODE` ⚡ | `WARN` | Invalid `blendSrc` / `blendDest` enum value (corrupts alpha blending without crashing) |
 | `RS_UNKNOWN_SHADER_CLASS` ⚡ / `RS_UNKNOWN_PROPERTY` | `WARN` | Unknown shader class or property name |
 | `RS_INVALID_BOOL` ⚡ / `RS_INVALID_COLOR` ⚡ / `RS_INVALID_NUMBER` / `RS_ALPHATEST_OUT_OF_RANGE` ⚡ | `WARN` | Malformed boolean, RGB/RGBA color, numeric value, or out-of-range `alphaTestRef` |
 | `RS_WATER_SHADER_ON_MESH` ⚡ / `RS_DUPLICATE_SUBSHADER` / `RS_MISSING_TEXTURE` | `WARN` | Water shader on mesh, duplicate subshader name, or missing texture asset |

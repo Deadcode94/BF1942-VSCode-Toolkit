@@ -309,5 +309,34 @@ Because the official BF1942 MDT HTML docs (`MDTDOC/Confiles/`) contain several i
    - Hidden commands are **actively flagged** when used in `.con` files:
      - BFV-only `ObjectTemplate` types → **`ERROR` (`BFV_ONLY_TYPE`)**.
      - Unregistered / BFV-only / typo properties and class methods → **`WARN` (`UNKNOWN_ENGINE_PROPERTY` / `UNKNOWN_CLASS_METHOD`)**.
-     - Known pre-release Battlecraft lens-flare leftovers (`OBSOLETE_VANILLA_FLARE_PROPERTIES`, e.g. `setBackFlareCount`, `setVisibilityAngleDeg`, `setFlareSrcBlend`) that ship in vanilla maps → downgraded to **`INFO` (`UNKNOWN_ENGINE_PROPERTY`)** to avoid noise.
+     - Known pre-release Battlecraft lens-flare leftovers (`OBSOLETE_VANILLA_FLARE_PROPERTIES`, e.g. `setBackFlareCount`, `setVisibilityAngleDeg`, `setFlareSrcBlend`) that ship in vanilla maps → emitted as **`INFO` (`OBSOLETE_ENGINE_PROPERTY`)** to avoid noise.
+
+---
+
+## 11. Verified Diagnostic & CTD Matrix (`BF1942_r.exe` & Retail `BF1942-henk.exe`)
+
+Every high-severity check in [`Scripts/tools/bf42_tool.py`](../../Scripts/tools/bf42_tool.py) was audited against decompiled engine code so severities reflect actual runtime consequences rather than folklore:
+
+| Condition / Diagnostic | Verified Engine Function (`[EXE]`) | Actual Runtime Effect | Severity |
+| :--- | :--- | :--- | :--- |
+| **`RS_TEXTURE_PARENT_TRAVERSAL`** (`../` in `.rs` `texture`) | `FUN_00624c40` + `FUN_006242b0` (`BF1942-henk.exe`) | **Real retail CTD:** `FUN_006242b0` collapses `/../` in the directory prefix; when that empties the string (`""`, e.g. `texture "texture/../foo"`), `FUN_00624c40` calls `resize(size() - 1)` → **`resize(0xFFFFFFFF)`** underflow crash. | `ERROR` |
+| **`SSC_COMMAND_BEFORE_PATCH`** (command before `newPatch`) | `FUN_00914a50` (`SoundScriptCommand.cpp`, `BF1942_r.exe`) | **Real retail CTD:** logs `"Error: No patch created."` when `soundTemplate == NULL`, then immediately dereferences `*param_2` in the command `switch`. | `ERROR` |
+| **`RS_UNBALANCED_BRACES`** (mismatched `{` / `}` in `.rs`) | `FUN_00750b72` → `FUN_007503a3` → `Catch_007048f6` (`ShaderParser.cpp` / `ShaderHandler.cpp`) | **No CTD:** throws C++ exception caught cleanly by `ShaderHandler`, **aborting the remainder of that `.rs` file** and falling back to solid color (`setDefaultShaderSolidColor`) for unparsed materials. | `ERROR` |
+| **`BFV_ONLY_TYPE`** / unknown `ObjectTemplate` type | `FUN_005eaa8d` (`ObjectTemplateManager::create`), `FUN_006293cc` (`GeometryTemplate::create`) | **No CTD at parse time:** factory returns `NULL`, sets active cursor to `NULL`, silently drops all subsequent properties until next valid `.create`/`.active`. | `ERROR` |
+| **`DUPLICATE_TEMPLATE_CREATE`** (cross-type conflict / same-layer) | `FUN_005eaa8d` (`ObjectTemplateManager::create`) | First-in-wins; duplicate `.create` sets active cursor to `NULL` and drops its block (`ERROR` on type conflict, `WARN` same-layer, `INFO` for `Init.con` pre-emption of `Objects.rfa`). | `ERROR` / `WARN` / `INFO` |
+| **`UNRESOLVED_RUN`** (missing `run` / `include` target) | `Console::run` (`0x006246fa` `BF1942_r.exe` / `0x0059c4a5` `BF1942-henk.exe`) | **No CTD:** logs `"Couldn't open console script"` and continues, silently omitting everything defined in the missing script. | `ERROR` |
+| **`MISSING_TEMPLATE`** (`Object.create`, `addTemplate`, `ObjectSpawner`, `setKit`) | `FUN_0068a717` (`ObjectTemplateAdm.cpp`), `FUN_005e082f` (`BundleTemplate.cpp`), `FUN_005bf6ab` (`ObjectSpawner.cpp`), `FUN_007f7efe` (`BotSpawner.cpp`) | **No CTD** on `Object.create`, `addTemplate`, or `ObjectSpawner` (all check `NULL` and skip; `addBundleChilds` logs debug error). Can assert/break Coop bots if all team kits are invalid (`!kitTemplates.empty()`), or crash if a hard-required engine template (`MultiPlayerFreeCamera`) is missing. | `ERROR` / `WARN` |
+| **`SYNTAX_UNCLOSED_REM`** / **`SYNTAX_UNCLOSED_IF`** | `FUN_006256b0` (`Console.cpp`, per-script frame `param_1[0x23d]` offsets `+0x80`, `+0x88..+0x8e`) | **No CTD, no leak into caller:** `beginRemDepth` and `if` state live on the **per-script execution frame** and pop cleanly at EOF; only swallows trailing lines inside that file. | `WARN` |
+| **`SYNTAX_UNEXPECTED_ENDREM`** / **`SYNTAX_UNEXPECTED_ENDIF`** | `0x0059DE73` / `0x0059E8AA` (`BF1942-henk.exe`) | **No CTD:** harmless no-op error message; parser continues on next line. | `INFO` |
+| **`RS_INVALID_BLEND_MODE`** | `FUN_006486e2` (`BF1942_r.exe`) | **No CTD:** returns `param_1` unchanged (corrupting alpha blend state without throwing). | `WARN` |
+| **`SSC_UNCLOSED_EFFECT`** | `FUN_0091ceae` (`SoundScriptTemplateEffect.cpp`) | **No CTD:** asserts `"no endEffect call to previous beginEffect."` in `BF1942_r.exe`, then overwrites/discards the unclosed effect pointer. | `WARN` |
+| **`SSC_INVALID_TRIGGER`** / **`SSC_INVALID_EFFECT_DEST`** / **`SSC_INVALID_ENVELOPE`** | `FUN_009170cf` / `FUN_00917484` / `FUN_009175db` (`BF1942_r.exe`) | **No CTD in retail:** asserts `"Unknown ..."` in `BF1942_r.exe`, then calls the setter with default/unparsed enum. | `WARN` |
+| **`SSC_INVALID_STOP`** | `FUN_00913c8b` (`BF1942_r.exe`) | **No CTD, no assert even in `BF1942_r.exe`:** silently skipped. | `WARN` |
+| **`UNDEFINED_COL_MATERIAL`** | `FUN_00528623` (`MaterialManager::getMaterial`), `FUN_0052856d` (`getCell`) | **No CTD:** map lookup returns `NULL` (solid collision, 0 damage, no impact FX/sound). | `WARN` |
+
+---
+
+## 12. Related Knowledge
+
+- For Battlecraft 1942 (`bc42.exe`) `.cfg`/`.lst` schemas, RFA creator-lock mechanics, and binary-verified editor bugs, see [`battlecraft-1942-internals.md`](battlecraft-1942-internals.md).
 

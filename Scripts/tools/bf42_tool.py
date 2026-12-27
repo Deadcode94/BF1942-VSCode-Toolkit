@@ -48,7 +48,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 12
+CACHE_SCHEMA_VERSION = 13
 
 # Expected PCM sample rates for BF1942's three audio quality tier folders (verified in BF1942_r.exe)
 WAV_TIER_SAMPLE_RATES: Dict[str, int] = {
@@ -108,7 +108,7 @@ def _read_wav_sample_rate_file(path: Path) -> Optional[int]:
     except OSError:
         return None
     return None
-FILE_PARSE_CACHE_VERSION = 5
+FILE_PARSE_CACHE_VERSION = 6
 
 _SM_COL_MAGIC = b"\xfa\xc2\x97\xeb\x05\x00\x00\x00"
 
@@ -1563,9 +1563,9 @@ def compile_con_text_to_ir(text: str, ref: ReferenceData) -> Tuple[Any, ...]:
             active_block_idx = -1
 
     if in_block_comment:
-        ops.append(("D", "SYNTAX_UNCLOSED_REM", "ERROR", block_comment_start, "Unclosed 'beginrem' block comment."))
+        ops.append(("D", "SYNTAX_UNCLOSED_REM", "WARN", block_comment_start, "Unclosed 'beginrem' block comment (eats remaining lines in this file; does not crash or leak to callers)."))
     for open_if_line in if_stack:
-        ops.append(("D", "SYNTAX_UNCLOSED_IF", "ERROR", open_if_line, "Unclosed 'if' statement (missing 'endif')."))
+        ops.append(("D", "SYNTAX_UNCLOSED_IF", "WARN", open_if_line, "Unclosed 'if' statement (missing 'endif'; cleaned up at EOF without crashing)."))
 
     return tuple(tuple(op) if isinstance(op, list) else op for op in ops)
 
@@ -2895,10 +2895,22 @@ class BF42Analyzer:
         _SSC_VALID_ENVELOPES = self.ref.ssc_valid_envelopes
         _SSC_VALID_TRIGGERS = self.ref.ssc_valid_triggers
         _SSC_VALID_STOPS = self.ref.ssc_valid_stops
+        # All 22 patch-requiring commands registered in BF1942_r.exe FUN_0091485b / FUN_00914a50
+        _SSC_PATCH_COMMANDS = frozenset({
+            "load", "stream", "stereo", "loop", "volume", "pitch", "mindistance",
+            "priority", "trigger", "randomstartpitch", "begineffect", "endeffect",
+            "controlsource", "controldestination", "envelope", "param",
+            "paramcontroller", "randomplay", "relativeposition", "doppleroff",
+            "stop", "addgroup",
+        })
 
         stripped = self._strip_c_comments_preserve_lines(raw_text)
         effect_stack: List[int] = []
         current_template_level: str = ""
+        seen_patch = False
+        seen_include = False
+        has_new_patch = False
+        pre_patch_cmd: Optional[Tuple[int, str]] = None
 
         for line_no, raw_line in enumerate(stripped.splitlines(), 1):
             # Strip inline *** comments (BF1942 .ssc convention) outside quotes
@@ -2938,6 +2950,7 @@ class BF42Analyzer:
                     current_template_level = parts[1].upper() if len(parts) > 1 else ""
                     continue
                 if kw_low == "#include":
+                    seen_include = True
                     m_inc = re.match(r'^#include\s+("[^"]+"|\S+)', s, re.IGNORECASE)
                     if not m_inc:
                         self.diagnostics.append(
@@ -2980,6 +2993,14 @@ class BF42Analyzer:
                         self._record_file_caller_entry(resolved, entry, line_no, "#include")
                 continue
 
+            if kw_low == "newpatch":
+                seen_patch = True
+                has_new_patch = True
+                continue
+
+            if kw_low in _SSC_PATCH_COMMANDS and not seen_patch and not seen_include and pre_patch_cmd is None:
+                pre_patch_cmd = (line_no, parts[0])
+
             if kw_low == "begineffect":
                 effect_stack.append(line_no)
             elif kw_low == "endeffect":
@@ -3004,10 +3025,10 @@ class BF42Analyzer:
                     self.diagnostics.append(
                         Diagnostic(
                             "SSC_INVALID_EFFECT_DEST",
-                            "ERROR",
+                            "WARN",
                             disp,
                             line_no,
-                            f"Invalid controlDestination '{val}' (expected 'Volume' or 'Pitch').",
+                            f"Invalid controlDestination '{val}' (expected 'Volume' or 'Pitch'; asserts in BF1942_r.exe, does not CTD retail).",
                             abs_str,
                             rfa_str,
                             rfa_mem,
@@ -3019,10 +3040,10 @@ class BF42Analyzer:
                     self.diagnostics.append(
                         Diagnostic(
                             "SSC_INVALID_ENVELOPE",
-                            "ERROR",
+                            "WARN",
                             disp,
                             line_no,
-                            f"Invalid envelope '{val}' (expected 'Ramp' or 'Linear').",
+                            f"Invalid envelope '{val}' (expected 'Ramp' or 'Linear'; asserts in BF1942_r.exe, does not CTD retail).",
                             abs_str,
                             rfa_str,
                             rfa_mem,
@@ -3034,10 +3055,10 @@ class BF42Analyzer:
                     self.diagnostics.append(
                         Diagnostic(
                             "SSC_INVALID_TRIGGER",
-                            "ERROR",
+                            "WARN",
                             disp,
                             line_no,
-                            f"Invalid trigger '{val}' (expected 'Volume' or 'Release').",
+                            f"Invalid trigger '{val}' (expected 'Volume' or 'Release'; asserts in BF1942_r.exe, does not CTD retail).",
                             abs_str,
                             rfa_str,
                             rfa_mem,
@@ -3049,10 +3070,10 @@ class BF42Analyzer:
                     self.diagnostics.append(
                         Diagnostic(
                             "SSC_INVALID_STOP",
-                            "ERROR",
+                            "WARN",
                             disp,
                             line_no,
-                            f"Invalid stop mode '{val}' (expected 'FinishSample', 'Immediate', or 'ImmediateReset').",
+                            f"Invalid stop mode '{val}' (expected 'FinishSample', 'Immediate', or 'ImmediateReset'; silently ignored by engine).",
                             abs_str,
                             rfa_str,
                             rfa_mem,
@@ -3092,14 +3113,29 @@ class BF42Analyzer:
                             )
                         )
 
+        if has_new_patch and pre_patch_cmd is not None:
+            bad_ln, bad_kw = pre_patch_cmd
+            self.diagnostics.append(
+                Diagnostic(
+                    "SSC_COMMAND_BEFORE_PATCH",
+                    "ERROR",
+                    disp,
+                    bad_ln,
+                    f"Sound command '{bad_kw}' appears before 'newPatch' — dereferences NULL soundTemplate and causes a retail CTD in BF1942.",
+                    abs_str,
+                    rfa_str,
+                    rfa_mem,
+                )
+            )
+
         for open_ln in effect_stack:
             self.diagnostics.append(
                 Diagnostic(
                     "SSC_UNCLOSED_EFFECT",
-                    "ERROR",
+                    "WARN",
                     disp,
                     open_ln,
-                    "'beginEffect' is never closed by a matching 'endEffect'.",
+                    "'beginEffect' is never closed by a matching 'endEffect' (asserts in BF1942_r.exe and discards the unclosed effect; does not CTD).",
                     abs_str,
                     rfa_str,
                     rfa_mem,
@@ -3323,7 +3359,7 @@ class BF42Analyzer:
                             "ERROR",
                             disp,
                             line_no,
-                            f"Texture path '{tex_val}' contains parent traversal ('../'), which causes a crash-to-desktop (CTD) in BF1942.",
+                            f"Texture path '{tex_val}' contains parent traversal ('../'), which can trigger a FileManager underflow crash-to-desktop (CTD) in BF1942.",
                             abs_str,
                             rfa_str,
                             rfa_mem,
@@ -3350,10 +3386,10 @@ class BF42Analyzer:
                     self.diagnostics.append(
                         Diagnostic(
                             "RS_INVALID_BLEND_MODE",
-                            "ERROR",
+                            "WARN",
                             disp,
                             line_no,
-                            f"Invalid {prop_orig} mode '{val_raw}' (expected zero, one, sourceAlpha, invSourceAlpha, sourceColor, invSourceColor, destColor, invDestColor, destAlpha, invDestAlpha, or sourceAlphaSat).",
+                            f"Invalid {prop_orig} mode '{val_raw}' (expected zero, one, sourceAlpha, invSourceAlpha, sourceColor, invSourceColor, destColor, invDestColor, destAlpha, invDestAlpha, or sourceAlphaSat; leaves blend enum corrupted without crashing).",
                             abs_str,
                             rfa_str,
                             rfa_mem,
@@ -4699,11 +4735,11 @@ class BF42Analyzer:
         if record_syntax_warnings:
             if in_block_comment:
                 self.diagnostics.append(
-                    Diagnostic("SYNTAX_UNCLOSED_REM", "ERROR", disp, block_comment_start, "Unclosed 'beginrem' block comment.", abs_str, rfa_str, rfa_mem)
+                    Diagnostic("SYNTAX_UNCLOSED_REM", "WARN", disp, block_comment_start, "Unclosed 'beginrem' block comment (eats remaining lines in this file; does not crash or leak to callers).", abs_str, rfa_str, rfa_mem)
                 )
             for open_if_line in if_stack:
                 self.diagnostics.append(
-                    Diagnostic("SYNTAX_UNCLOSED_IF", "ERROR", disp, open_if_line, "Unclosed 'if' statement (missing 'endif').", abs_str, rfa_str, rfa_mem)
+                    Diagnostic("SYNTAX_UNCLOSED_IF", "WARN", disp, open_if_line, "Unclosed 'if' statement (missing 'endif'; cleaned up at EOF without crashing).", abs_str, rfa_str, rfa_mem)
                 )
 
         return discovered_runs
