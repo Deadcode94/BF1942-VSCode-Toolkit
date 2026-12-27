@@ -887,6 +887,8 @@ describe("audit_report.js & material_matrix.js — Level Selector, Default Colla
         assert.match(html, /data-preset="custom"/);
         assert.match(html, /const openAttr = isSingleFileScope \? " open" : ""/);
         assert.match(html, /const autoOpenSub = isSingleFileScope/);
+        assert.match(html, /id="stat-val-err"/);
+        assert.match(html, /function updateSummaryStats/);
 
         // Inline script must parse cleanly with zero syntax errors
         const scriptMatch = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);

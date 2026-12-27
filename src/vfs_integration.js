@@ -8127,7 +8127,7 @@ function createVfsController(vscode, context) {
                 cancellable: false
             },
             async () => {
-                const res = await execTool(cfg, cliArgs);
+                const res = await execTool(cliArgs);
                 if (!res || !res.stdout) return { ok: false, error: (res && res.stderr) || "Tool returned no output." };
                 try {
                     return JSON.parse(res.stdout);

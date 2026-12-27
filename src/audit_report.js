@@ -142,22 +142,22 @@ function buildAuditReportHtml(report) {
     const statCardsHtml = isFullMod
         ? `<div class="stat-card"><div class="stat-label">Mod Scripts</div><div class="stat-val">${viewData.scriptsScanned}</div></div>
         <div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
-        <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
-        <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
-        <div class="stat-card"><div class="stat-label">Info</div><div class="stat-val stat-info">${viewData.totalInfos}</div></div>
+        <div class="stat-card"><div class="stat-label">Errors</div><div id="stat-val-err" class="stat-val stat-err">${viewData.totalErrors}</div></div>
+        <div class="stat-card"><div class="stat-label">Warnings</div><div id="stat-val-warn" class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
+        <div class="stat-card"><div class="stat-label">Info</div><div id="stat-val-info" class="stat-val stat-info">${viewData.totalInfos}</div></div>
         ${ovCardHtml}`
         : (isModOnly
             ? `<div class="stat-card"><div class="stat-label">Scripts Scanned</div><div class="stat-val">${viewData.scriptsScanned}</div></div>
-        <div class="stat-card"><div class="stat-label">Categories w/ Issues</div><div class="stat-val">${viewData.levelsWithIssues}</div></div>
-        <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
-        <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
-        <div class="stat-card"><div class="stat-label">Info</div><div class="stat-val stat-info">${viewData.totalInfos}</div></div>
+        <div class="stat-card"><div class="stat-label">Categories w/ Issues</div><div id="stat-val-groups" class="stat-val">${viewData.levelsWithIssues}</div></div>
+        <div class="stat-card"><div class="stat-label">Errors</div><div id="stat-val-err" class="stat-val stat-err">${viewData.totalErrors}</div></div>
+        <div class="stat-card"><div class="stat-label">Warnings</div><div id="stat-val-warn" class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
+        <div class="stat-card"><div class="stat-label">Info</div><div id="stat-val-info" class="stat-val stat-info">${viewData.totalInfos}</div></div>
         ${ovCardHtml}`
             : `<div class="stat-card"><div class="stat-label">Levels Scanned</div><div class="stat-val">${viewData.totalLevels}</div></div>
-        <div class="stat-card"><div class="stat-label">Levels w/ Findings</div><div class="stat-val">${viewData.levelsWithIssues}</div></div>
-        <div class="stat-card"><div class="stat-label">Errors</div><div class="stat-val stat-err">${viewData.totalErrors}</div></div>
-        <div class="stat-card"><div class="stat-label">Warnings</div><div class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
-        <div class="stat-card"><div class="stat-label">Info</div><div class="stat-val stat-info">${viewData.totalInfos}</div></div>
+        <div class="stat-card"><div class="stat-label">Levels w/ Findings</div><div id="stat-val-groups" class="stat-val">${viewData.levelsWithIssues}</div></div>
+        <div class="stat-card"><div class="stat-label">Errors</div><div id="stat-val-err" class="stat-val stat-err">${viewData.totalErrors}</div></div>
+        <div class="stat-card"><div class="stat-label">Warnings</div><div id="stat-val-warn" class="stat-val stat-warn">${viewData.totalWarnings}</div></div>
+        <div class="stat-card"><div class="stat-label">Info</div><div id="stat-val-info" class="stat-val stat-info">${viewData.totalInfos}</div></div>
         <div class="stat-card"><div class="stat-label">Cross-Level Deps</div><div class="stat-val">${viewData.levelsWithCrossDeps}</div></div>`);
     const viewGroupLabel = isModOnly ? "By Category" : (isFullMod ? "By Area / Level" : "By Level");
     const scopeKindLabel = viewData.scope
@@ -277,6 +277,7 @@ function buildAuditReportHtml(report) {
     }
     .stat-label { font-size: 11px; color: var(--vscode-descriptionForeground); text-transform: uppercase; letter-spacing: 0.4px; }
     .stat-val { font-size: 18px; font-weight: 600; margin-top: 2px; }
+    .stat-sub { font-size: 12px; font-weight: 400; color: var(--vscode-descriptionForeground); margin-left: 3px; }
     .stat-err { color: var(--vscode-errorForeground, #f14c4c); }
     .stat-warn { color: var(--vscode-editorWarning-foreground, #cca700); }
     .stat-info { color: var(--vscode-editorInfo-foreground, #3794ff); }
@@ -1164,11 +1165,20 @@ function buildAuditReportHtml(report) {
         return (d.severity === "ERROR" || d.severity === "WARN") ? d.severity : "INFO";
     }
 
+    function matchesNonSevFilter(lvl, d) {
+        if (selectedLevels.size > 0 && !selectedLevels.has(lvl.level)) return false;
+        if (selectedExt && fileExtOf(d) !== selectedExt) return false;
+        if (selectedCodes.size > 0 && !selectedCodes.has(d.code)) return false;
+        if (!searchTerm) return true;
+        const hay = (lvl.level + " " + d.code + " " + d.shortFile + " " + d.message).toLowerCase();
+        return hay.includes(searchTerm);
+    }
+
     function syncFilterChips() {
         const curCounts = { ERROR: 0, WARN: 0, INFO: 0 };
         for (const lvl of DATA.levels || []) {
-            if (selectedLevels.size > 0 && !selectedLevels.has(lvl.level)) continue;
             for (const d of lvl.diagnostics || []) {
+                if (!matchesNonSevFilter(lvl, d)) continue;
                 const sk = sevKeyOf(d);
                 curCounts[sk]++;
             }
@@ -2143,9 +2153,43 @@ function buildAuditReportHtml(report) {
         root.innerHTML = blocks.join("");
     }
 
+    function updateSummaryStats() {
+        let fErr = 0;
+        let fWarn = 0;
+        let fInfo = 0;
+        let fGroups = 0;
+        for (const lvl of DATA.levels || []) {
+            let groupHas = false;
+            for (const d of lvl.diagnostics || []) {
+                if (!matchesFilter(lvl, d)) continue;
+                groupHas = true;
+                const sk = sevKeyOf(d);
+                if (sk === "ERROR") fErr++;
+                else if (sk === "WARN") fWarn++;
+                else fInfo++;
+            }
+            if (groupHas) fGroups++;
+        }
+        const setCard = (id, cur, total) => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            if (cur === total) {
+                el.textContent = String(cur);
+            } else {
+                el.innerHTML = esc(String(cur)) + '<span class="stat-sub">/ ' + esc(String(total)) + '</span>';
+            }
+        };
+        setCard("stat-val-err", fErr, totalCounts.ERROR);
+        setCard("stat-val-warn", fWarn, totalCounts.WARN);
+        setCard("stat-val-info", fInfo, totalCounts.INFO);
+        setCard("stat-val-groups", fGroups, Number(DATA.levelsWithIssues) || (DATA.levels || []).length);
+    }
+
     function renderResults() {
         const root = document.getElementById("results-root");
         if (!root) return;
+        syncFilterChips();
+        updateSummaryStats();
         if (viewMode === "code") {
             renderByCode(root);
         } else if (viewMode === "file") {
