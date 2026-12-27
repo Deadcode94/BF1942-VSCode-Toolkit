@@ -48,7 +48,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 11
+CACHE_SCHEMA_VERSION = 12
 
 # Expected PCM sample rates for BF1942's three audio quality tier folders (verified in BF1942_r.exe)
 WAV_TIER_SAMPLE_RATES: Dict[str, int] = {
@@ -108,7 +108,7 @@ def _read_wav_sample_rate_file(path: Path) -> Optional[int]:
     except OSError:
         return None
     return None
-FILE_PARSE_CACHE_VERSION = 4
+FILE_PARSE_CACHE_VERSION = 5
 
 _SM_COL_MAGIC = b"\xfa\xc2\x97\xeb\x05\x00\x00\x00"
 
@@ -373,6 +373,8 @@ class ReferenceData:
         self.all_matrix_obj_props: Set[str] = set()
         self.all_matrix_geom_props: Set[str] = set()
         self.vec3_properties: Set[str] = set()
+        self.obsolete_properties: Set[str] = {f"objecttemplate.{p}" for p in OBSOLETE_VANILLA_FLARE_PROPERTIES}
+        self.bfv_only_properties: Set[str] = set()
         self.ssc_preprocessor_directives: Set[str] = {
             "#include", "#templatelevel", "#beginmap", "#endmap", "#map",
             "#define", "#ifdef", "#ifndef", "#else", "#endif", "#undef", "#pragma",
@@ -415,6 +417,16 @@ class ReferenceData:
                     sig = str(pdoc.get("sig") or pdoc.get("signature") or "").strip()
                     if re.match(r"^\[?Vec3\]?\s*->", sig):
                         self.vec3_properties.add(key_l)
+                    if pdoc.get("engine") is not True:
+                        desc_l = (
+                            str(pdoc.get("description") or "")
+                            + " "
+                            + str(pdoc.get("warning") or "")
+                        ).lower()
+                        if pdoc.get("bfvOnly") or "vietnam" in desc_l or "bfv" in desc_l:
+                            self.bfv_only_properties.add(key_l)
+                        elif "typo" not in desc_l and any(w in desc_l for w in ("obsolete", "deprecated", "not implemented", "removed")):
+                            self.obsolete_properties.add(key_l)
                 matrices = data.get("typeMatrices", {})
                 for tkey, tinfo in matrices.get("objectTemplate", {}).items():
                     raw_props = list(tinfo.get("props", []))
@@ -499,8 +511,46 @@ class ReferenceData:
         ):
             return ("wrong_type", "")
 
-        # Completely absent from BF1942_r.exe's method matrix (typo or dead alpha command)
+        # Completely absent from BF1942_r.exe's method matrix (typo, BFV-only, or obsolete command)
         return ("unknown", "")
+
+    def classify_unknown_property(
+        self,
+        cls_orig: str,
+        method_orig: str,
+        method_lower: str,
+    ) -> Tuple[str, str, str]:
+        """Classify a property absent from BF1942.exe as OBSOLETE_ENGINE_PROPERTY (INFO), BFV_ONLY_PROPERTY (WARN), or UNKNOWN_ENGINE_PROPERTY (WARN)."""
+        cls_l = cls_orig.lower()
+        cands = [f"{cls_l}.{method_lower}"]
+        if method_lower.startswith("set") and len(method_lower) > 3:
+            cands.append(f"{cls_l}.{method_lower[3:]}")
+        else:
+            cands.append(f"{cls_l}.set{method_lower}")
+
+        if cls_l == "objecttemplate" and method_lower in OBSOLETE_VANILLA_FLARE_PROPERTIES:
+            return (
+                "OBSOLETE_ENGINE_PROPERTY",
+                "INFO",
+                f"Obsolete pre-release lens-flare property '{cls_orig}.{method_orig}' (copied by Battlecraft/vanilla SkyAndSun.con templates; ignored by BF1942.exe).",
+            )
+        if any(c in self.obsolete_properties for c in cands):
+            return (
+                "OBSOLETE_ENGINE_PROPERTY",
+                "INFO",
+                f"Obsolete/deprecated property '{cls_orig}.{method_orig}' is not registered in BF1942.exe / BF1942_r.exe (ignored at runtime).",
+            )
+        if any(c in self.bfv_only_properties for c in cands):
+            return (
+                "BFV_ONLY_PROPERTY",
+                "WARN",
+                f"Property '{cls_orig}.{method_orig}' is Battlefield Vietnam-only and not registered in BF1942.exe / BF1942_r.exe.",
+            )
+        return (
+            "UNKNOWN_ENGINE_PROPERTY",
+            "WARN",
+            f"Unknown property '{cls_orig}.{method_orig}' is not registered in BF1942_r.exe (typo or removed command — logs 'Unknown object or method!').",
+        )
 
     def is_property_valid_for_type(self, kind: str, type_name: Optional[str], method_lower: str) -> Optional[bool]:
         """Backwards-compatible boolean wrapper around check_property_for_type."""
@@ -1118,7 +1168,7 @@ def compile_con_text_to_ir(text: str, ref: ReferenceData) -> Tuple[Any, ...]:
             continue
 
         if RE_END_REM.match(stripped):
-            ops.append(("D", "SYNTAX_UNEXPECTED_ENDREM", "ERROR", line_no, "Unexpected 'endrem' without matching 'beginrem'."))
+            ops.append(("D", "SYNTAX_UNEXPECTED_ENDREM", "INFO", line_no, "Unexpected 'endrem' without matching 'beginrem' (harmless single-line no-op in BF1942.exe)."))
             continue
 
         if RE_LINE_COMMENT.match(stripped):
@@ -1145,13 +1195,13 @@ def compile_con_text_to_ir(text: str, ref: ReferenceData) -> Tuple[Any, ...]:
 
         if RE_ELSEIF.match(stripped):
             if not if_stack:
-                ops.append(("D", "SYNTAX_UNEXPECTED_ELSEIF", "ERROR", line_no, "Unexpected 'elseif' without matching 'if'."))
+                ops.append(("D", "SYNTAX_UNEXPECTED_ELSEIF", "WARN", line_no, "Unexpected 'elseif' without matching 'if'."))
             _touch_block(line_no)
             continue
 
         if RE_ELSE.match(stripped):
             if not if_stack:
-                ops.append(("D", "SYNTAX_UNEXPECTED_ELSE", "ERROR", line_no, "Unexpected 'else' without matching 'if'."))
+                ops.append(("D", "SYNTAX_UNEXPECTED_ELSE", "WARN", line_no, "Unexpected 'else' without matching 'if'."))
             _touch_block(line_no)
             continue
 
@@ -1159,7 +1209,7 @@ def compile_con_text_to_ir(text: str, ref: ReferenceData) -> Tuple[Any, ...]:
             if if_stack:
                 if_stack.pop()
             else:
-                ops.append(("D", "SYNTAX_UNEXPECTED_ENDIF", "ERROR", line_no, "Unexpected 'endif' without matching 'if'."))
+                ops.append(("D", "SYNTAX_UNEXPECTED_ENDIF", "INFO", line_no, "Unexpected 'endif' without matching 'if' (harmless single-line no-op in BF1942.exe)."))
             _touch_block(line_no)
             continue
 
@@ -1272,18 +1322,8 @@ def compile_con_text_to_ir(text: str, ref: ReferenceData) -> Tuple[Any, ...]:
                             f"Property 'ObjectTemplate.{method_orig}' is not supported on '{cur_type}' in BF1942_r.exe (likely a silent no-op).",
                         ))
                     elif prop_status == "unknown":
-                        is_obsolete_flare = method_name in OBSOLETE_VANILLA_FLARE_PROPERTIES
-                        ops.append((
-                            "D",
-                            "UNKNOWN_ENGINE_PROPERTY",
-                            "INFO" if is_obsolete_flare else "WARN",
-                            line_no,
-                            (
-                                f"Obsolete pre-release lens-flare property 'ObjectTemplate.{method_orig}' (copied by Battlecraft/vanilla SkyAndSun.con templates; ignored by BF1942.exe)."
-                                if is_obsolete_flare
-                                else f"Unknown property 'ObjectTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command — logs 'Unknown object or method!')."
-                            ),
-                        ))
+                        u_code, u_sev, u_msg = ref.classify_unknown_property("ObjectTemplate", method_orig, method_name)
+                        ops.append(("D", u_code, u_sev, line_no, u_msg))
                 else:
                     ops.append(("PA", False, line_no, cls_orig, method_orig, method_name))
 
@@ -1384,13 +1424,8 @@ def compile_con_text_to_ir(text: str, ref: ReferenceData) -> Tuple[Any, ...]:
                             f"Property 'GeometryTemplate.{method_orig}' is not supported on '{cur_type}' in BF1942_r.exe (likely a silent no-op).",
                         ))
                     elif prop_status == "unknown":
-                        ops.append((
-                            "D",
-                            "UNKNOWN_ENGINE_PROPERTY",
-                            "WARN",
-                            line_no,
-                            f"Unknown property 'GeometryTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command).",
-                        ))
+                        u_code, u_sev, u_msg = ref.classify_unknown_property("GeometryTemplate", method_orig, method_name)
+                        ops.append(("D", u_code, u_sev, line_no, u_msg))
                 else:
                     ops.append(("PA", True, line_no, cls_orig, method_orig, method_name))
 
@@ -2952,7 +2987,7 @@ class BF42Analyzer:
                     self.diagnostics.append(
                         Diagnostic(
                             "SSC_UNEXPECTED_END_EFFECT",
-                            "ERROR",
+                            "INFO",
                             disp,
                             line_no,
                             "'endEffect' without a matching 'beginEffect'.",
@@ -3731,22 +3766,9 @@ class BF42Analyzer:
                                     )
                                 )
                             elif prop_status == "unknown":
-                                is_obsolete_flare = method_name in OBSOLETE_VANILLA_FLARE_PROPERTIES
+                                u_code, u_sev, u_msg = self.ref.classify_unknown_property("ObjectTemplate", method_orig, method_name)
                                 self.diagnostics.append(
-                                    Diagnostic(
-                                        "UNKNOWN_ENGINE_PROPERTY",
-                                        "INFO" if is_obsolete_flare else "WARN",
-                                        disp,
-                                        line_no,
-                                        (
-                                            f"Obsolete pre-release lens-flare property 'ObjectTemplate.{method_orig}' (copied by Battlecraft/vanilla SkyAndSun.con templates; ignored by BF1942.exe)."
-                                            if is_obsolete_flare
-                                            else f"Unknown property 'ObjectTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command — logs 'Unknown object or method!')."
-                                        ),
-                                        abs_str,
-                                        rfa_str,
-                                        rfa_mem,
-                                    )
+                                    Diagnostic(u_code, u_sev, disp, line_no, u_msg, abs_str, rfa_str, rfa_mem)
                                 )
                         elif self.check_class_methods and self.ref.loaded_mdt and "objecttemplate" in self.ref.mdt_classes and not self.ref.is_known_mdt_property("objecttemplate", method_name):
                             self.diagnostics.append(
@@ -3791,17 +3813,9 @@ class BF42Analyzer:
                                     )
                                 )
                             elif prop_status == "unknown":
+                                u_code, u_sev, u_msg = self.ref.classify_unknown_property("GeometryTemplate", method_orig, method_name)
                                 self.diagnostics.append(
-                                    Diagnostic(
-                                        "UNKNOWN_ENGINE_PROPERTY",
-                                        "WARN",
-                                        disp,
-                                        line_no,
-                                        f"Unknown property 'GeometryTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command).",
-                                        abs_str,
-                                        rfa_str,
-                                        rfa_mem,
-                                    )
+                                    Diagnostic(u_code, u_sev, disp, line_no, u_msg, abs_str, rfa_str, rfa_mem)
                                 )
                         elif self.check_class_methods and self.ref.loaded_mdt and "geometrytemplate" in self.ref.mdt_classes and not self.ref.is_known_mdt_property("geometrytemplate", method_name):
                             self.diagnostics.append(
@@ -4101,7 +4115,7 @@ class BF42Analyzer:
             if RE_END_REM.match(stripped):
                 if record_syntax_warnings:
                     self.diagnostics.append(
-                        Diagnostic("SYNTAX_UNEXPECTED_ENDREM", "ERROR", disp, line_no, "Unexpected 'endrem' without matching 'beginrem'.", abs_str, rfa_str, rfa_mem)
+                        Diagnostic("SYNTAX_UNEXPECTED_ENDREM", "INFO", disp, line_no, "Unexpected 'endrem' without matching 'beginrem' (harmless single-line no-op in BF1942.exe).", abs_str, rfa_str, rfa_mem)
                     )
                 continue
 
@@ -4138,7 +4152,7 @@ class BF42Analyzer:
             if RE_ELSEIF.match(stripped):
                 if not if_stack and record_syntax_warnings:
                     self.diagnostics.append(
-                        Diagnostic("SYNTAX_UNEXPECTED_ELSEIF", "ERROR", disp, line_no, "Unexpected 'elseif' without matching 'if'.", abs_str, rfa_str, rfa_mem)
+                        Diagnostic("SYNTAX_UNEXPECTED_ELSEIF", "WARN", disp, line_no, "Unexpected 'elseif' without matching 'if'.", abs_str, rfa_str, rfa_mem)
                     )
                 if active_block:
                     active_block.lines.append(raw_line)
@@ -4148,7 +4162,7 @@ class BF42Analyzer:
             if RE_ELSE.match(stripped):
                 if not if_stack and record_syntax_warnings:
                     self.diagnostics.append(
-                        Diagnostic("SYNTAX_UNEXPECTED_ELSE", "ERROR", disp, line_no, "Unexpected 'else' without matching 'if'.", abs_str, rfa_str, rfa_mem)
+                        Diagnostic("SYNTAX_UNEXPECTED_ELSE", "WARN", disp, line_no, "Unexpected 'else' without matching 'if'.", abs_str, rfa_str, rfa_mem)
                     )
                 if active_block:
                     active_block.lines.append(raw_line)
@@ -4160,7 +4174,7 @@ class BF42Analyzer:
                     if_stack.pop()
                 elif record_syntax_warnings:
                     self.diagnostics.append(
-                        Diagnostic("SYNTAX_UNEXPECTED_ENDIF", "ERROR", disp, line_no, "Unexpected 'endif' without matching 'if'.", abs_str, rfa_str, rfa_mem)
+                        Diagnostic("SYNTAX_UNEXPECTED_ENDIF", "INFO", disp, line_no, "Unexpected 'endif' without matching 'if' (harmless single-line no-op in BF1942.exe).", abs_str, rfa_str, rfa_mem)
                     )
                 if active_block:
                     active_block.lines.append(raw_line)
@@ -4364,22 +4378,9 @@ class BF42Analyzer:
                                 )
                             )
                         elif prop_status == "unknown":
-                            is_obsolete_flare = method_name in OBSOLETE_VANILLA_FLARE_PROPERTIES
+                            u_code, u_sev, u_msg = self.ref.classify_unknown_property("ObjectTemplate", method_orig, method_name)
                             self.diagnostics.append(
-                                Diagnostic(
-                                    "UNKNOWN_ENGINE_PROPERTY",
-                                    "INFO" if is_obsolete_flare else "WARN",
-                                    disp,
-                                    line_no,
-                                    (
-                                        f"Obsolete pre-release lens-flare property 'ObjectTemplate.{method_orig}' (copied by Battlecraft/vanilla SkyAndSun.con templates; ignored by BF1942.exe)."
-                                        if is_obsolete_flare
-                                        else f"Unknown property 'ObjectTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command — logs 'Unknown object or method!')."
-                                    ),
-                                    abs_str,
-                                    rfa_str,
-                                    rfa_mem,
-                                )
+                                Diagnostic(u_code, u_sev, disp, line_no, u_msg, abs_str, rfa_str, rfa_mem)
                             )
 
                     if method_name == "addtemplate" and len(args) >= 1:
@@ -4524,17 +4525,9 @@ class BF42Analyzer:
                                 )
                             )
                         elif prop_status == "unknown":
+                            u_code, u_sev, u_msg = self.ref.classify_unknown_property("GeometryTemplate", method_orig, method_name)
                             self.diagnostics.append(
-                                Diagnostic(
-                                    "UNKNOWN_ENGINE_PROPERTY",
-                                    "WARN",
-                                    disp,
-                                    line_no,
-                                    f"Unknown property 'GeometryTemplate.{method_orig}' is not registered in BF1942_r.exe (typo or removed command).",
-                                    abs_str,
-                                    rfa_str,
-                                    rfa_mem,
-                                )
+                                Diagnostic(u_code, u_sev, disp, line_no, u_msg, abs_str, rfa_str, rfa_mem)
                             )
 
                     if method_name in ("file", "setfile") and len(args) >= 1:
@@ -4779,7 +4772,13 @@ class BF42Analyzer:
                     Diagnostic("LEVEL_TEMPLATE_OVERRIDE", "INFO", disp, line_no, msg, abs_str, rfa_str, rfa_mem)
                 )
                 break
-            if prev_layer != layer:
+            if type_conflict and prev_layer != layer:
+                msg = (
+                    f"Duplicate {kind}.create '{display_name}' with conflicting type '{t_type}' "
+                    f"(already created as '{prev_type}' in {prev_layer} at {prev_disp}:{prev_line}) — "
+                    f"type mismatch across layers can break scripts, spawners, or child attachments expecting '{prev_type}'."
+                )
+            elif prev_layer != layer:
                 msg = (
                     f"Duplicate {kind}.create '{display_name}' (type '{t_type}') collides with existing {prev_layer} template "
                     f"({prev_type or 'unknown'} at {prev_disp}:{prev_line}) — BF1942_r.exe fails 'create' on existing names ('create fails.'); "

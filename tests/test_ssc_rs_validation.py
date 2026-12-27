@@ -112,6 +112,7 @@ class TestSscValidation(unittest.TestCase):
             self.assertEqual(by_code["SSC_MISSING_WAV"].severity, "WARN")
             self.assertIn("SSC_INVALID_RANDOM_PITCH", by_code)
             self.assertIn("SSC_UNEXPECTED_END_EFFECT", by_code)
+            self.assertEqual(by_code["SSC_UNEXPECTED_END_EFFECT"].severity, "INFO")
             self.assertIn("SSC_UNCLOSED_EFFECT", by_code)
             self.assertEqual(by_code["SSC_UNCLOSED_EFFECT"].line_no, 8)
             self.assertIn("SSC_INVALID_EFFECT_DEST", by_code)
@@ -330,6 +331,39 @@ class TestStrayConWavRateOverrideAndFindUsages(unittest.TestCase):
             self.assertTrue(all(d.severity == "INFO" for d in stray))
             self.assertEqual([d.line_no for d in stray], [6, 7, 8])
             self.assertIn("Missing space after 'rem'", stray[2].message)
+
+    def test_unexpected_endrem_endif_else_and_obsolete_bfv_property_codes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lvl = Path(tmp) / "MapSyntax"
+            lvl.mkdir(parents=True)
+            (lvl / "Init.con").write_text(
+                "\n".join(
+                    [
+                        "endRem",
+                        "endIf",
+                        "else",
+                        "elseIf v_x == 1",
+                        "ObjectTemplate.create SimpleObject TestObj",
+                        "ObjectTemplate.setBackFlareCount 2",
+                        "ObjectTemplate.addDevFire 1",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            vfs = bt.VFSIndex(level_dir=lvl)
+            an = bt.BF42Analyzer(vfs)
+            an.load_level()
+            by_code = {}
+            for d in an.diagnostics:
+                by_code.setdefault(d.code, []).append(d)
+            self.assertEqual(by_code["SYNTAX_UNEXPECTED_ENDREM"][0].severity, "INFO")
+            self.assertEqual(by_code["SYNTAX_UNEXPECTED_ENDIF"][0].severity, "INFO")
+            self.assertEqual(by_code["SYNTAX_UNEXPECTED_ELSE"][0].severity, "WARN")
+            self.assertEqual(by_code["SYNTAX_UNEXPECTED_ELSEIF"][0].severity, "WARN")
+            obs = by_code.get("OBSOLETE_ENGINE_PROPERTY", [])
+            self.assertEqual(len(obs), 2)
+            self.assertTrue(all(d.severity == "INFO" for d in obs))
 
     def test_wav_sample_rate_mismatch_in_mod_and_level(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

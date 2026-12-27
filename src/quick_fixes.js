@@ -235,7 +235,12 @@ function computeQuickFixes(ctx) {
         // --- .con / .inc fixes ---
         if (languageId === "bf1942") {
             if (code === "DUPLICATE_TEMPLATE_CREATE") {
-                const m = /^(\s*)(ObjectTemplate|GeometryTemplate)\.create\s+[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_-]*)(.*)$/i.exec(lineText);
+                // Only offer `.create -> .active` when types match (never on type-conflict ERRORs,
+                // where switching to `.active` would mutate the wrong template class).
+                const isTypeConflict = di.severity === 0 || /conflicting type/i.test(msg);
+                const m = !isTypeConflict
+                    ? /^(\s*)(ObjectTemplate|GeometryTemplate)\.create\s+[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_-]*)(.*)$/i.exec(lineText)
+                    : null;
                 if (m) {
                     const cls = m[2];
                     const activeCmd = cls.toLowerCase() === "objecttemplate" ? "ObjectTemplate.active" : "GeometryTemplate.setActive";

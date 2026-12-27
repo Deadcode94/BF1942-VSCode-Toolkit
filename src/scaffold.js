@@ -481,6 +481,7 @@ function makeVehicleFiles(name, subtype, addons) {
     if (isOverride) {
         const objLines = [
             `rem *** Level Override for ${name} ***`,
+            "rem Run this script AFTER Objects.rfa loads (e.g. from Conquest.con or cullRadius.con, not Init.con).",
             `ObjectTemplate.active ${name}`,
             "ObjectTemplate.hitpoints 120",
             "ObjectTemplate.maxhitpoints 120",

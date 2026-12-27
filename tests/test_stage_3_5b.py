@@ -369,12 +369,15 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertEqual(len(vec3), 1)
             self.assertIn("water.deepColor", vec3[0].message)
 
-            # 2. One-way set-prefix & unknown engine properties
+            # 2. One-way set-prefix, unknown engine properties, and obsolete pre-release flare properties
             unk = by_code.get("UNKNOWN_ENGINE_PROPERTY", [])
             unk_msgs = "\n".join(d.message for d in unk)
             self.assertIn("objecttemplate.setstartoneffects", unk_msgs.lower())
             self.assertIn("ObjectTemplate.setHitpointss", unk_msgs)
-            self.assertIn("ObjectTemplate.setBackFlareCount", unk_msgs)
+            obs = by_code.get("OBSOLETE_ENGINE_PROPERTY", [])
+            self.assertEqual(len(obs), 1)
+            self.assertEqual(obs[0].severity, "INFO")
+            self.assertIn("ObjectTemplate.setBackFlareCount", obs[0].message)
 
             # 3. Wrong-type triggerRadius flagged ONLY on SimpleObject, NOT AreaObject
             mm = by_code.get("PROPERTY_TYPE_MISMATCH", [])
@@ -703,10 +706,9 @@ class TestEngineGroundedValidationUpgrades(unittest.TestCase):
             self.assertEqual(cl_by_hint["vanilla_tex"][0].severity, "INFO")
             self.assertEqual(cl_by_hint["custom_tex"][0].severity, "WARN")
             self.assertEqual(cl_by_hint["vanilla_mesh"][0].severity, "WARN")
-            # Obsolete SkyAndSun flare props -> INFO; real typo ObjectTemplate.fakePropXYZ -> WARN (no duplicate UNKNOWN_CLASS_METHOD)
-            unk_eng = by_code["UNKNOWN_ENGINE_PROPERTY"]
-            flare_info = [d for d in unk_eng if d.severity == "INFO"]
-            real_warn = [d for d in unk_eng if d.severity == "WARN"]
+            # Obsolete SkyAndSun flare props -> OBSOLETE_ENGINE_PROPERTY (INFO); real typo ObjectTemplate.fakePropXYZ -> UNKNOWN_ENGINE_PROPERTY (WARN)
+            flare_info = [d for d in by_code.get("OBSOLETE_ENGINE_PROPERTY", []) if d.severity == "INFO"]
+            real_warn = [d for d in by_code.get("UNKNOWN_ENGINE_PROPERTY", []) if d.severity == "WARN"]
             self.assertEqual(len(flare_info), 2)
             self.assertEqual(len(real_warn), 1)
             self.assertIn("fakePropXYZ", real_warn[0].message)
