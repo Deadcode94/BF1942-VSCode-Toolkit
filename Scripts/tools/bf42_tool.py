@@ -48,7 +48,7 @@ from rfa_bridge import (  # noqa: E402
 )
 
 
-CACHE_SCHEMA_VERSION = 13
+CACHE_SCHEMA_VERSION = 14
 
 # Expected PCM sample rates for BF1942's three audio quality tier folders (verified in BF1942_r.exe)
 WAV_TIER_SAMPLE_RATES: Dict[str, int] = {
@@ -108,7 +108,7 @@ def _read_wav_sample_rate_file(path: Path) -> Optional[int]:
     except OSError:
         return None
     return None
-FILE_PARSE_CACHE_VERSION = 6
+FILE_PARSE_CACHE_VERSION = 7
 
 _SM_COL_MAGIC = b"\xfa\xc2\x97\xeb\x05\x00\x00\x00"
 
@@ -2895,9 +2895,9 @@ class BF42Analyzer:
         _SSC_VALID_ENVELOPES = self.ref.ssc_valid_envelopes
         _SSC_VALID_TRIGGERS = self.ref.ssc_valid_triggers
         _SSC_VALID_STOPS = self.ref.ssc_valid_stops
-        # All 22 patch-requiring commands registered in BF1942_r.exe FUN_0091485b / FUN_00914a50
+        # All 22 patch-requiring commands registered in BF1942-henk.exe FUN_007fde70 / FUN_007fe0d0
         _SSC_PATCH_COMMANDS = frozenset({
-            "load", "stream", "stereo", "loop", "volume", "pitch", "mindistance",
+            "load", "stream", "stereo", "loop", "volume", "pan", "mindistance",
             "priority", "trigger", "randomstartpitch", "begineffect", "endeffect",
             "controlsource", "controldestination", "envelope", "param",
             "paramcontroller", "randomplay", "relativeposition", "doppleroff",
@@ -2907,6 +2907,8 @@ class BF42Analyzer:
         stripped = self._strip_c_comments_preserve_lines(raw_text)
         effect_stack: List[int] = []
         current_template_level: str = ""
+        in_map_block = False
+        in_skip_block = False
         seen_patch = False
         seen_include = False
         has_new_patch = False
@@ -2941,6 +2943,26 @@ class BF42Analyzer:
             if not parts:
                 continue
             kw_low = parts[0].lower()
+
+            # Stage 1 (FUN_0090ce7b): beginSkip / endSkip block comments
+            if kw_low == "endskip":
+                in_skip_block = False
+                continue
+            if in_skip_block:
+                continue
+            if kw_low == "beginskip":
+                in_skip_block = True
+                continue
+
+            # Stage 3 (FUN_0090e688): #beginMap <Name> ... #endMap enum declarations
+            if kw_low == "#endmap":
+                in_map_block = False
+                continue
+            if in_map_block:
+                continue
+            if kw_low == "#beginmap":
+                in_map_block = True
+                continue
 
             if kw_low.startswith("#"):
                 if kw_low not in _SSC_DIRECTIVES:

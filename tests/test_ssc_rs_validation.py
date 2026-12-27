@@ -159,17 +159,38 @@ class TestSscValidation(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            # Real BF1942 pattern (Heartbeats.ssc): #beginMap + beginSkip before newPatch -> zero errors
+            map_ssc = root / "Objects" / "Heartbeats.ssc"
+            map_ssc.write_text(
+                "\n".join(
+                    [
+                        "#beginMap HeartBeat",
+                        "    Pitch",
+                        "    Volume",
+                        "#endMap",
+                        "beginSkip",
+                        "    volume 0.5",
+                        "endSkip",
+                        "newPatch",
+                        "load @ROOT/Sound/@RTD/Test.wav",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
             vfs = _make_base_vfs(root)
             an = bt.BF42Analyzer(vfs)
-            an.load_standalone_files([bad_ssc, frag_ssc])
+            an.load_standalone_files([bad_ssc, frag_ssc, map_ssc])
 
             bad_diags = [d for d in an.diagnostics if d.file_path.lower().endswith("badprepatch.ssc")]
             frag_diags = [d for d in an.diagnostics if d.file_path.lower().endswith("distancefrag.ssc")]
+            map_diags = [d for d in an.diagnostics if d.file_path.lower().endswith("heartbeats.ssc")]
             self.assertEqual(len(bad_diags), 1)
             self.assertEqual(bad_diags[0].code, "SSC_COMMAND_BEFORE_PATCH")
             self.assertEqual(bad_diags[0].severity, "ERROR")
             self.assertEqual(bad_diags[0].line_no, 2)
             self.assertEqual([], frag_diags)
+            self.assertEqual([], map_diags)
 
 
 class TestRsValidation(unittest.TestCase):
