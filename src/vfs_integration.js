@@ -447,6 +447,87 @@ function loadLocalPathsFallback(extensionPath) {
     }
 }
 
+const rfaVirtualRoots = new Map(); // "<layer>/<rfabase>" (lowercased) -> { layer, rfaBase, rfaPath }
+
+function registerRfaVirtualRoot(displayLayer, rfaPath) {
+    if (!rfaPath) return;
+    const resolved = path.resolve(String(rfaPath));
+    const rfaBase = path.basename(resolved);
+    let layer = String(displayLayer || "").trim();
+    if (!layer) {
+        const info = detectModFromRfaPath(resolved);
+        layer = info
+            ? (info.isLevelRfa ? "LEVEL" : (info.modName.toLowerCase() === "bf1942" ? "BF1942" : `MOD:${info.modName}`))
+            : "RFA";
+    }
+    rfaVirtualRoots.set(`${layer}/${rfaBase}`.toLowerCase(), { layer, rfaBase, rfaPath: resolved });
+}
+
+/**
+ * Parse the path portion of a bf1942-rfa:// URI:
+ *   "/"                                 -> { depth: 0 }
+ *   "/BF1942"                           -> { depth: 1, layer: "BF1942" }
+ *   "/BF1942/Objects.rfa"               -> { depth: 2, layer: "BF1942", rfaBase: "Objects.rfa", memberPath: "" }
+ *   "/BF1942/Objects.rfa/a/b/📦 f.con"  -> { depth: 5, layer: "BF1942", rfaBase: "Objects.rfa", memberPath: "a/b/f.con" }
+ */
+function parseRfaUriPath(uriPath) {
+    const clean = String(uriPath || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!clean) return { depth: 0, layer: "", rfaBase: "", memberPath: "" };
+    const segs = clean.split("/").filter(Boolean);
+    if (segs.length === 1) {
+        return { depth: 1, layer: segs[0], rfaBase: "", memberPath: "" };
+    }
+    const layer = segs[0];
+    const rfaBase = segs[1];
+    if (segs.length === 2) {
+        return { depth: 2, layer, rfaBase, memberPath: "" };
+    }
+    const memberSegs = segs.slice(2);
+    // Strip our visual "📦 " prefix if present on the leaf segment
+    memberSegs[memberSegs.length - 1] = memberSegs[memberSegs.length - 1].replace(/^📦\s*/, "");
+    return {
+        depth: segs.length,
+        layer,
+        rfaBase,
+        memberPath: memberSegs.join("/")
+    };
+}
+
+/**
+ * List immediate child directories and files under `dirPrefix` from a Map<lowerPath, rawPath>.
+ * Returns sorted [name, isDir] pairs (directories first, then files, case-insensitive).
+ */
+function listRfaDirectoryFromMembers(membersMap, dirPrefix) {
+    if (!membersMap || typeof membersMap.entries !== "function") return [];
+    const prefLow = String(dirPrefix || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase();
+    const prefSlash = prefLow ? `${prefLow}/` : "";
+    const dirs = new Map();
+    const files = new Map();
+
+    for (const [normLow, rawPath] of membersMap.entries()) {
+        if (prefSlash && !normLow.startsWith(prefSlash)) continue;
+        const rawClean = String(rawPath || normLow).replace(/\\/g, "/").replace(/^\/+/, "");
+        const rest = prefSlash ? rawClean.slice(prefSlash.length) : rawClean;
+        if (!rest) continue;
+        const slashIdx = rest.indexOf("/");
+        if (slashIdx >= 0) {
+            const dirName = rest.slice(0, slashIdx);
+            const key = dirName.toLowerCase();
+            if (dirName && !dirs.has(key)) dirs.set(key, dirName);
+        } else {
+            const key = rest.toLowerCase();
+            if (!files.has(key)) files.set(key, rest);
+        }
+    }
+
+    const sortedDirs = [...dirs.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    const sortedFiles = [...files.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    return [
+        ...sortedDirs.map((name) => [name, true]),
+        ...sortedFiles.map((name) => [name, false])
+    ];
+}
+
 /**
  * Encode a .rfa archive + internal member into a bf1942-rfa:// URI string whose path ends in the member filename
  * so VS Code assigns the right BF1942 language mode (.con/.ssc/.rs) automatically.
@@ -462,6 +543,7 @@ function buildRfaUriComponents(rfaPath, rfaMember, layer) {
             ? "LEVEL"
             : (rfaInfo.modName.toLowerCase() === "bf1942" ? "BF1942" : `MOD:${rfaInfo.modName}`);
     }
+    if (resolvedRfa) registerRfaVirtualRoot(displayLayer, resolvedRfa);
     const memberDir = path.posix.dirname(cleanMember);
     const memberBase = path.posix.basename(cleanMember);
     const taggedMember = memberDir && memberDir !== "."
@@ -495,6 +577,52 @@ function parseRfaUriQuery(queryString) {
     const rfaPath = params.get("rfa") || "";
     const rfaMember = params.get("member") || "";
     const layer = params.get("layer") || "";
+    if (rfaPath) registerRfaVirtualRoot(layer, rfaPath);
+    if (!rfaPath || !rfaMember) return null;
+    return { rfaPath, rfaMember, layer };
+}
+
+/**
+ * Parse a bf1942-rfa:// vscode.Uri (supports both standard ?rfa=...&member=... URIs
+ * and breadcrumb-derived URIs whose path changed to a sibling file without updating query).
+ */
+function parseRfaUri(uri) {
+    if (!uri) return null;
+    if (typeof uri === "string") return parseRfaUriQuery(uri);
+    const params = new URLSearchParams(String(uri.query || ""));
+    const qRfa = params.get("rfa") || "";
+    const qMember = params.get("member") || "";
+    const qLayer = params.get("layer") || "";
+    const pathInfo = parseRfaUriPath(uri.path || "");
+
+    if (qRfa) registerRfaVirtualRoot(qLayer || pathInfo.layer, qRfa);
+
+    let rfaPath = qRfa;
+    let layer = qLayer || pathInfo.layer || "";
+    if (!rfaPath && pathInfo.layer && pathInfo.rfaBase) {
+        const hit = rfaVirtualRoots.get(`${pathInfo.layer}/${pathInfo.rfaBase}`.toLowerCase());
+        if (hit) {
+            rfaPath = hit.rfaPath;
+            layer = hit.layer;
+        } else {
+            const wantBase = pathInfo.rfaBase.toLowerCase();
+            for (const entry of rfaVirtualRoots.values()) {
+                if (entry.rfaBase.toLowerCase() === wantBase) {
+                    rfaPath = entry.rfaPath;
+                    layer = entry.layer;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Prefer uri.path's member when VS Code breadcrumbs navigated to a sibling file
+    let rfaMember = qMember;
+    if (pathInfo.memberPath) {
+        if (!qMember || qMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase() !== pathInfo.memberPath.toLowerCase()) {
+            rfaMember = pathInfo.memberPath;
+        }
+    }
     if (!rfaPath || !rfaMember) return null;
     return { rfaPath, rfaMember, layer };
 }
@@ -3134,7 +3262,7 @@ function createVfsController(vscode, context) {
         const openRfaUriMap = new Map();
         for (const td of (vscode.workspace.textDocuments || [])) {
             if (!td || !td.uri || td.uri.scheme !== RFA_URI_SCHEME) continue;
-            const parsed = parseRfaUriQuery(td.uri.query);
+            const parsed = parseRfaUri(td.uri);
             if (!parsed || !parsed.rfaPath || !parsed.rfaMember) continue;
             const rk = `${path.resolve(parsed.rfaPath).toLowerCase()}::${parsed.rfaMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`;
             openRfaUriMap.set(rk, td.uri);
@@ -3270,7 +3398,7 @@ function createVfsController(vscode, context) {
                 const probe = uri.scheme === "file"
                     ? { abs_path: uri.fsPath }
                     : (uri.scheme === RFA_URI_SCHEME ? (() => {
-                        const p = parseRfaUriQuery(uri.query) || {};
+                        const p = parseRfaUri(uri) || {};
                         return { rfa_path: p.rfaPath || "", rfa_member: p.rfaMember || "" };
                     })() : {});
                 if (!diagnosticMatchesLevelScope(probe, state.problemsScope)) {
@@ -3362,7 +3490,7 @@ function createVfsController(vscode, context) {
             if (activeDoc.uri.scheme === "file") {
                 resolved = { kind: "file", label: path.basename(activeDoc.uri.fsPath), absPath: activeDoc.uri.fsPath };
             } else if (activeDoc.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(activeDoc.uri.query);
+                const parsed = parseRfaUri(activeDoc.uri);
                 if (parsed && parsed.rfaPath && parsed.rfaMember) {
                     resolved = {
                         kind: "file",
@@ -3708,7 +3836,7 @@ function createVfsController(vscode, context) {
             if (activeDoc.uri.scheme === "file") {
                 resolved = { kind: "file", label: path.basename(activeDoc.uri.fsPath), absPath: activeDoc.uri.fsPath };
             } else if (activeDoc.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(activeDoc.uri.query);
+                const parsed = parseRfaUri(activeDoc.uri);
                 if (parsed && parsed.rfaPath && parsed.rfaMember) {
                     resolved = {
                         kind: "file",
@@ -3883,7 +4011,7 @@ function createVfsController(vscode, context) {
 
         // If user invokes "Check Level" while focused on a bf1942-rfa:// tab, derive its mod/level/member stack
         if (!explicitLevelRfa && !explicitLevelName && doc && doc.uri.scheme === RFA_URI_SCHEME) {
-            const parsedDoc = parseRfaUriQuery(doc.uri.query);
+            const parsedDoc = parseRfaUri(doc.uri);
             if (parsedDoc && parsedDoc.rfaPath) {
                 const rfaInfo = detectModFromRfaPath(parsedDoc.rfaPath);
                 if (rfaInfo) {
@@ -6850,7 +6978,7 @@ function createVfsController(vscode, context) {
         if (doc.uri.scheme === RFA_URI_SCHEME) {
             const cfg = getEffectiveConfig();
             if (!cfg.gameInstallPath) return;
-            const parsed = parseRfaUriQuery(doc.uri.query);
+            const parsed = parseRfaUri(doc.uri);
             if (!parsed || !parsed.rfaPath) return;
             const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
             if (!rfaInfo) return;
@@ -7339,49 +7467,161 @@ function createVfsController(vscode, context) {
         }
     }
 
+    function lookupRfaPathForVirtualPath(pathInfo, queryRfa) {
+        if (queryRfa && fs.existsSync(queryRfa)) {
+            registerRfaVirtualRoot(pathInfo.layer, queryRfa);
+            return path.resolve(queryRfa);
+        }
+        // Seed registry from indexed symbol table RFAs if available
+        if (state.symbols && Array.isArray(state.symbols.rfaTable)) {
+            for (const p of state.symbols.rfaTable) {
+                if (p) registerRfaVirtualRoot("", p);
+            }
+        }
+        if (pathInfo.layer && pathInfo.rfaBase) {
+            const direct = rfaVirtualRoots.get(`${pathInfo.layer}/${pathInfo.rfaBase}`.toLowerCase());
+            if (direct && fs.existsSync(direct.rfaPath)) return direct.rfaPath;
+            const wantBase = pathInfo.rfaBase.toLowerCase();
+            for (const entry of rfaVirtualRoots.values()) {
+                if (entry.rfaBase.toLowerCase() === wantBase && fs.existsSync(entry.rfaPath)) {
+                    return entry.rfaPath;
+                }
+            }
+        }
+        return "";
+    }
+
+    async function resolveRfaFsEntry(uri) {
+        const pathInfo = parseRfaUriPath(uri.path || "");
+        const params = new URLSearchParams(String(uri.query || ""));
+        const qRfa = params.get("rfa") || "";
+        const qMember = params.get("member") || "";
+        const qLayer = params.get("layer") || "";
+        if (qRfa) registerRfaVirtualRoot(qLayer || pathInfo.layer, qRfa);
+
+        if (pathInfo.depth <= 1) {
+            return { kind: "virtualDir", pathInfo };
+        }
+
+        const rfaPath = lookupRfaPathForVirtualPath(pathInfo, qRfa);
+        if (!rfaPath || !fs.existsSync(rfaPath)) {
+            return null;
+        }
+        let st;
+        try {
+            st = fs.statSync(rfaPath);
+        } catch (_err) {
+            return null;
+        }
+        const ctime = st.ctimeMs || 0;
+        const mtime = st.mtimeMs || 0;
+
+        if (pathInfo.depth === 2 || !pathInfo.memberPath) {
+            return { kind: "dir", rfaPath, dirPrefix: "", ctime, mtime };
+        }
+
+        const memberClean = pathInfo.memberPath.replace(/\\/g, "/").replace(/^\/+/, "");
+        const memberLow = memberClean.toLowerCase();
+
+        // Fast path: exact match with query's ?member=... (avoids rfa-list when simply opening a known file)
+        if (qMember && qMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase() === memberLow) {
+            return { kind: "file", rfaPath, rfaMember: qMember, layer: qLayer || pathInfo.layer, ctime, mtime };
+        }
+
+        // Breadcrumb navigation (directory or sibling file): consult cached RFA member index
+        const members = await getRfaMemberIndex(rfaPath);
+        if (members) {
+            const exact = members.get(memberLow);
+            if (exact) {
+                return { kind: "file", rfaPath, rfaMember: exact, layer: qLayer || pathInfo.layer, ctime, mtime };
+            }
+            const prefixSlash = `${memberLow}/`;
+            for (const key of members.keys()) {
+                if (key.startsWith(prefixSlash)) {
+                    return { kind: "dir", rfaPath, dirPrefix: memberClean, ctime, mtime };
+                }
+            }
+        }
+        return null;
+    }
+
     const rfaFileSystemProvider = {
         onDidChangeFile: rfaChangeEmitter.event,
         watch() {
             return new vscode.Disposable(() => {});
         },
         async stat(uri) {
-            const parsed = parseRfaUriQuery(uri.query);
-            if (!parsed) {
+            const entry = await resolveRfaFsEntry(uri);
+            if (!entry) {
                 throw vscode.FileSystemError.FileNotFound(uri);
             }
-            let ctime = 0;
-            let mtime = 0;
-            try {
-                const st = fs.statSync(parsed.rfaPath);
-                ctime = st.ctimeMs || 0;
-                mtime = st.mtimeMs || 0;
-            } catch (_err) {
-                throw vscode.FileSystemError.FileNotFound(uri);
+            const readonlyPerm = vscode.FilePermission ? vscode.FilePermission.Readonly : 1;
+            if (entry.kind === "virtualDir" || entry.kind === "dir") {
+                return {
+                    type: vscode.FileType.Directory,
+                    ctime: entry.ctime || 0,
+                    mtime: entry.mtime || 0,
+                    size: 0,
+                    permissions: readonlyPerm
+                };
             }
-            const bytes = await readRfaMemberBytes(parsed);
+            const bytes = await readRfaMemberBytes(entry);
             return {
                 type: vscode.FileType.File,
-                ctime,
-                mtime,
+                ctime: entry.ctime,
+                mtime: entry.mtime,
                 size: bytes.byteLength,
-                permissions: vscode.FilePermission ? vscode.FilePermission.Readonly : 1
+                permissions: readonlyPerm
             };
         },
-        readDirectory() {
-            return [];
+        async readDirectory(uri) {
+            const entry = await resolveRfaFsEntry(uri);
+            if (!entry) return [];
+            if (entry.kind === "virtualDir") {
+                if (state.symbols && Array.isArray(state.symbols.rfaTable)) {
+                    for (const p of state.symbols.rfaTable) {
+                        if (p) registerRfaVirtualRoot("", p);
+                    }
+                }
+                if (entry.pathInfo.depth === 0) {
+                    const layers = new Map();
+                    for (const v of rfaVirtualRoots.values()) {
+                        const lk = v.layer.toLowerCase();
+                        if (!layers.has(lk)) layers.set(lk, v.layer);
+                    }
+                    return [...layers.values()]
+                        .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
+                        .map((name) => [name, vscode.FileType.Directory]);
+                }
+                const wantLayer = entry.pathInfo.layer.toLowerCase();
+                const rfas = new Map();
+                for (const v of rfaVirtualRoots.values()) {
+                    if (v.layer.toLowerCase() === wantLayer) {
+                        const bk = v.rfaBase.toLowerCase();
+                        if (!rfas.has(bk)) rfas.set(bk, v.rfaBase);
+                    }
+                }
+                return [...rfas.values()]
+                    .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
+                    .map((name) => [name, vscode.FileType.Directory]);
+            }
+            if (entry.kind !== "dir") return [];
+            const members = await getRfaMemberIndex(entry.rfaPath);
+            if (!members) return [];
+            return listRfaDirectoryFromMembers(members, entry.dirPrefix).map(([name, isDir]) => [
+                name,
+                isDir ? vscode.FileType.Directory : vscode.FileType.File
+            ]);
         },
         createDirectory() {
             throw vscode.FileSystemError.NoPermissions("BF1942 RFA archives are read-only.");
         },
         async readFile(uri) {
-            const parsed = parseRfaUriQuery(uri.query);
-            if (!parsed) {
+            const entry = await resolveRfaFsEntry(uri);
+            if (!entry || entry.kind !== "file") {
                 throw vscode.FileSystemError.FileNotFound(uri);
             }
-            if (!fs.existsSync(parsed.rfaPath)) {
-                throw vscode.FileSystemError.FileNotFound(uri);
-            }
-            return await readRfaMemberBytes(parsed);
+            return await readRfaMemberBytes(entry);
         },
         writeFile() {
             throw vscode.FileSystemError.NoPermissions("BF1942 RFA archives are read-only.");
@@ -7467,7 +7707,7 @@ function createVfsController(vscode, context) {
     function buildDocTargetKey(doc) {
         if (!doc || !doc.uri) return null;
         if (doc.uri.scheme === RFA_URI_SCHEME) {
-            const parsed = parseRfaUriQuery(doc.uri.query);
+            const parsed = parseRfaUri(doc.uri);
             if (!parsed || !parsed.rfaPath || !parsed.rfaMember) return null;
             const rfaTable = (state.symbols && Array.isArray(state.symbols.rfa_table)) ? state.symbols.rfa_table : [];
             const wantedRfa = path.resolve(parsed.rfaPath).toLowerCase();
@@ -7517,7 +7757,7 @@ function createVfsController(vscode, context) {
 
         // Distinguish engine auto-loaded Objects/ scripts vs unreferenced files inside the indexed level
         const normPath = doc.uri.scheme === RFA_URI_SCHEME
-            ? String((parseRfaUriQuery(doc.uri.query) || {}).rfaMember || "").replace(/\\/g, "/").toLowerCase()
+            ? String((parseRfaUri(doc.uri) || {}).rfaMember || "").replace(/\\/g, "/").toLowerCase()
             : path.resolve(doc.uri.fsPath).replace(/\\/g, "/").toLowerCase();
         const ext = path.extname(normPath).toLowerCase();
 
@@ -7527,7 +7767,7 @@ function createVfsController(vscode, context) {
             const lvlPrefix = path.resolve(state.currentLevelDir).replace(/\\/g, "/").toLowerCase() + "/";
             if (normPath.startsWith(lvlPrefix)) insideCurrentLevel = true;
         } else if (doc.uri.scheme === RFA_URI_SCHEME && state.currentLevelName) {
-            const parsed = parseRfaUriQuery(doc.uri.query);
+            const parsed = parseRfaUri(doc.uri);
             if (parsed && parsed.rfaPath) {
                 const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
                 if (rfaInfo && rfaInfo.isLevelRfa &&
@@ -7614,7 +7854,7 @@ function createVfsController(vscode, context) {
         onDidChangeFileDecorations: rfaDecoEmitter.event,
         provideFileDecoration(uri) {
             if (!uri || uri.scheme !== RFA_URI_SCHEME) return undefined;
-            const parsed = parseRfaUriQuery(uri.query);
+            const parsed = parseRfaUri(uri);
             const archiveName = parsed && parsed.rfaPath ? path.basename(parsed.rfaPath) : "archive.rfa";
             const layerLabel = parsed && parsed.layer ? ` (${parsed.layer})` : "";
             // Let VS Code's native red/yellow diagnostic colors take precedence when this packed file has errors/warnings
@@ -7798,7 +8038,7 @@ function createVfsController(vscode, context) {
             return;
         }
         if (doc.uri.scheme === RFA_URI_SCHEME) {
-            const parsed = parseRfaUriQuery(doc.uri.query);
+            const parsed = parseRfaUri(doc.uri);
             if (!parsed || !parsed.rfaPath) return;
             const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
             const normMem = String(parsed.rfaMember || "").replace(/\\/g, "/").replace(/^\/+/, "");
@@ -8973,7 +9213,7 @@ function createVfsController(vscode, context) {
                 curLvl = det.levelName;
             }
         } else if (document.uri.scheme === RFA_URI_SCHEME) {
-            const parsed = parseRfaUriQuery(document.uri.query);
+            const parsed = parseRfaUri(document.uri);
             if (parsed) {
                 curPath = parsed.rfaMember || "";
                 sscTitle = path.posix.basename(curPath.replace(/\\/g, "/")) || sscTitle;
@@ -9264,7 +9504,7 @@ function createVfsController(vscode, context) {
         async ensureSymbolsForDocument(document, token) {
             if (!document) return;
             if (document.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(document.uri.query);
+                const parsed = parseRfaUri(document.uri);
                 const rfaInfo = parsed && parsed.rfaPath ? detectModFromRfaPath(parsed.rfaPath) : null;
                 if (rfaInfo) {
                     const baseLevelName = rfaInfo.isLevelRfa ? stripRfaPatchSuffix(parsed.rfaPath) : "";
@@ -9312,7 +9552,7 @@ function createVfsController(vscode, context) {
             const hit = findExternalSymbolLocations(state.symbols, lineText, charIndex);
             if (!hit) return [];
             const curFs = (currentDoc && currentDoc.uri.scheme === "file") ? path.resolve(currentDoc.uri.fsPath).toLowerCase() : "";
-            const curRfa = (currentDoc && currentDoc.uri.scheme === RFA_URI_SCHEME) ? parseRfaUriQuery(currentDoc.uri.query) : null;
+            const curRfa = (currentDoc && currentDoc.uri.scheme === RFA_URI_SCHEME) ? parseRfaUri(currentDoc.uri) : null;
             const curLine = currentDoc ? (currentDoc._cursorLine || -1) : -1;
 
             const curRfaPathNorm = (curRfa && curRfa.rfaPath) ? path.resolve(curRfa.rfaPath).toLowerCase() : "";
@@ -9673,7 +9913,7 @@ function createVfsController(vscode, context) {
                     curLvl = det.levelName;
                 }
             } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(document.uri.query);
+                const parsed = parseRfaUri(document.uri);
                 if (parsed) {
                     curPath = parsed.rfaMember;
                     if (parsed.rfaPath) {
@@ -9742,7 +9982,7 @@ function createVfsController(vscode, context) {
             const cfg = getEffectiveConfig();
             let curLvl = state.currentLevelName || "";
             if (document && document.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(document.uri.query);
+                const parsed = parseRfaUri(document.uri);
                 if (parsed && parsed.rfaPath) {
                     const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
                     if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
@@ -9853,7 +10093,7 @@ function createVfsController(vscode, context) {
                 const det = detectLevelRoot(document.uri.fsPath);
                 if (det) curLvl = det.levelName;
             } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(document.uri.query);
+                const parsed = parseRfaUri(document.uri);
                 if (parsed && parsed.rfaPath) {
                     const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
                     if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
@@ -9985,7 +10225,7 @@ function createVfsController(vscode, context) {
                     curLvlDir = det.levelDir;
                 }
             } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(document.uri.query);
+                const parsed = parseRfaUri(document.uri);
                 if (parsed && parsed.rfaPath) {
                     const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
                     if (rfaInfo && rfaInfo.isLevelRfa) {
@@ -10094,7 +10334,7 @@ function createVfsController(vscode, context) {
                 const det = detectLevelRoot(document.uri.fsPath);
                 if (det) curLvl = det.levelName;
             } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(document.uri.query);
+                const parsed = parseRfaUri(document.uri);
                 if (parsed && parsed.rfaPath) {
                     const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
                     if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
@@ -10208,7 +10448,7 @@ function createVfsController(vscode, context) {
                     curLvl = det.levelName;
                 }
             } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(document.uri.query);
+                const parsed = parseRfaUri(document.uri);
                 if (parsed) {
                     curPath = parsed.rfaMember;
                     if (parsed.rfaPath) {
@@ -10251,7 +10491,7 @@ function createVfsController(vscode, context) {
                 const det = detectLevelRoot(document.uri.fsPath);
                 if (det) curLvl = det.levelName;
             } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(document.uri.query);
+                const parsed = parseRfaUri(document.uri);
                 if (parsed && parsed.rfaPath) {
                     const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
                     if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
@@ -10321,7 +10561,7 @@ function createVfsController(vscode, context) {
                 const det = detectLevelRoot(document.uri.fsPath);
                 if (det) curLvl = det.levelName;
             } else if (document && document.uri.scheme === RFA_URI_SCHEME) {
-                const parsed = parseRfaUriQuery(document.uri.query);
+                const parsed = parseRfaUri(document.uri);
                 if (parsed && parsed.rfaPath) {
                     const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
                     if (rfaInfo && rfaInfo.isLevelRfa) curLvl = stripRfaPatchSuffix(parsed.rfaPath);
@@ -10384,7 +10624,7 @@ function createVfsController(vscode, context) {
                 const det = detectLevelRoot(curPath);
                 if (det) lvlDir = det.levelDir;
             } else if (document.uri.scheme === RFA_URI_SCHEME) {
-                parsedRfa = parseRfaUriQuery(document.uri.query);
+                parsedRfa = parseRfaUri(document.uri);
                 if (parsedRfa) curPath = parsedRfa.rfaMember;
                 lvlDir = null;
             }
@@ -10521,6 +10761,9 @@ module.exports = {
     buildRfaUriComponents,
     stripRfaPatchSuffix,
     parseRfaUriQuery,
+    parseRfaUri,
+    parseRfaUriPath,
+    listRfaDirectoryFromMembers,
     findRfaMarkdownLinks,
     unpackSymbolLocation,
     buildLocalFolderSymbolsOverlay,

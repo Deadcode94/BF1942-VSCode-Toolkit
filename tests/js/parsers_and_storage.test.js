@@ -778,3 +778,71 @@ describe("vfs_integration.js — Local Folder Symbols Overlay (Unreferenced Enti
         }
     });
 });
+
+describe("vfs_integration.js — RFA Virtual Breadcrumbs & Directory Listing", () => {
+    const {
+        buildRfaUriComponents,
+        parseRfaUriPath,
+        parseRfaUri,
+        listRfaDirectoryFromMembers
+    } = require("../../src/vfs_integration");
+
+    it("parses bf1942-rfa:// paths and resolves sibling breadcrumb URIs even without query strings", () => {
+        const fakeRfa = path.join("C:", "Games", "BF1942", "Mods", "bf1942", "Archives", "Objects.rfa");
+        const built = buildRfaUriComponents(fakeRfa, "objects/vehicles/land/willy/Objects.con", "BF1942");
+
+        const pFile = parseRfaUriPath(built.path);
+        assert.equal(pFile.layer, "BF1942");
+        assert.equal(pFile.rfaBase, "Objects.rfa");
+        assert.equal(pFile.memberPath, "objects/vehicles/land/willy/Objects.con");
+
+        const pDir = parseRfaUriPath("/BF1942/Objects.rfa/objects/vehicles/land/willy");
+        assert.equal(pDir.memberPath, "objects/vehicles/land/willy");
+
+        // Breadcrumb sibling URI with NO query string
+        const siblingNoQuery = parseRfaUri({
+            scheme: "bf1942-rfa",
+            path: "/BF1942/Objects.rfa/objects/vehicles/land/willy/Physics.con",
+            query: ""
+        });
+        assert.ok(siblingNoQuery);
+        assert.equal(siblingNoQuery.rfaPath, path.resolve(fakeRfa));
+        assert.equal(siblingNoQuery.rfaMember, "objects/vehicles/land/willy/Physics.con");
+
+        // Breadcrumb sibling URI carrying parent's STALE query string must prefer uri.path's member
+        const siblingStaleQuery = parseRfaUri({
+            scheme: "bf1942-rfa",
+            path: "/BF1942/Objects.rfa/objects/vehicles/land/willy/Geometries.con",
+            query: built.query
+        });
+        assert.ok(siblingStaleQuery);
+        assert.equal(siblingStaleQuery.rfaMember, "objects/vehicles/land/willy/Geometries.con");
+    });
+
+    it("lists immediate child directories and files from an RFA member index (dirs first)", () => {
+        const members = new Map([
+            ["objects/vehicles/land/willy/objects.con", "Objects/Vehicles/Land/Willy/Objects.con"],
+            ["objects/vehicles/land/willy/physics.con", "Objects/Vehicles/Land/Willy/Physics.con"],
+            ["objects/vehicles/land/willy/ai/objects.con", "Objects/Vehicles/Land/Willy/AI/Objects.con"],
+            ["objects/vehicles/land/willy/sounds/engine.ssc", "Objects/Vehicles/Land/Willy/Sounds/Engine.ssc"],
+            ["objects/vehicles/land/kubelwagen/objects.con", "Objects/Vehicles/Land/Kubelwagen/Objects.con"]
+        ]);
+
+        const willyDir = listRfaDirectoryFromMembers(members, "objects/vehicles/land/willy");
+        assert.deepEqual(willyDir, [
+            ["AI", true],
+            ["Sounds", true],
+            ["Objects.con", false],
+            ["Physics.con", false]
+        ]);
+
+        const landDir = listRfaDirectoryFromMembers(members, "Objects/Vehicles/Land");
+        assert.deepEqual(landDir, [
+            ["Kubelwagen", true],
+            ["Willy", true]
+        ]);
+
+        const rootDir = listRfaDirectoryFromMembers(members, "");
+        assert.deepEqual(rootDir, [["Objects", true]]);
+    });
+});

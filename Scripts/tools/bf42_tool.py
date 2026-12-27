@@ -3183,6 +3183,15 @@ class BF42Analyzer:
                     out_alt.add("texture/" + "/".join(parts[2:]))
                 if len(parts) >= 2 and parts[0] == "textures":
                     out_alt.add("texture/" + "/".join(parts[1:]))
+                # Also index level-prefixed paths (bf1942/levels/<map>/texture(s)/<rest>)
+                stripped = RE_LEVEL_RFA_PREFIX.sub("", stem)
+                if stripped != stem:
+                    out_all.add(stripped)
+                    s_parts = stripped.split("/")
+                    if len(s_parts) >= 2 and s_parts[0] in ("texture", "textures"):
+                        out_alt.add("texture/" + "/".join(s_parts[1:]))
+                        if len(s_parts) >= 3:
+                            out_alt.add("texture/" + "/".join(s_parts[2:]))
 
         if self._base_snapshot is not None:
             self._base_snapshot._ensure_rs_tex_index()

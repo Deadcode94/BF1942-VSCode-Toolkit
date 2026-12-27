@@ -344,6 +344,37 @@ class TestRsValidation(unittest.TestCase):
                 ],
             )
 
+    def test_rs_resolves_level_prefixed_texture_and_textures_subfolders(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bf1942" / "levels" / "TestLvl" / "Texture").mkdir(parents=True)
+            (root / "bf1942" / "levels" / "TestLvl" / "Texture" / "CustomTank.dds").write_bytes(b"DDS ")
+            (root / "bf1942" / "levels" / "TestLvl" / "Textures").mkdir(parents=True)
+            (root / "bf1942" / "levels" / "TestLvl" / "Textures" / "CustomSky.dds").write_bytes(b"DDS ")
+
+            rs_file = root / "bf1942" / "levels" / "TestLvl" / "StandardMesh" / "Tank_M1.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_file.write_text(
+                "\n".join(
+                    [
+                        'subshader "Mat0" "StandardMesh/Default"',
+                        "{",
+                        '    texture "texture/CustomTank";',
+                        "}",
+                        'subshader "Mat1" "StandardMesh/Default"',
+                        "{",
+                        '    texture "texture/CustomSky";',
+                        "}",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            vfs = _make_base_vfs(root)
+            an = bt.BF42Analyzer(vfs)
+            an.load_standalone_files([rs_file])
+            self.assertEqual([], an.diagnostics)
+
     def test_rs_legacy_shader_emits_info_without_false_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

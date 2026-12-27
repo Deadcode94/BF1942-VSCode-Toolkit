@@ -6,6 +6,7 @@ const {
     RFA_URI_SCHEME,
     buildRfaUriComponents,
     parseRfaUriQuery,
+    parseRfaUri,
     parseModInitFast,
     detectModFromRfaPath,
     stripRfaPatchSuffix,
@@ -444,7 +445,7 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                     for (const item of mapped) pushFileDiag(nextDiskFiles, fk, item);
                     if (errs > 0 || warns > 0) recordDiskPathStat(nextDisk, uri.fsPath, errs, warns);
                 } else if (uri.scheme === RFA_URI_SCHEME) {
-                    const parsed = parseRfaUriQuery(uri.query);
+                    const parsed = parseRfaUri(uri);
                     if (parsed && parsed.rfaPath) {
                         const rfKey = `${path.resolve(parsed.rfaPath).toLowerCase()}::${String(parsed.rfaMember || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`;
                         for (const item of mapped) pushFileDiag(nextRfaFiles, rfKey, item);
@@ -1597,7 +1598,7 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         const activeDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
         if (activeDoc) {
             const rawName = activeDoc.uri.scheme === RFA_URI_SCHEME
-                ? path.posix.basename(String((parseRfaUriQuery(activeDoc.uri.query) || {}).rfaMember || ""))
+                ? path.posix.basename(String((parseRfaUri(activeDoc.uri) || {}).rfaMember || ""))
                 : path.basename(activeDoc.uri.fsPath || activeDoc.uri.path || "");
             fileOutlineView.title = rawName ? `File Outline — ${rawName}` : "File Outline";
         } else {
@@ -1702,7 +1703,7 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         }
 
         if (doc.uri.scheme === RFA_URI_SCHEME) {
-            const parsed = parseRfaUriQuery(doc.uri.query);
+            const parsed = parseRfaUri(doc.uri);
             if (!parsed || !parsed.rfaPath || !parsed.rfaMember) return;
             const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
             const targetMemberLower = String(parsed.rfaMember).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
