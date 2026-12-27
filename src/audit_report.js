@@ -833,6 +833,42 @@ function buildAuditReportHtml(report) {
         text-align: center;
         background: var(--vscode-sideBar-background, rgba(128,128,128,0.05));
     }
+    .level-bar-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 10px 4px;
+        border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.16));
+    }
+    .level-bar-controls input {
+        flex: 0 1 200px;
+        min-width: 140px;
+        background: var(--vscode-input-background);
+        color: var(--vscode-input-foreground);
+        border: 1px solid var(--vscode-input-border, rgba(128,128,128,0.35));
+        border-radius: 3px;
+        padding: 3px 7px;
+        font-size: 11.5px;
+    }
+    .lvl-preset-btn {
+        font-size: 11px;
+        padding: 2px 8px;
+        border-radius: 10px;
+    }
+    .lvl-preset-btn.active {
+        background: var(--vscode-button-background);
+        color: var(--vscode-button-foreground);
+        border-color: var(--vscode-button-background);
+        font-weight: 600;
+    }
+    .lvl-tag {
+        font-size: 9.5px;
+        opacity: 0.72;
+        padding: 0 4px;
+        border-radius: 3px;
+        background: rgba(128,128,128,0.18);
+    }
     .empty-state {
         padding: 20px;
         text-align: center;
@@ -889,6 +925,8 @@ function buildAuditReportHtml(report) {
 
     <div id="ext-filter-row"></div>
 
+    <div id="level-filter-section"></div>
+
     <div id="code-filter-section"></div>
 
     <div id="results-root"></div>
@@ -907,8 +945,36 @@ function buildAuditReportHtml(report) {
     let depsOpenState = null;
     let overridesOpenState = false;
     let overridesFilter = "";
+    let levelBarOpenState = false;
+    let levelFilterQuery = "";
     let codeBarOpenState = true;
-    let viewMode = "level"; // "level" | "code"
+    let viewMode = "level"; // "level" | "code" | "file"
+
+    // Official 21 shipping BF1942 v1.61b vanilla maps (for bf1942 Vanilla / Non-Vanilla quick presets)
+    const VANILLA_BF1942_LEVELS = new Set([
+        "aberdeen", "battle_of_britain", "battle_of_the_bulge", "battleaxe",
+        "berlin", "bocage", "coral_sea", "el_alamein", "gazala", "guadalcanal",
+        "invasion_of_the_philippines", "iwo_jima", "kharkov", "kursk",
+        "liberation_of_caen", "market_garden", "midway", "omaha_beach",
+        "stalingrad", "tobruk", "wake"
+    ]);
+    const isVanillaBf1942Mod = String(DATA.mod || "").trim().toLowerCase() === "bf1942";
+
+    function classifyGroupEntry(lvl) {
+        const raw = String((lvl && lvl.level) || "");
+        if (/^Level:\s*/i.test(raw)) {
+            const name = raw.replace(/^Level:\s*/i, "").trim();
+            return { isLevel: true, levelName: name, isVanilla: isVanillaBf1942Mod && VANILLA_BF1942_LEVELS.has(name.toLowerCase()) };
+        }
+        if (DATA.auditKind === "levels") {
+            const name = raw.trim();
+            return { isLevel: true, levelName: name, isVanilla: isVanillaBf1942Mod && VANILLA_BF1942_LEVELS.has(name.toLowerCase()) };
+        }
+        return { isLevel: false, levelName: "", isVanilla: false };
+    }
+
+    const allLevelNamesSet = new Set((DATA.levels || []).map((l) => String(l.level || "")).filter(Boolean));
+    let selectedLevels = new Set(); // empty = all levels/areas included
 
     // Count totals per severity to power chip badges + smart defaults
     const totalCounts = { ERROR: 0, WARN: 0, INFO: 0 };
@@ -953,9 +1019,11 @@ function buildAuditReportHtml(report) {
                 scopeKey: currentScopeKey,
                 scrollY: savedScrollY,
                 depsOpen: depsOpenState,
+                levelBarOpen: levelBarOpenState,
                 codeBarOpen: codeBarOpenState,
                 viewMode: viewMode,
                 enabledSevs: enabledSevs,
+                selectedLevels: Array.from(selectedLevels),
                 selectedCodes: Array.from(selectedCodes),
                 selectedExt: selectedExt
             }));
@@ -984,6 +1052,9 @@ function buildAuditReportHtml(report) {
             if (typeof prev.depsOpen === "boolean") {
                 depsOpenState = prev.depsOpen;
             }
+            if (typeof prev.levelBarOpen === "boolean") {
+                levelBarOpenState = prev.levelBarOpen;
+            }
             if (typeof prev.codeBarOpen === "boolean") {
                 codeBarOpenState = prev.codeBarOpen;
             }
@@ -996,6 +1067,9 @@ function buildAuditReportHtml(report) {
                     WARN: Boolean(prev.enabledSevs.WARN),
                     INFO: Boolean(prev.enabledSevs.INFO)
                 };
+            }
+            if (sameScope && Array.isArray(prev.selectedLevels)) {
+                selectedLevels = new Set(prev.selectedLevels.map((c) => String(c || "")).filter((c) => allLevelNamesSet.has(c)));
             }
             if (sameScope && Array.isArray(prev.selectedCodes)) {
                 selectedCodes = new Set(prev.selectedCodes.map((c) => String(c || "")).filter(Boolean));
@@ -1053,9 +1127,11 @@ function buildAuditReportHtml(report) {
                     scopeKey: currentScopeKey,
                     scrollY: savedScrollY,
                     depsOpen: depsOpenState,
+                    levelBarOpen: levelBarOpenState,
                     codeBarOpen: codeBarOpenState,
                     viewMode: viewMode,
                     enabledSevs: enabledSevs,
+                    selectedLevels: Array.from(selectedLevels),
                     selectedCodes: Array.from(selectedCodes),
                     selectedExt: selectedExt
                 }));
@@ -1089,12 +1165,20 @@ function buildAuditReportHtml(report) {
     }
 
     function syncFilterChips() {
+        const curCounts = { ERROR: 0, WARN: 0, INFO: 0 };
+        for (const lvl of DATA.levels || []) {
+            if (selectedLevels.size > 0 && !selectedLevels.has(lvl.level)) continue;
+            for (const d of lvl.diagnostics || []) {
+                const sk = sevKeyOf(d);
+                curCounts[sk]++;
+            }
+        }
         const elErr = document.getElementById("cnt-err");
         const elWarn = document.getElementById("cnt-warn");
         const elInfo = document.getElementById("cnt-info");
-        if (elErr) elErr.textContent = "(" + totalCounts.ERROR + ")";
-        if (elWarn) elWarn.textContent = "(" + totalCounts.WARN + ")";
-        if (elInfo) elInfo.textContent = "(" + totalCounts.INFO + ")";
+        if (elErr) elErr.textContent = "(" + curCounts.ERROR + ")";
+        if (elWarn) elWarn.textContent = "(" + curCounts.WARN + ")";
+        if (elInfo) elInfo.textContent = "(" + curCounts.INFO + ")";
         for (const c of document.querySelectorAll(".chip[data-sev]")) {
             const sev = c.getAttribute("data-sev");
             const on = Boolean(enabledSevs[sev]);
@@ -1170,6 +1254,7 @@ function buildAuditReportHtml(report) {
         for (const ext of allExtsSet) counts.set(ext, 0);
         let total = 0;
         for (const lvl of DATA.levels || []) {
+            if (selectedLevels.size > 0 && !selectedLevels.has(lvl.level)) continue;
             for (const d of lvl.diagnostics || []) {
                 const sk = sevKeyOf(d);
                 if (!enabledSevs[sk]) continue;
@@ -1193,8 +1278,187 @@ function buildAuditReportHtml(report) {
                 selectedExt = (selectedExt === next) ? "" : next;
                 saveUiState();
                 renderExtFilterBar();
+                renderLevelFilterBar();
                 renderCodeFilterBar();
                 renderResults();
+            });
+        }
+    }
+
+    function renderLevelFilterBar() {
+        const host = document.getElementById("level-filter-section");
+        if (!host) return;
+        const allLvls = DATA.levels || [];
+        if (allLvls.length <= 1) {
+            host.innerHTML = "";
+            return;
+        }
+
+        const modKeys = [];
+        const levelKeys = [];
+        const vanillaKeys = [];
+        const customKeys = [];
+        const entries = [];
+
+        for (const lvl of allLvls) {
+            const meta = classifyGroupEntry(lvl);
+            let cnt = 0;
+            let errs = 0;
+            let warns = 0;
+            let infos = 0;
+            for (const d of lvl.diagnostics || []) {
+                const sk = sevKeyOf(d);
+                if (!enabledSevs[sk]) continue;
+                if (selectedExt && fileExtOf(d) !== selectedExt) continue;
+                cnt++;
+                if (sk === "ERROR") errs++;
+                else if (sk === "WARN") warns++;
+                else infos++;
+            }
+            if (meta.isLevel) {
+                levelKeys.push(lvl.level);
+                if (isVanillaBf1942Mod) {
+                    if (meta.isVanilla) vanillaKeys.push(lvl.level);
+                    else customKeys.push(lvl.level);
+                }
+            } else {
+                modKeys.push(lvl.level);
+            }
+            entries.push({ key: lvl.level, label: meta.isLevel ? meta.levelName : lvl.level, meta, cnt, errs, warns, infos });
+        }
+
+        const eqSet = (arr) => arr.length > 0 && selectedLevels.size === arr.length && arr.every((k) => selectedLevels.has(k));
+        const hasSel = selectedLevels.size > 0;
+        const q = levelFilterQuery.trim().toLowerCase();
+        const shownEntries = q
+            ? entries.filter((e) => (e.key + " " + e.label).toLowerCase().includes(q))
+            : entries;
+
+        let presetsHtml = '<button type="button" class="lvl-preset-btn' + (!hasSel ? ' active' : '') + '" data-preset="all">All (' + allLvls.length + ')</button>';
+        if (modKeys.length > 0 && levelKeys.length > 0) {
+            presetsHtml += '<button type="button" class="lvl-preset-btn' + (eqSet(modKeys) ? ' active' : '') + '" data-preset="mod">Mod Archives (' + modKeys.length + ')</button>';
+            presetsHtml += '<button type="button" class="lvl-preset-btn' + (eqSet(levelKeys) ? ' active' : '') + '" data-preset="levels">All Levels (' + levelKeys.length + ')</button>';
+        }
+        if (isVanillaBf1942Mod && levelKeys.length > 0) {
+            if (vanillaKeys.length > 0) {
+                presetsHtml += '<button type="button" class="lvl-preset-btn' + (eqSet(vanillaKeys) ? ' active' : '') + '" data-preset="vanilla" title="Select all official DICE BF1942 vanilla levels">Vanilla (' + vanillaKeys.length + ')</button>';
+            }
+            if (customKeys.length > 0) {
+                presetsHtml += '<button type="button" class="lvl-preset-btn' + (eqSet(customKeys) ? ' active' : '') + '" data-preset="custom" title="Select all non-vanilla / custom levels">Non-Vanilla (' + customKeys.length + ')</button>';
+            }
+        }
+        const withIssuesKeys = entries.filter((e) => e.cnt > 0).map((e) => e.key);
+        if (withIssuesKeys.length > 0 && withIssuesKeys.length < allLvls.length) {
+            presetsHtml += '<button type="button" class="lvl-preset-btn' + (eqSet(withIssuesKeys) ? ' active' : '') + '" data-preset="withIssues" title="Select only levels/areas that have findings under current severity/extension filters">With Findings (' + withIssuesKeys.length + ')</button>';
+        }
+
+        const searchHtml = allLvls.length >= 10
+            ? '<input id="level-filter-search" type="search" placeholder="Filter levels..." value="' + esc(levelFilterQuery) + '" />'
+            : '';
+
+        let chipsHtml = "";
+        for (const e of shownEntries) {
+            const isActive = selectedLevels.has(e.key);
+            const cls = "code-chip" + (isActive ? " active" : (hasSel ? " dimmed" : ""));
+            const dots = [];
+            if (e.errs) dots.push('<span class="sev-dot sev-dot-ERROR"></span>');
+            if (e.warns) dots.push('<span class="sev-dot sev-dot-WARN"></span>');
+            if (e.infos) dots.push('<span class="sev-dot sev-dot-INFO"></span>');
+            const tag = isVanillaBf1942Mod && e.meta.isLevel
+                ? ('<span class="lvl-tag">' + (e.meta.isVanilla ? 'vanilla' : 'custom') + '</span>')
+                : '';
+            chipsHtml +=
+                '<button type="button" class="' + cls + '" data-lvl="' + esc(e.key) + '" title="' + esc(e.key + ": " + e.cnt + " finding(s) — click to toggle, double-click to solo") + '">' +
+                    (dots.length ? '<span class="sev-dots">' + dots.join("") + '</span>' : '') +
+                    '<span>' + esc(e.label) + '</span>' +
+                    tag +
+                    '<span class="code-chip-cnt">(' + e.cnt + ')</span>' +
+                '</button>';
+        }
+
+        const metaText = hasSel
+            ? ("Showing " + selectedLevels.size + " of " + allLvls.length + " level(s)/area(s)")
+            : (allLvls.length + " level(s)/area(s) — click to multi-select, double-click to solo");
+        const clearBtnHtml = hasSel
+            ? '<button type="button" class="code-bar-clear" id="btn-clear-levels" title="Show all levels and areas">Clear filter</button>'
+            : "";
+        const openAttr = levelBarOpenState ? " open" : "";
+
+        host.innerHTML =
+            '<details class="code-bar-card" id="level-bar-details"' + openAttr + '>' +
+                '<summary>' +
+                    '<span class="lvl-arrow">&#9654;</span>' +
+                    '<span class="code-bar-title">Levels &amp; Areas</span>' +
+                    '<span class="code-bar-meta">' + esc(metaText) + '</span>' +
+                    clearBtnHtml +
+                '</summary>' +
+                '<div class="level-bar-controls">' + presetsHtml + searchHtml + '</div>' +
+                '<div class="code-chips-wrap">' + (chipsHtml || '<span class="code-bar-meta">No levels match that filter.</span>') + '</div>' +
+            '</details>';
+
+        const det = document.getElementById("level-bar-details");
+        if (det) {
+            det.addEventListener("toggle", () => {
+                levelBarOpenState = det.open;
+                saveUiState();
+            });
+        }
+        const applyLevelSelection = () => {
+            saveUiState();
+            syncFilterChips();
+            renderExtFilterBar();
+            renderLevelFilterBar();
+            renderCodeFilterBar();
+            renderResults();
+        };
+        const clearBtn = document.getElementById("btn-clear-levels");
+        if (clearBtn) {
+            clearBtn.addEventListener("click", (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                selectedLevels.clear();
+                applyLevelSelection();
+            });
+        }
+        for (const pb of host.querySelectorAll(".lvl-preset-btn[data-preset]")) {
+            pb.addEventListener("click", () => {
+                const p = pb.getAttribute("data-preset");
+                if (p === "all") selectedLevels.clear();
+                else if (p === "mod") selectedLevels = new Set(modKeys);
+                else if (p === "levels") selectedLevels = new Set(levelKeys);
+                else if (p === "vanilla") selectedLevels = new Set(vanillaKeys);
+                else if (p === "custom") selectedLevels = new Set(customKeys);
+                else if (p === "withIssues") selectedLevels = new Set(withIssuesKeys);
+                applyLevelSelection();
+            });
+        }
+        const inp = document.getElementById("level-filter-search");
+        if (inp) {
+            inp.addEventListener("input", () => {
+                levelFilterQuery = inp.value || "";
+                const pos = inp.selectionStart;
+                renderLevelFilterBar();
+                const next = document.getElementById("level-filter-search");
+                if (next) {
+                    next.focus();
+                    if (typeof pos === "number") next.setSelectionRange(pos, pos);
+                }
+            });
+        }
+        for (const chip of host.querySelectorAll(".code-chip[data-lvl]")) {
+            chip.addEventListener("click", () => {
+                const k = chip.getAttribute("data-lvl");
+                if (!k) return;
+                if (selectedLevels.has(k)) selectedLevels.delete(k);
+                else selectedLevels.add(k);
+                applyLevelSelection();
+            });
+            chip.addEventListener("dblclick", () => {
+                const k = chip.getAttribute("data-lvl");
+                if (!k) return;
+                if (selectedLevels.size === 1 && selectedLevels.has(k)) selectedLevels.clear();
+                else selectedLevels = new Set([k]);
+                applyLevelSelection();
             });
         }
     }
@@ -1203,10 +1467,11 @@ function buildAuditReportHtml(report) {
         const host = document.getElementById("code-filter-section");
         if (!host) return;
 
-        // Gather issue codes present under the currently active severity & file-type toggles
+        // Gather issue codes present under the currently active severity, level & file-type toggles
         const byCode = new Map();
         let totalVisible = 0;
         for (const lvl of DATA.levels || []) {
+            if (selectedLevels.size > 0 && !selectedLevels.has(lvl.level)) continue;
             for (const d of lvl.diagnostics || []) {
                 const sk = sevKeyOf(d);
                 if (!enabledSevs[sk]) continue;
@@ -1486,6 +1751,7 @@ function buildAuditReportHtml(report) {
     }
 
     function matchesFilter(lvl, d) {
+        if (selectedLevels.size > 0 && !selectedLevels.has(lvl.level)) return false;
         const sevKey = sevKeyOf(d);
         if (!enabledSevs[sevKey]) return false;
         if (selectedExt && fileExtOf(d) !== selectedExt) return false;
@@ -1555,7 +1821,7 @@ function buildAuditReportHtml(report) {
     function renderByLevel(root) {
         const blocks = [];
         let matchedLevels = 0;
-        const isNarrowFilter = selectedCodes.size > 0 || Boolean(searchTerm) || (!enabledSevs.ERROR || !enabledSevs.WARN);
+        const isSingleFileScope = Boolean(DATA.scope && DATA.scope.kind === "file");
 
         for (let li = 0; li < DATA.levels.length; li++) {
             const lvl = DATA.levels[li];
@@ -1570,7 +1836,7 @@ function buildAuditReportHtml(report) {
             const errCount = filtered.filter((x) => x.d.severity === "ERROR").length;
             const warnCount = filtered.filter((x) => x.d.severity === "WARN").length;
             const infoCount = filtered.filter((x) => sevKeyOf(x.d) === "INFO").length;
-            const openAttr = (DATA.levels.length <= 5 || Boolean(searchTerm) || selectedCodes.size > 0 || isNarrowFilter) ? " open" : "";
+            const openAttr = isSingleFileScope ? " open" : "";
 
             // Group this level's diagnostics into collapsible issue-type subgroups
             const codeGroupsMap = new Map();
@@ -1596,7 +1862,7 @@ function buildAuditReportHtml(report) {
                 return a.code.localeCompare(b.code);
             });
 
-            const autoOpenSub = (filtered.length <= 12 || codeGroups.length === 1 || Boolean(searchTerm) || selectedCodes.size > 0);
+            const autoOpenSub = isSingleFileScope;
             let subHtml = "";
             for (const grp of codeGroups) {
                 const gk = "lvl:" + li + ":" + grp.code;
@@ -1707,11 +1973,12 @@ function buildAuditReportHtml(report) {
             return a.code.localeCompare(b.code);
         });
 
+        const isSingleFileScope = Boolean(DATA.scope && DATA.scope.kind === "file");
         const blocks = [];
         for (const grp of sortedCodes) {
             const mixedSev = grp.sevs.size > 1;
             const levelGroups = Array.from(grp.byLevel.values()).sort((a, b) => b.items.length - a.items.length || a.levelName.localeCompare(b.levelName));
-            const outerOpen = (sortedCodes.length <= 4 || Boolean(searchTerm) || selectedCodes.size > 0) ? " open" : "";
+            const outerOpen = isSingleFileScope ? " open" : "";
 
             let bodyHtml = "";
             if (levelGroups.length === 1) {
@@ -1719,7 +1986,7 @@ function buildAuditReportHtml(report) {
                 const gk = "code:" + grp.code + ":" + onlyLvl.li;
                 bodyHtml = renderDiagRowsHtml(onlyLvl.items, gk, mixedSev, false);
             } else {
-                const autoOpenSub = (grp.items.length <= 12 || levelGroups.length <= 2 || Boolean(searchTerm));
+                const autoOpenSub = isSingleFileScope;
                 for (const lRec of levelGroups) {
                     const gk = "code:" + grp.code + ":" + lRec.li;
                     const subOpenAttr = autoOpenSub ? " open" : "";
@@ -1824,7 +2091,7 @@ function buildAuditReportHtml(report) {
 
         for (let fi = 0; fi < visibleFiles.length; fi++) {
             const grp = visibleFiles[fi];
-            const outerOpen = (sortedFiles.length <= 6 || Boolean(searchTerm) || selectedCodes.size > 0) ? " open" : "";
+            const outerOpen = alreadySingleFile ? " open" : "";
             const canOpen = Boolean((grp.rfaPath && grp.rfaMember) || grp.absPath);
             const showFilter = canOpen && (!alreadySingleFile || sortedFiles.length > 1);
             const filterBtn = showFilter
@@ -2031,6 +2298,7 @@ function buildAuditReportHtml(report) {
             syncFilterChips();
             saveUiState();
             renderExtFilterBar();
+            renderLevelFilterBar();
             renderCodeFilterBar();
             renderResults();
         });
@@ -2046,6 +2314,7 @@ function buildAuditReportHtml(report) {
             syncFilterChips();
             saveUiState();
             renderExtFilterBar();
+            renderLevelFilterBar();
             renderCodeFilterBar();
             renderResults();
         });
@@ -2171,6 +2440,7 @@ function buildAuditReportHtml(report) {
     renderDeps();
     renderVanillaOverrides();
     renderExtFilterBar();
+    renderLevelFilterBar();
     renderCodeFilterBar();
     renderResults();
     restoreScroll();

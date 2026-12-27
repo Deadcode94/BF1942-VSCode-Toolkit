@@ -846,3 +846,57 @@ describe("vfs_integration.js — RFA Virtual Breadcrumbs & Directory Listing", (
         assert.deepEqual(rootDir, [["Objects", true]]);
     });
 });
+
+describe("audit_report.js & material_matrix.js — Level Selector, Default Collapse & 45deg Headers", () => {
+    const { buildAuditReportHtml } = require("../../src/audit_report");
+
+    it("renders Audit Report with Levels & Areas selector, Vanilla/Non-Vanilla presets, and default-collapsed cards", () => {
+        const html = buildAuditReportHtml({
+            mod: "bf1942",
+            source: "Mods/bf1942",
+            auditKind: "mod",
+            mode: "all",
+            total_errors: 2,
+            total_warnings: 2,
+            levels_scanned: 2,
+            results: [
+                {
+                    level: "Level: El_Alamein",
+                    errors: 1,
+                    warnings: 1,
+                    diagnostics: [
+                        { code: "MISSING_TEMPLATE", severity: "ERROR", file: "Init.con", line: 10, message: "missing" },
+                        { code: "UNKNOWN_CLASS_METHOD", severity: "WARN", file: "Init.con", line: 77, message: "typo" }
+                    ]
+                },
+                {
+                    level: "Level: Dukla_Pass",
+                    errors: 1,
+                    warnings: 1,
+                    diagnostics: [
+                        { code: "UNRESOLVED_RUN", severity: "ERROR", file: "Init.con", line: 5, message: "missing" },
+                        { code: "RS_TEXTURE_PARENT_TRAVERSAL", severity: "WARN", file: "FH_Bunker_4_m1.rs", line: 6, message: "dot trunc" }
+                    ]
+                }
+            ]
+        });
+
+        assert.match(html, /id="level-filter-section"/);
+        assert.match(html, /VANILLA_BF1942_LEVELS/);
+        assert.match(html, /data-preset="vanilla"/);
+        assert.match(html, /data-preset="custom"/);
+        assert.match(html, /const openAttr = isSingleFileScope \? " open" : ""/);
+        assert.match(html, /const autoOpenSub = isSingleFileScope/);
+
+        // Inline script must parse cleanly with zero syntax errors
+        const scriptMatch = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
+        assert.ok(scriptMatch && scriptMatch[1], "Expected inline script in Audit Report HTML");
+        assert.doesNotThrow(() => new Function(scriptMatch[1]));
+    });
+
+    it("renders Material Matrix rotated 45deg headers on a single sticky thead without opaque neighbor occlusion", () => {
+        const html = materialMatrix.buildMaterialMatrixHtml({ materials: [], rules: [], colUses: {} }, { modName: "bf1942" });
+        assert.match(html, /table\.hm thead\s*\{[\s\S]*?position:\s*sticky;/);
+        assert.match(html, /table\.hm th\.hm-col\s*\{[\s\S]*?background:\s*transparent;/);
+    });
+});

@@ -654,22 +654,27 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         border-collapse: separate;
         border-spacing: 0;
     }
-    table.hm thead th {
+    table.hm thead {
         position: sticky;
         top: 0;
         z-index: 3;
         background: var(--vscode-sideBar-background, #22252b);
+    }
+    table.hm thead th {
+        background: transparent;
         border-bottom: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.48));
-        border-right: 1px solid rgba(128,128,128,0.16);
     }
     table.hm thead th:first-child {
+        position: sticky;
         left: 0;
         z-index: 6;
         vertical-align: bottom;
         padding: 6px 8px;
+        background: var(--vscode-sideBar-background, #22252b);
         border-right: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.45));
     }
     table.hm th.hm-col {
+        position: relative;
         height: 116px;
         width: 34px;
         min-width: 34px;
@@ -678,14 +683,28 @@ function buildMaterialMatrixHtml(matrixData, opts = {}) {
         vertical-align: bottom;
         text-align: left;
         overflow: visible;
-        background: var(--vscode-sideBar-background, #22252b);
-        border-right: 1px solid rgba(128,128,128,0.14);
+        background: transparent;
+        border-right: none;
     }
-    table.hm th.hm-col:hover { z-index: 4; }
+    table.hm th.hm-col::after {
+        content: "";
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        width: 1px;
+        height: 12px;
+        background: rgba(128,128,128,0.28);
+        pointer-events: none;
+    }
+    table.hm th.hm-col:hover .hm-col-tilt > span {
+        color: var(--vscode-textLink-foreground, #3794ff);
+        font-weight: 600;
+    }
     table.hm th.hm-col .hm-col-tilt {
         position: relative;
         width: 34px;
         height: 116px;
+        pointer-events: none;
     }
     table.hm th.hm-col .hm-col-tilt > span {
         position: absolute;
