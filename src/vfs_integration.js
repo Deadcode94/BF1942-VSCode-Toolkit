@@ -584,52 +584,6 @@ function parseRfaUriQuery(queryString) {
 }
 
 /**
- * Compute a canonical, case- and encoding-insensitive file key for a VS Code URI
- * (file:// or bf1942-rfa://) so audit and live diagnostics never duplicate the same file.
- */
-function getCanonicalDiagnosticKey(uri) {
-    if (!uri) return "";
-    if (uri.scheme === RFA_URI_SCHEME) {
-        const parsed = parseRfaUri(uri);
-        if (parsed && parsed.rfaPath && parsed.rfaMember) {
-            const normRfa = path.resolve(String(parsed.rfaPath)).toLowerCase();
-            const normMem = String(parsed.rfaMember).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
-            return `rfa::${normRfa}::${normMem}`;
-        }
-    }
-    if (uri.scheme === "file" && uri.fsPath) {
-        return `file::${path.resolve(String(uri.fsPath)).toLowerCase()}`;
-    }
-    return `uri::${String(typeof uri.toString === "function" ? uri.toString() : uri).toLowerCase()}`;
-}
-
-/**
- * Merge pinned audit diagnostics and live check diagnostics into a single deduplicated
- * array of [uri, diagnostics[]] tuples keyed by canonical file identity.
- * Audit entries take precedence over live entries for the same canonical file; live
- * entries only populate files not currently owned by the pinned audit layer.
- */
-function mergeDiagnosticLayers(auditByKey, liveByKey, openRfaUriMap) {
-    const merged = new Map();
-    if (auditByKey && typeof auditByKey.entries === "function") {
-        for (const [canonKey, entry] of auditByKey.entries()) {
-            if (!entry || !entry.uri || !Array.isArray(entry.list) || entry.list.length === 0) continue;
-            const boundUri = (openRfaUriMap && openRfaUriMap.get(canonKey)) || entry.uri;
-            merged.set(canonKey, [boundUri, entry.list]);
-        }
-    }
-    if (liveByKey && typeof liveByKey.entries === "function") {
-        for (const [canonKey, entry] of liveByKey.entries()) {
-            if (merged.has(canonKey)) continue;
-            if (!entry || !entry.uri || !Array.isArray(entry.list) || entry.list.length === 0) continue;
-            const boundUri = (openRfaUriMap && openRfaUriMap.get(canonKey)) || entry.uri;
-            merged.set(canonKey, [boundUri, entry.list]);
-        }
-    }
-    return Array.from(merged.values());
-}
-
-/**
  * Parse a bf1942-rfa:// vscode.Uri (supports both standard ?rfa=...&member=... URIs
  * and breadcrumb-derived URIs whose path changed to a sibling file without updating query).
  */
@@ -2687,6 +2641,7 @@ function createVfsController(vscode, context) {
     const diagnosticCollection = vscode.languages.createDiagnosticCollection("bf1942");
     const auditByKey = new Map();
     const liveByKey = new Map();
+    const publishedByUriStr = new Map();
     const outputChannel = vscode.window.createOutputChannel("BF1942 Toolkit");
     const statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     statusBarItem.command = "bf1942.selectMod";
@@ -3423,9 +3378,38 @@ function createVfsController(vscode, context) {
             if (le) le.uri = openUri;
         }
         const entries = mergeDiagnosticLayers(auditByKey, liveByKey, openRfaUriMap);
-        diagnosticCollection.clear();
-        if (entries.length > 0) {
-            diagnosticCollection.set(entries);
+        if (entries.length === 0) {
+            if (publishedByUriStr.size > 0) {
+                diagnosticCollection.clear();
+                publishedByUriStr.clear();
+            }
+            return;
+        }
+        // Diff against previously published URIs and publish per-URI via set(uri, list).
+        // IMPORTANT: Never use the bulk set(entries) array overload on large audits — VS Code's
+        // ExtHostDiagnostics enforces _maxDiagnosticsTotal (~1,100) per set(entries) call and
+        // silently drops all remaining files!
+        const nextByUriStr = new Map();
+        for (const [uri, list] of entries) {
+            nextByUriStr.set(uri.toString(), { uri, list });
+        }
+        // If narrowing to a small filter scope from a large audit, clear once instead of thousands of deletes
+        if (publishedByUriStr.size > 50 && nextByUriStr.size * 2 < publishedByUriStr.size) {
+            diagnosticCollection.clear();
+            publishedByUriStr.clear();
+        } else {
+            for (const [uriStr, prev] of publishedByUriStr.entries()) {
+                if (!nextByUriStr.has(uriStr)) {
+                    diagnosticCollection.delete(prev.uri);
+                    publishedByUriStr.delete(uriStr);
+                }
+            }
+        }
+        for (const [uriStr, next] of nextByUriStr.entries()) {
+            const prev = publishedByUriStr.get(uriStr);
+            if (prev && prev.list === next.list) continue;
+            diagnosticCollection.set(next.uri, next.list);
+            publishedByUriStr.set(uriStr, next);
         }
     }
 
@@ -8003,13 +7987,25 @@ function createVfsController(vscode, context) {
     }
 
     const rfaDecoEmitter = new vscode.EventEmitter();
+    let rfaDecoTimer = null;
+    const pendingRfaDecoUris = new Map();
     const subRfaDiagWatcher = vscode.languages.onDidChangeDiagnostics((ev) => {
-        const changedRfaUris = (ev.uris || []).filter((u) => u && u.scheme === RFA_URI_SCHEME);
-        if (changedRfaUris.length > 100) {
-            rfaDecoEmitter.fire(undefined);
-        } else if (changedRfaUris.length > 0) {
-            rfaDecoEmitter.fire(changedRfaUris);
+        for (const u of (ev.uris || [])) {
+            if (u && u.scheme === RFA_URI_SCHEME) {
+                pendingRfaDecoUris.set(u.toString(), u);
+            }
         }
+        if (pendingRfaDecoUris.size === 0 || rfaDecoTimer) return;
+        rfaDecoTimer = setTimeout(() => {
+            rfaDecoTimer = null;
+            const uris = Array.from(pendingRfaDecoUris.values());
+            pendingRfaDecoUris.clear();
+            if (uris.length > 100) {
+                rfaDecoEmitter.fire(undefined);
+            } else if (uris.length > 0) {
+                rfaDecoEmitter.fire(uris);
+            }
+        }, 60);
     });
 
     const subRfaDecorationProvider = vscode.window.registerFileDecorationProvider({
@@ -9533,6 +9529,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter, modFilesChangeEmitter,
         { dispose: disposeModFileWatcher },
+        { dispose: () => { if (rfaDecoTimer) { clearTimeout(rfaDecoTimer); rfaDecoTimer = null; } } },
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdFindTemplateUsages, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
