@@ -952,3 +952,68 @@ describe("usages_panel.js — Find Template Usages Webview", () => {
         assert.match(md, /\*\*\[spawn\]\*\*/);
     });
 });
+
+describe("vfs_integration.js — Unified Diagnostic Layer Deduplication", () => {
+    const vfs = require("../../src/vfs_integration");
+
+    it("normalizes canonical diagnostic keys across file:// casing and bf1942-rfa:// URI variants", () => {
+        const rfaPath = "C:\\Games\\EA Games\\Battlefield 1942\\Mods\\bf1942\\Archives\\bf1942\\levels\\Battle_of_Britain.rfa";
+        const member = "Bf1942/Levels/Battle_of_Britain/Objects/Willy/Objects.con";
+        const stdParts = vfs.buildRfaUriComponents(rfaPath, member, "LEVEL");
+        const stdUri = Object.assign({ toString: () => `${stdParts.scheme}:${stdParts.path}?${stdParts.query}` }, stdParts);
+        // Breadcrumb-style URI with no query string and different member casing
+        const crumbUri = {
+            scheme: vfs.RFA_URI_SCHEME,
+            path: "/LEVEL/Battle_of_Britain.rfa/bf1942/levels/battle_of_britain/objects/willy/objects.con",
+            query: "",
+            toString: () => "bf1942-rfa:/LEVEL/Battle_of_Britain.rfa/bf1942/levels/battle_of_britain/objects/willy/objects.con"
+        };
+        assert.equal(vfs.getCanonicalDiagnosticKey(stdUri), vfs.getCanonicalDiagnosticKey(crumbUri));
+
+        const fUpper = { scheme: "file", fsPath: "C:\\Mods\\GCMod\\Objects\\Willy\\Objects.con", toString: () => "file:///C:/Mods/GCMod/Objects/Willy/Objects.con" };
+        const fLower = { scheme: "file", fsPath: "c:\\mods\\gcmod\\objects\\willy\\objects.con", toString: () => "file:///c%3A/mods/gcmod/objects/willy/objects.con" };
+        assert.equal(vfs.getCanonicalDiagnosticKey(fUpper), vfs.getCanonicalDiagnosticKey(fLower));
+    });
+
+    it("merges audit and live layers without ever duplicating a canonical file and rebinds open RFA tab URIs", () => {
+        const rfaPath = "C:\\Games\\EA Games\\Battlefield 1942\\Mods\\bf1942\\Archives\\bf1942\\levels\\Battle_of_Britain.rfa";
+        const member = "Bf1942/Levels/Battle_of_Britain/Objects/Willy/Objects.con";
+        const parts = vfs.buildRfaUriComponents(rfaPath, member, "LEVEL");
+        const auditUri = Object.assign({ toString: () => `${parts.scheme}:${parts.path}?${parts.query}` }, parts);
+        const openTabUri = {
+            scheme: vfs.RFA_URI_SCHEME,
+            path: "/LEVEL/Battle_of_Britain.rfa/Bf1942/Levels/Battle_of_Britain/Objects/Willy/Objects.con",
+            query: "",
+            toString: () => "bf1942-rfa:/LEVEL/Battle_of_Britain.rfa/Bf1942/Levels/Battle_of_Britain/Objects/Willy/Objects.con"
+        };
+        const otherFileUri = { scheme: "file", fsPath: "C:\\Mods\\GCMod\\Init.con", toString: () => "file:///c%3A/Mods/GCMod/Init.con" };
+
+        const willyKey = vfs.getCanonicalDiagnosticKey(auditUri);
+        const otherKey = vfs.getCanonicalDiagnosticKey(otherFileUri);
+
+        const auditByKey = new Map([
+            [willyKey, { uri: auditUri, list: [{ source: "BF1942 Audit", code: "LEVEL_TEMPLATE_OVERRIDE", message: "override" }] }]
+        ]);
+        const liveByKey = new Map([
+            [willyKey, { uri: openTabUri, list: [{ source: "BF1942", code: "LEVEL_TEMPLATE_OVERRIDE", message: "override" }] }],
+            [otherKey, { uri: otherFileUri, list: [{ source: "BF1942", code: "UNRESOLVED_RUN", message: "missing" }] }]
+        ]);
+        const openRfaMap = new Map([[willyKey, openTabUri]]);
+
+        const merged = vfs.mergeDiagnosticLayers(auditByKey, liveByKey, openRfaMap);
+        assert.equal(merged.length, 2);
+
+        const willyEntry = merged.find(([u]) => vfs.getCanonicalDiagnosticKey(u) === willyKey);
+        assert.ok(willyEntry);
+        assert.equal(willyEntry[0], openTabUri, "Audit diagnostics should rebind to the exact open tab URI");
+        assert.equal(willyEntry[1].length, 1, "Same file must never contain both Audit and Live duplicates");
+        assert.equal(willyEntry[1][0].source, "BF1942 Audit");
+
+        // Deleting saved file from audit layer allows fresh live diagnostics to take over cleanly
+        auditByKey.delete(willyKey);
+        const afterSave = vfs.mergeDiagnosticLayers(auditByKey, liveByKey, openRfaMap);
+        const willyLive = afterSave.find(([u]) => vfs.getCanonicalDiagnosticKey(u) === willyKey);
+        assert.equal(willyLive[1].length, 1);
+        assert.equal(willyLive[1][0].source, "BF1942");
+    });
+});

@@ -584,6 +584,52 @@ function parseRfaUriQuery(queryString) {
 }
 
 /**
+ * Compute a canonical, case- and encoding-insensitive file key for a VS Code URI
+ * (file:// or bf1942-rfa://) so audit and live diagnostics never duplicate the same file.
+ */
+function getCanonicalDiagnosticKey(uri) {
+    if (!uri) return "";
+    if (uri.scheme === RFA_URI_SCHEME) {
+        const parsed = parseRfaUri(uri);
+        if (parsed && parsed.rfaPath && parsed.rfaMember) {
+            const normRfa = path.resolve(String(parsed.rfaPath)).toLowerCase();
+            const normMem = String(parsed.rfaMember).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+            return `rfa::${normRfa}::${normMem}`;
+        }
+    }
+    if (uri.scheme === "file" && uri.fsPath) {
+        return `file::${path.resolve(String(uri.fsPath)).toLowerCase()}`;
+    }
+    return `uri::${String(typeof uri.toString === "function" ? uri.toString() : uri).toLowerCase()}`;
+}
+
+/**
+ * Merge pinned audit diagnostics and live check diagnostics into a single deduplicated
+ * array of [uri, diagnostics[]] tuples keyed by canonical file identity.
+ * Audit entries take precedence over live entries for the same canonical file; live
+ * entries only populate files not currently owned by the pinned audit layer.
+ */
+function mergeDiagnosticLayers(auditByKey, liveByKey, openRfaUriMap) {
+    const merged = new Map();
+    if (auditByKey && typeof auditByKey.entries === "function") {
+        for (const [canonKey, entry] of auditByKey.entries()) {
+            if (!entry || !entry.uri || !Array.isArray(entry.list) || entry.list.length === 0) continue;
+            const boundUri = (openRfaUriMap && openRfaUriMap.get(canonKey)) || entry.uri;
+            merged.set(canonKey, [boundUri, entry.list]);
+        }
+    }
+    if (liveByKey && typeof liveByKey.entries === "function") {
+        for (const [canonKey, entry] of liveByKey.entries()) {
+            if (merged.has(canonKey)) continue;
+            if (!entry || !entry.uri || !Array.isArray(entry.list) || entry.list.length === 0) continue;
+            const boundUri = (openRfaUriMap && openRfaUriMap.get(canonKey)) || entry.uri;
+            merged.set(canonKey, [boundUri, entry.list]);
+        }
+    }
+    return Array.from(merged.values());
+}
+
+/**
  * Parse a bf1942-rfa:// vscode.Uri (supports both standard ?rfa=...&member=... URIs
  * and breadcrumb-derived URIs whose path changed to a sibling file without updating query).
  */
@@ -626,6 +672,52 @@ function parseRfaUri(uri) {
     }
     if (!rfaPath || !rfaMember) return null;
     return { rfaPath, rfaMember, layer };
+}
+
+/**
+ * Compute a canonical, case- and encoding-insensitive file key for a VS Code URI
+ * (file:// or bf1942-rfa://) so audit and live diagnostics never duplicate the same file.
+ */
+function getCanonicalDiagnosticKey(uri) {
+    if (!uri) return "";
+    if (uri.scheme === RFA_URI_SCHEME) {
+        const parsed = parseRfaUri(uri);
+        if (parsed && parsed.rfaPath && parsed.rfaMember) {
+            const normRfa = path.resolve(String(parsed.rfaPath)).toLowerCase();
+            const normMem = String(parsed.rfaMember).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+            return `rfa::${normRfa}::${normMem}`;
+        }
+    }
+    if (uri.scheme === "file" && uri.fsPath) {
+        return `file::${path.resolve(String(uri.fsPath)).toLowerCase()}`;
+    }
+    return `uri::${String(typeof uri.toString === "function" ? uri.toString() : uri).toLowerCase()}`;
+}
+
+/**
+ * Merge pinned audit diagnostics and live check diagnostics into a single deduplicated
+ * array of [uri, diagnostics[]] tuples keyed by canonical file identity.
+ * Audit entries take precedence over live entries for the same canonical file; live
+ * entries only populate files not currently owned by the pinned audit layer.
+ */
+function mergeDiagnosticLayers(auditByKey, liveByKey, openRfaUriMap) {
+    const merged = new Map();
+    if (auditByKey && typeof auditByKey.entries === "function") {
+        for (const [canonKey, entry] of auditByKey.entries()) {
+            if (!entry || !entry.uri || !Array.isArray(entry.list) || entry.list.length === 0) continue;
+            const boundUri = (openRfaUriMap && openRfaUriMap.get(canonKey)) || entry.uri;
+            merged.set(canonKey, [boundUri, entry.list]);
+        }
+    }
+    if (liveByKey && typeof liveByKey.entries === "function") {
+        for (const [canonKey, entry] of liveByKey.entries()) {
+            if (merged.has(canonKey)) continue;
+            if (!entry || !entry.uri || !Array.isArray(entry.list) || entry.list.length === 0) continue;
+            const boundUri = (openRfaUriMap && openRfaUriMap.get(canonKey)) || entry.uri;
+            merged.set(canonKey, [boundUri, entry.list]);
+        }
+    }
+    return Array.from(merged.values());
 }
 
 /**
@@ -2589,8 +2681,12 @@ function formatTraceMarkdownReport(traceData, meta = {}) {
 // --- VS Code Runtime Controller ---
 
 function createVfsController(vscode, context) {
+    // Single canonical DiagnosticCollection backed by two in-memory layers (auditByKey + liveByKey)
+    // keyed by getCanonicalDiagnosticKey() so audit and live checks can never duplicate each other
+    // on hover or in the Problems panel regardless of URI casing, query encoding, or open-tab timing.
     const diagnosticCollection = vscode.languages.createDiagnosticCollection("bf1942");
-    const auditDiagnosticCollection = vscode.languages.createDiagnosticCollection("bf1942-audit");
+    const auditByKey = new Map();
+    const liveByKey = new Map();
     const outputChannel = vscode.window.createOutputChannel("BF1942 Toolkit");
     const statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
     statusBarItem.command = "bf1942.selectMod";
@@ -2956,8 +3052,12 @@ function createVfsController(vscode, context) {
                     markModFileChanged(rel, "- ");
                     // Clean up any stale diagnostics pointing directly at the deleted file URI
                     try {
-                        diagnosticCollection.delete(uri);
-                        auditDiagnosticCollection.delete(uri);
+                        const delKey = getCanonicalDiagnosticKey(uri);
+                        if (delKey) {
+                            const removedLive = liveByKey.delete(delKey);
+                            const removedAudit = auditByKey.delete(delKey);
+                            if (removedLive || removedAudit) flushDiagnostics();
+                        }
                     } catch (_e) { /* ignore */ }
                     scheduleStructRefresh();
                 } else if (kind === "change") {
@@ -3021,7 +3121,8 @@ function createVfsController(vscode, context) {
         // Switched to another mod with no saved snapshot: clear in-memory pinned problems
         // without deleting the previous mod's persisted snapshot on disk.
         if (state.auditSnapshotKey && state.auditSnapshotKey !== keyObj.sig) {
-            auditDiagnosticCollection.clear();
+            auditByKey.clear();
+            flushDiagnostics();
             state.allModDiagnostics = null;
             state.lastModAuditPayload = null;
             state.activeAuditScope = null;
@@ -3254,20 +3355,25 @@ function createVfsController(vscode, context) {
         return args;
     }
 
-    function buildDiagnosticsByUri(diags, sourceLabel = "BF1942") {
-        const byUri = new Map();
-        const items = Array.isArray(diags) ? diags : [];
-
-        // Index open bf1942-rfa:// documents by (rfaPath, rfaMember) so diagnostics bind
-        // to the exact open tab URI even if layer labels or drive-letter casing differ.
-        const openRfaUriMap = new Map();
+    function buildOpenRfaUriMap() {
+        const map = new Map();
         for (const td of (vscode.workspace.textDocuments || [])) {
             if (!td || !td.uri || td.uri.scheme !== RFA_URI_SCHEME) continue;
-            const parsed = parseRfaUri(td.uri);
-            if (!parsed || !parsed.rfaPath || !parsed.rfaMember) continue;
-            const rk = `${path.resolve(parsed.rfaPath).toLowerCase()}::${parsed.rfaMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`;
-            openRfaUriMap.set(rk, td.uri);
+            const ck = getCanonicalDiagnosticKey(td.uri);
+            if (ck && ck.startsWith("rfa::")) {
+                map.set(ck, td.uri);
+            }
         }
+        return map;
+    }
+
+    function buildDiagnosticsByUri(diags, sourceLabel = "BF1942") {
+        const byKey = new Map();
+        const items = Array.isArray(diags) ? diags : [];
+
+        // Index open bf1942-rfa:// documents by canonical (rfaPath, rfaMember) key so diagnostics
+        // bind to the exact open tab URI even if layer labels, query encoding, or casing differ.
+        const openRfaUriMap = buildOpenRfaUriMap();
 
         for (const d of items) {
             let fileUri = null;
@@ -3275,15 +3381,16 @@ function createVfsController(vscode, context) {
             const rfaPath = d.rfa_path || d.rfaPath || "";
             const rfaMember = d.rfa_member || d.rfaMember || "";
             if (rfaPath && rfaMember) {
-                const rk = `${path.resolve(rfaPath).toLowerCase()}::${rfaMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`;
+                const rk = `rfa::${path.resolve(rfaPath).toLowerCase()}::${rfaMember.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase()}`;
                 fileUri = openRfaUriMap.get(rk) || vscode.Uri.from(buildRfaUriComponents(rfaPath, rfaMember, d.layer || "LEVEL"));
             } else if (absPath) {
                 fileUri = vscode.Uri.file(absPath);
             }
             if (!fileUri) continue;
 
-            const key = fileUri.toString();
-            if (!byUri.has(key)) byUri.set(key, { uri: fileUri, list: [], seen: new Set() });
+            const canonKey = getCanonicalDiagnosticKey(fileUri);
+            if (!canonKey) continue;
+            if (!byKey.has(canonKey)) byKey.set(canonKey, { uri: fileUri, list: [], seen: new Set() });
 
             const lineIdx = Math.max(0, (d.line || 1) - 1);
             const range = new vscode.Range(lineIdx, 0, lineIdx, 200);
@@ -3294,7 +3401,7 @@ function createVfsController(vscode, context) {
             const msg = d.message || d.code || "BF1942 issue";
             const code = d.code || "BF42";
             const dedupKey = `${lineIdx}::${sev}::${code}::${msg}`;
-            const bucket = byUri.get(key);
+            const bucket = byKey.get(canonKey);
             if (bucket.seen.has(dedupKey)) continue;
             bucket.seen.add(dedupKey);
 
@@ -3303,20 +3410,61 @@ function createVfsController(vscode, context) {
             diag.code = code;
             bucket.list.push(diag);
         }
-        return byUri;
+        return byKey;
     }
 
-    function hasDiagnosticsForUri(collection, uri) {
-        if (!collection || !uri) return false;
-        if (collection.has(uri)) return true;
-        const target = uri.toString().toLowerCase();
-        let found = false;
-        collection.forEach((u, list) => {
-            if (!found && Array.isArray(list) && list.length > 0 && u.toString().toLowerCase() === target) {
-                found = true;
-            }
-        });
-        return found;
+    function flushDiagnostics() {
+        const openRfaUriMap = buildOpenRfaUriMap();
+        // Keep stored entry URIs synced with any open bf1942-rfa:// tabs so rebind checks stay O(1)
+        for (const [ck, openUri] of openRfaUriMap.entries()) {
+            const ae = auditByKey.get(ck);
+            if (ae) ae.uri = openUri;
+            const le = liveByKey.get(ck);
+            if (le) le.uri = openUri;
+        }
+        const entries = mergeDiagnosticLayers(auditByKey, liveByKey, openRfaUriMap);
+        diagnosticCollection.clear();
+        if (entries.length > 0) {
+            diagnosticCollection.set(entries);
+        }
+    }
+
+    function hasAuditDiagnosticsForUri(uri) {
+        const ck = getCanonicalDiagnosticKey(uri);
+        if (!ck) return false;
+        const entry = auditByKey.get(ck);
+        return Boolean(entry && Array.isArray(entry.list) && entry.list.length > 0);
+    }
+
+    function hasAnyDiagnosticsForUri(uri) {
+        const ck = getCanonicalDiagnosticKey(uri);
+        if (!ck) return false;
+        const ae = auditByKey.get(ck);
+        if (ae && Array.isArray(ae.list) && ae.list.length > 0) return true;
+        const le = liveByKey.get(ck);
+        return Boolean(le && Array.isArray(le.list) && le.list.length > 0);
+    }
+
+    function clearLiveDiagnostics() {
+        if (liveByKey.size === 0) return;
+        liveByKey.clear();
+        flushDiagnostics();
+    }
+
+    function rebindOpenRfaUriIfNeeded(uri) {
+        if (!uri || uri.scheme !== RFA_URI_SCHEME) return;
+        const ck = getCanonicalDiagnosticKey(uri);
+        if (!ck) return;
+        const targetStr = uri.toString();
+        const ae = auditByKey.get(ck);
+        const le = liveByKey.get(ck);
+        const needsAuditRebind = Boolean(ae && ae.uri && ae.uri.toString() !== targetStr);
+        const needsLiveRebind = Boolean(le && le.uri && le.uri.toString() !== targetStr);
+        if (needsAuditRebind || needsLiveRebind) {
+            if (needsAuditRebind) ae.uri = uri;
+            if (needsLiveRebind) le.uri = uri;
+            flushDiagnostics();
+        }
     }
 
     function diagnosticMatchesLevelScope(d, scope) {
@@ -3385,17 +3533,19 @@ function createVfsController(vscode, context) {
 
     function applyDiagnosticList(diags, options = {}) {
         const bypassScope = Boolean(options.bypassScope);
-        const byUri = buildDiagnosticsByUri(diags, "BF1942");
-        // Active-level scoping: clear live diagnostics from previously viewed level,
-        // without touching pinned auditDiagnosticCollection or duplicating its URIs.
-        diagnosticCollection.clear();
-        for (const { uri, list } of byUri.values()) {
-            if (state.hasAuditProblems && hasDiagnosticsForUri(auditDiagnosticCollection, uri)) {
+        const byKey = buildDiagnosticsByUri(diags, "BF1942");
+        const hadLive = liveByKey.size > 0;
+        // Active-level scoping: replace live diagnostics without touching pinned auditByKey
+        // and without ever duplicating any canonical file already owned by auditByKey.
+        liveByKey.clear();
+        for (const [canonKey, entry] of byKey.entries()) {
+            if (auditByKey.has(canonKey)) {
                 continue;
             }
             // When Problems panel is explicitly scoped to a single level, don't leak other files into Problems
             // (unless the user explicitly triggered a single-file check on the active tab).
             if (state.problemsScope && !bypassScope) {
+                const uri = entry.uri;
                 const probe = uri.scheme === "file"
                     ? { abs_path: uri.fsPath }
                     : (uri.scheme === RFA_URI_SCHEME ? (() => {
@@ -3406,9 +3556,12 @@ function createVfsController(vscode, context) {
                     continue;
                 }
             }
-            diagnosticCollection.set(uri, list);
+            liveByKey.set(canonKey, entry);
         }
-        return byUri.size;
+        if (hadLive || liveByKey.size > 0 || options.forceFlush) {
+            flushDiagnostics();
+        }
+        return byKey.size;
     }
 
     function syncAuditProblemsContext() {
@@ -3427,16 +3580,17 @@ function createVfsController(vscode, context) {
         const visible = state.problemsScope
             ? source.filter((d) => diagnosticMatchesLevelScope(d, state.problemsScope))
             : source;
-        const byUri = buildDiagnosticsByUri(visible, "BF1942 Audit");
-        diagnosticCollection.clear();
-        auditDiagnosticCollection.clear();
-        for (const { uri, list } of byUri.values()) {
-            auditDiagnosticCollection.set(uri, list);
+        const byKey = buildDiagnosticsByUri(visible, "BF1942 Audit");
+        liveByKey.clear();
+        auditByKey.clear();
+        for (const [canonKey, entry] of byKey.entries()) {
+            auditByKey.set(canonKey, entry);
         }
         state.hasAuditProblems = source.length > 0;
+        flushDiagnostics();
         syncAuditProblemsContext();
         updateStatusBar();
-        return { fileCount: byUri.size, diagCount: visible.length };
+        return { fileCount: byKey.size, diagCount: visible.length };
     }
 
     function applyAuditDiagnosticList(diags, options = {}) {
@@ -3456,7 +3610,8 @@ function createVfsController(vscode, context) {
     function clearAuditProblemsCommand() {
         const keyObj = getCurrentSnapshotKeyObj();
         deleteAuditSnapshot(auditSnapshotDir, keyObj);
-        auditDiagnosticCollection.clear();
+        auditByKey.clear();
+        flushDiagnostics();
         state.allModDiagnostics = null;
         state.lastModAuditPayload = null;
         state.activeAuditScope = null;
@@ -3988,11 +4143,13 @@ function createVfsController(vscode, context) {
             // Clear stale pinned audit squigglies only on the actively edited/saved file so live diagnostics
             // take over cleanly, and mark the mod snapshot out-of-date for deterministic Re-validation.
             const savedUri = options.savedDocUri || null;
+            let removedAudit = false;
             if (savedUri && savedUri.scheme === "file") {
-                auditDiagnosticCollection.delete(savedUri);
+                const ck = getCanonicalDiagnosticKey(savedUri);
+                if (ck) removedAudit = auditByKey.delete(ck);
                 markModFileChanged(savedUri.fsPath, "");
             }
-            applyDiagnosticList(diags, { bypassScope: true });
+            applyDiagnosticList(diags, { bypassScope: true, forceFlush: removedAudit });
             return;
         }
         applyDiagnosticList(diags, { bypassScope: Boolean(options.bypassScope) });
@@ -6969,9 +7126,10 @@ function createVfsController(vscode, context) {
         // Preserve diagnostics already populated for this exact document (e.g. just clicked from
         // the Audit Report webview) so the first-open symbol/check refresh never blanks squigglies
         // while Python runs (or wipes diagnostics on packed non-level .rfa scripts).
-        const preserveExistingForDoc =
-            hasDiagnosticsForUri(diagnosticCollection, doc.uri) ||
-            hasDiagnosticsForUri(auditDiagnosticCollection, doc.uri);
+        if (doc.uri.scheme === RFA_URI_SCHEME) {
+            rebindOpenRfaUriIfNeeded(doc.uri);
+        }
+        const preserveExistingForDoc = hasAnyDiagnosticsForUri(doc.uri);
 
         // When viewing a read-only member inside an .rfa archive (bf1942-rfa://), switch the
         // active symbol stack to that archive's own mod/level so stale workspace/bfdev folders
@@ -6995,7 +7153,7 @@ function createVfsController(vscode, context) {
                     state.currentLevelName = baseLevelName;
                     state.currentLevelRfa = resolvedRfa;
                     state.lastSummary = null;
-                    if (!preserveExistingForDoc) diagnosticCollection.clear();
+                    if (!preserveExistingForDoc) clearLiveDiagnostics();
                     updateStatusBar();
                     runCheck(null, {
                         silent: true,
@@ -7018,7 +7176,7 @@ function createVfsController(vscode, context) {
                     state.currentLevelName = null;
                     state.currentLevelRfa = null;
                     state.lastSummary = null;
-                    if (!preserveExistingForDoc) diagnosticCollection.clear();
+                    if (!preserveExistingForDoc) clearLiveDiagnostics();
                     updateStatusBar();
                     runCheck(null, { silent: true, forceSymbolsMod: rfaInfo.modName });
                 }
@@ -7069,7 +7227,7 @@ function createVfsController(vscode, context) {
 
             // If this file is already pinned in Audit Problems and the mod root symbols are
             // already loaded, skip re-running bf42_tool.py on tab click (0ms switching, preserves Problems!).
-            if (sameModRootAlreadyIndexed && state.hasAuditProblems && hasDiagnosticsForUri(auditDiagnosticCollection, doc.uri)) {
+            if (sameModRootAlreadyIndexed && state.hasAuditProblems && hasAuditDiagnosticsForUri(doc.uri)) {
                 return;
             }
 
@@ -7079,7 +7237,7 @@ function createVfsController(vscode, context) {
                 : `${rootTag}::FILE::${doc.uri.fsPath}`;
             if (state.symbolsKey !== wantedKey) {
                 state.lastSummary = null;
-                if (!preserveExistingForDoc) diagnosticCollection.clear();
+                if (!preserveExistingForDoc) clearLiveDiagnostics();
                 runCheck(doc, { silent: true });
             }
             return;
@@ -7116,7 +7274,7 @@ function createVfsController(vscode, context) {
             const wantedKey = `${state.activeMod}::${levelInfo.levelDir}`;
             if (state.symbolsKey !== wantedKey) {
                 state.lastSummary = null;
-                if (!preserveExistingForDoc) diagnosticCollection.clear();
+                if (!preserveExistingForDoc) clearLiveDiagnostics();
                 runCheck(doc, { silent: true });
             }
         } else {
@@ -7125,7 +7283,7 @@ function createVfsController(vscode, context) {
                 state.currentLevelDir = null;
                 state.currentLevelName = null;
                 state.lastSummary = null;
-                if (!preserveExistingForDoc) diagnosticCollection.clear();
+                if (!preserveExistingForDoc) clearLiveDiagnostics();
                 runCheck(doc, { silent: true });
             }
         }
@@ -7380,20 +7538,21 @@ function createVfsController(vscode, context) {
                 let fileCount = 0;
                 if (Array.isArray(state.allModDiagnostics) && state.allModDiagnostics.length > 0) {
                     // Preserve full cached mod findings so "Clear Problems Filter" can restore them
-                    const byUri = buildDiagnosticsByUri(list, "BF1942 Audit");
-                    diagnosticCollection.clear();
-                    auditDiagnosticCollection.clear();
-                    for (const { uri, list: uriList } of byUri.values()) {
-                        auditDiagnosticCollection.set(uri, uriList);
+                    const byKey = buildDiagnosticsByUri(list, "BF1942 Audit");
+                    liveByKey.clear();
+                    auditByKey.clear();
+                    for (const [canonKey, entry] of byKey.entries()) {
+                        auditByKey.set(canonKey, entry);
                     }
                     state.problemsScope = {
                         kind: "custom",
                         label: (payload && payload.scope && payload.scope.label) || "Audit Report filter"
                     };
                     state.hasAuditProblems = true;
+                    flushDiagnostics();
                     syncAuditProblemsContext();
                     updateStatusBar();
-                    fileCount = byUri.size;
+                    fileCount = byKey.size;
                 } else {
                     fileCount = applyAuditDiagnosticList(list);
                 }
@@ -7846,7 +8005,9 @@ function createVfsController(vscode, context) {
     const rfaDecoEmitter = new vscode.EventEmitter();
     const subRfaDiagWatcher = vscode.languages.onDidChangeDiagnostics((ev) => {
         const changedRfaUris = (ev.uris || []).filter((u) => u && u.scheme === RFA_URI_SCHEME);
-        if (changedRfaUris.length > 0) {
+        if (changedRfaUris.length > 100) {
+            rfaDecoEmitter.fire(undefined);
+        } else if (changedRfaUris.length > 0) {
             rfaDecoEmitter.fire(changedRfaUris);
         }
     });
@@ -9370,7 +9531,7 @@ function createVfsController(vscode, context) {
     }
 
     context.subscriptions.push(
-        diagnosticCollection, auditDiagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter, modFilesChangeEmitter,
+        diagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter, modFilesChangeEmitter,
         { dispose: disposeModFileWatcher },
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdFindTemplateUsages, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
@@ -10748,6 +10909,8 @@ module.exports = {
     parseRfaUriQuery,
     parseRfaUri,
     parseRfaUriPath,
+    getCanonicalDiagnosticKey,
+    mergeDiagnosticLayers,
     listRfaDirectoryFromMembers,
     findRfaMarkdownLinks,
     unpackSymbolLocation,
