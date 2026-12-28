@@ -102,48 +102,70 @@ function prepareSymbolsViewData(symbols, meta = {}) {
             const rec = map[key];
             const locs = Array.isArray(rec && rec.l) ? rec.l : [];
             if (locs.length === 0) continue;
-            const first = locs[0];
-            if (!Array.isArray(first) || first.length < 6) continue;
 
-            const layer = String(first[0] || "BASE");
-            const line = Number(first[1]) || 1;
-            const absPath = String(first[3] || "");
-            const rfaIdx = (typeof first[4] === "number") ? first[4] : -1;
-            const rfaPath = (rfaIdx >= 0 && rfaIdx < rfaTable.length) ? String(rfaTable[rfaIdx] || "") : "";
-            const rfaMember = String(first[5] || "");
-
-            const distinctLayerGroups = new Set();
+            // Keep one primary definition per distinct layer (preserving priority order: LEVEL -> MOD -> BF1942),
+            // preferring a 'create' block over an 'active' block within the same layer so both overridden and
+            // base/mod definitions appear in search results without duplicating multi-file same-layer blocks.
+            const perLayer = [];
+            const byLayerIdx = new Map();
             for (const tup of locs) {
-                if (Array.isArray(tup) && tup[0]) {
-                    distinctLayerGroups.add(String(tup[0]).toUpperCase());
+                if (!Array.isArray(tup) || tup.length < 6) continue;
+                const lyKey = String(tup[0] || "BASE").toUpperCase();
+                const action = String(tup[2] || "").toLowerCase();
+                if (!byLayerIdx.has(lyKey)) {
+                    byLayerIdx.set(lyKey, perLayer.length);
+                    perLayer.push(tup);
+                } else {
+                    const idx = byLayerIdx.get(lyKey);
+                    const prevAction = String(perLayer[idx][2] || "").toLowerCase();
+                    if (prevAction !== "create" && action === "create") {
+                        perLayer[idx] = tup;
+                    }
                 }
             }
-            const isOverride = distinctLayerGroups.size > 1;
+            if (perLayer.length === 0) continue;
+
+            const isOverride = perLayer.length > 1;
             if (isOverride) overrideCount++;
 
-            const relPath = deriveCleanRelPath(absPath, rfaMember, modRoot, levelDir);
+            const winningLayer = String(perLayer[0][0] || "BASE");
             const refCount = Array.isArray(rec.r) ? rec.r.length : 0;
             const childCount = Array.isArray(rec.c) ? rec.c.length : 0;
             const typeStr = String(rec.t || r.kindLabel);
 
-            items.push({
-                id: key,
-                n: String(rec.n || key),
-                k: r.kind,
-                kl: r.kindLabel,
-                cat: classifySymbolCategory(r.kind, typeStr),
-                t: typeStr,
-                ly: layer,
-                lg: classifyLayerGroup(layer),
-                ov: isOverride ? 1 : 0,
-                rc: refCount,
-                cc: childCount,
-                p: relPath,
-                ln: line,
-                abs: absPath,
-                rfa: rfaPath,
-                mem: rfaMember
-            });
+            for (let li = 0; li < perLayer.length; li++) {
+                const tup = perLayer[li];
+                const layer = String(tup[0] || "BASE");
+                const line = Number(tup[1]) || 1;
+                const action = String(tup[2] || "create");
+                const absPath = String(tup[3] || "");
+                const rfaIdx = (typeof tup[4] === "number") ? tup[4] : -1;
+                const rfaPath = (rfaIdx >= 0 && rfaIdx < rfaTable.length) ? String(rfaTable[rfaIdx] || "") : "";
+                const rfaMember = String(tup[5] || "");
+                const relPath = deriveCleanRelPath(absPath, rfaMember, modRoot, levelDir);
+
+                items.push({
+                    id: key,
+                    n: String(rec.n || key),
+                    k: r.kind,
+                    kl: r.kindLabel,
+                    cat: classifySymbolCategory(r.kind, typeStr),
+                    t: typeStr,
+                    ly: layer,
+                    lg: classifyLayerGroup(layer),
+                    ov: isOverride ? 1 : 0,
+                    sh: li > 0 ? 1 : 0,
+                    by: li > 0 ? winningLayer : "",
+                    act: action,
+                    rc: refCount,
+                    cc: childCount,
+                    p: relPath,
+                    ln: line,
+                    abs: absPath,
+                    rfa: rfaPath,
+                    mem: rfaMember
+                });
+            }
         }
     }
 
@@ -344,6 +366,16 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         font-weight: 600;
         background: rgba(204, 167, 0, 0.22);
         color: var(--vscode-editorWarning-foreground, #cca700);
+    }
+    .sh-pill {
+        display: inline-block;
+        margin-left: 5px;
+        padding: 0 5px;
+        border-radius: 3px;
+        font-size: 10px;
+        font-weight: 600;
+        background: rgba(128, 128, 128, 0.2);
+        color: var(--vscode-descriptionForeground);
     }
     .col-meta {
         width: 32%;
@@ -729,6 +761,8 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
 
     let selectedKey = "";
     let selectedKind = "";
+    let selectedLayer = "";
+    let selectedRowLoc = null;
     let restoredInspect = null;
     let currentInspLoc = null;
     let inspReqId = 0;
@@ -849,14 +883,16 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         });
     }
 
-    function requestInspect(kind, key, pushHistory = true) {
+    function requestInspect(kind, key, pushHistory = true, rowLoc = null) {
         if (!key) return;
         if (pushHistory && selectedKey && (selectedKey !== key || selectedKind !== kind)) {
-            inspHistory.push({ kind: selectedKind, key: selectedKey });
+            inspHistory.push({ kind: selectedKind, key: selectedKey, layer: selectedLayer });
             if (inspHistory.length > 25) inspHistory.shift();
         }
         selectedKind = kind || "obj";
         selectedKey = String(key).toLowerCase();
+        selectedLayer = rowLoc && rowLoc.ly ? String(rowLoc.ly) : "";
+        selectedRowLoc = rowLoc || null;
         inspBackBtn.style.display = inspHistory.length > 0 ? "" : "none";
         inspAssembleBtn.style.display = "none";
         inspJumpBtn.style.display = "none";
@@ -876,7 +912,13 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
             tr.classList.remove("selected");
         }
         if (!selectedKey) return;
-        const hit = rowsEl.querySelector('tr.sym-row[data-key="' + CSS.escape(selectedKind + ":" + selectedKey) + '"]');
+        let hit = null;
+        if (selectedLayer) {
+            hit = rowsEl.querySelector('tr.sym-row[data-row-key="' + CSS.escape(selectedKind + ":" + selectedKey + ":" + selectedLayer) + '"]');
+        }
+        if (!hit) {
+            hit = rowsEl.querySelector('tr.sym-row[data-key="' + CSS.escape(selectedKind + ":" + selectedKey) + '"]');
+        }
         if (hit) hit.classList.add("selected");
     }
 
@@ -952,7 +994,7 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         }
         const ent = res.entity || {};
         inspTitleEl.textContent = ent.name || selectedKey;
-        currentInspLoc = ent.loc || null;
+        currentInspLoc = selectedRowLoc || ent.loc || null;
         inspAssembleBtn.style.display = (ent.kind === "obj") ? "" : "none";
         inspJumpBtn.style.display = currentInspLoc ? "" : "none";
 
@@ -1622,7 +1664,11 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
         }
         root.children = Array.from(byType.values()).sort((a, b) => (b.count - a.count) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
         for (const tNode of root.children) {
-            tNode.items.sort((a, b) => a.n.toLowerCase().localeCompare(b.n.toLowerCase()));
+            tNode.items.sort((a, b) =>
+                a.n.toLowerCase().localeCompare(b.n.toLowerCase()) ||
+                ((a.sh || 0) - (b.sh || 0)) ||
+                a.ly.localeCompare(b.ly)
+            );
         }
         return root;
     }
@@ -1659,11 +1705,13 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
 
     function makeSymRow(s, indentPx, showPath) {
         const tr = document.createElement("tr");
-        tr.className = "sym-row" + (selectedKind === s.k && selectedKey === s.id ? " selected" : "");
+        const isRowSelected = selectedKind === s.k && selectedKey === s.id && (!selectedLayer || selectedLayer === s.ly);
+        tr.className = "sym-row" + (isRowSelected ? " selected" : "");
         tr.setAttribute("data-key", s.k + ":" + s.id);
-        tr.title = s.n + " (" + s.t + ") — " + s.p + ":" + s.ln + " · Click to inspect, double-click to open";
+        tr.setAttribute("data-row-key", s.k + ":" + s.id + ":" + s.ly);
+        tr.title = s.n + " (" + s.t + ") [" + s.ly + (s.sh && s.by ? ", overridden by " + s.by : "") + "] — " + s.p + ":" + s.ln + " · Click to inspect, double-click to open";
         tr.addEventListener("click", () => {
-            requestInspect(s.k, s.id, true);
+            requestInspect(s.k, s.id, true, s);
         });
         tr.addEventListener("dblclick", () => {
             openSymbolDef(s);
@@ -1682,10 +1730,17 @@ function buildSymbolsBrowserHtml(viewData, initialInspect = null) {
             tp.textContent = s.t;
             td1.appendChild(tp);
         }
-        if (s.ov) {
+        if (s.sh) {
+            const sh = document.createElement("span");
+            sh.className = "sh-pill";
+            sh.textContent = "SHADOWED";
+            sh.title = s.by ? ("Overridden by higher layer (" + s.by + ")") : "Overridden by a higher layer";
+            td1.appendChild(sh);
+        } else if (s.ov) {
             const ov = document.createElement("span");
             ov.className = "ov-pill";
             ov.textContent = "OVERRIDE";
+            ov.title = "Overrides a lower layer definition";
             td1.appendChild(ov);
         }
         tr.appendChild(td1);

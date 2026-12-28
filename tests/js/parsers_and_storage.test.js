@@ -1017,3 +1017,57 @@ describe("vfs_integration.js — Unified Diagnostic Layer Deduplication", () => 
         assert.equal(willyLive[1][0].source, "BF1942");
     });
 });
+
+describe("symbols_browser.js — Multi-Layer Symbol Search Results", () => {
+    const { prepareSymbolsViewData, buildSymbolsBrowserHtml } = require("../../src/symbols_browser");
+
+    it("emits one row per distinct layer for overridden symbols while deduplicating same-layer blocks", () => {
+        const mockSymbols = {
+            rfa_table: [
+                "C:\\Games\\BF1942\\Mods\\bf1942\\Archives\\bf1942\\levels\\Battle_of_Britain.rfa",
+                "C:\\Games\\BF1942\\Mods\\bf1942\\Archives\\Objects.rfa"
+            ],
+            object_templates: {
+                willy: {
+                    n: "Willy",
+                    t: "PlayerControlObject",
+                    l: [
+                        ["LEVEL", 4, "create", "", 0, "Bf1942/Levels/Battle_of_Britain/Objects/Willy/Objects.con"],
+                        ["BF1942", 12, "active", "", 1, "Objects/Vehicles/Land/Willy/Physics.con"],
+                        ["BF1942", 4, "create", "", 1, "Objects/Vehicles/Land/Willy/Objects.con"]
+                    ],
+                    r: [],
+                    c: [["lodwilly", "addTemplate"]]
+                },
+                sherman: {
+                    n: "Sherman",
+                    t: "PlayerControlObject",
+                    l: [
+                        ["BF1942", 4, "create", "", 1, "Objects/Vehicles/Land/Sherman/Objects.con"]
+                    ],
+                    r: [],
+                    c: []
+                }
+            }
+        };
+
+        const view = prepareSymbolsViewData(mockSymbols, { mod: "bf1942", levelName: "Battle_of_Britain" });
+        assert.equal(view.overrideCount, 1, "overrideCount should count distinct overridden symbols");
+        const willyRows = view.items.filter((it) => it.id === "willy");
+        assert.equal(willyRows.length, 2, "Both LEVEL and BF1942 definitions should appear in search results");
+        assert.equal(willyRows[0].ly, "LEVEL");
+        assert.equal(willyRows[0].ov, 1);
+        assert.equal(willyRows[0].sh, 0);
+        assert.equal(willyRows[1].ly, "BF1942");
+        assert.equal(willyRows[1].ov, 1);
+        assert.equal(willyRows[1].sh, 1);
+        assert.equal(willyRows[1].by, "LEVEL");
+        assert.equal(willyRows[1].ln, 4, "Within the same layer, 'create' should be preferred over 'active'");
+        assert.match(willyRows[1].p, /Objects\/Vehicles\/Land\/Willy\/Objects\.con/i);
+
+        const html = buildSymbolsBrowserHtml(view);
+        const scriptMatch = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
+        assert.ok(scriptMatch && scriptMatch[1], "Expected inline script in Symbols Browser HTML");
+        assert.doesNotThrow(() => new Function(scriptMatch[1]));
+    });
+});
