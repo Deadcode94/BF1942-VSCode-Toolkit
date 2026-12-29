@@ -1071,3 +1071,35 @@ describe("symbols_browser.js — Multi-Layer Symbol Search Results", () => {
         assert.doesNotThrow(() => new Function(scriptMatch[1]));
     });
 });
+
+describe("vfs_integration.js — Mod Selector Pinning & RunCheck Target Guard", () => {
+    const vfs = require("../../src/vfs_integration");
+
+    it("prevents open .rfa tabs from hijacking pinned unpacked mod/level or different installed mod", () => {
+        assert.equal(vfs.shouldRfaTabSwitchContext(null, "bf1942"), true);
+        assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "mod-root", modRoot: "C:\\GC\\src", modName: "GCMOD" }, "bf1942"), false);
+        assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "mod-root", modRoot: "C:\\GC\\src", modName: "GCMOD" }, "GCMOD"), false);
+        assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "level", levelDir: "C:\\GC\\src\\bf1942\\levels\\GC_Lok" }, "bf1942"), false);
+        assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "installed-mod", modName: "GCMOD" }, "bf1942"), false);
+        assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "installed-mod", modName: "GCMOD" }, "gcmod"), true);
+    });
+
+    it("detects explicit runCheck targets so mod switches never fall back to active .rfa editor", () => {
+        assert.equal(vfs.hasExplicitRunCheckTarget({}), false);
+        assert.equal(vfs.hasExplicitRunCheckTarget({ silent: true }), false);
+        assert.equal(vfs.hasExplicitRunCheckTarget({ modRootPath: "C:\\GC\\src", modName: "GCMOD" }), true);
+        assert.equal(vfs.hasExplicitRunCheckTarget({ forceSymbolsMod: "GCMOD" }), true);
+        assert.equal(vfs.hasExplicitRunCheckTarget({ levelDir: "C:\\GC\\levels\\GC_Lok" }), true);
+        assert.equal(vfs.hasExplicitRunCheckTarget({ levelName: "Battle_of_Britain" }), true);
+        assert.equal(vfs.hasExplicitRunCheckTarget({ levelRfaPath: "C:\\Battle_of_Britain.rfa" }), true);
+    });
+
+    it("normalizes symbols keys identically across casing variations", () => {
+        const k1 = vfs.buildNormalizedSymbolsKey({ modName: "BF1942", levelName: "Battle_of_Britain" });
+        const k2 = vfs.buildNormalizedSymbolsKey({ modName: "bf1942", levelName: "battle_of_britain" });
+        assert.equal(k1, k2);
+        const m1 = vfs.buildNormalizedSymbolsKey({ modRoot: "C:\\Git\\GC\\src", modName: "GCMOD" });
+        const m2 = vfs.buildNormalizedSymbolsKey({ modRoot: "c:\\git\\gc\\src", modName: "gcmod" });
+        assert.equal(m1, m2);
+    });
+});

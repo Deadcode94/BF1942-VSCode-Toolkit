@@ -675,6 +675,66 @@ function mergeDiagnosticLayers(auditByKey, liveByKey, openRfaUriMap) {
 }
 
 /**
+ * Determine whether focusing a bf1942-rfa:// tab from `rfaModName` is allowed to switch
+ * the active mod/level context when a manual dev-environment override is pinned.
+ * - No override (auto-detect): always allow.
+ * - Pinned unpacked mod-root or unpacked level: never let a packed .rfa tab hijack it.
+ * - Pinned installed-mod: only allow tabs belonging to that same pinned mod.
+ */
+function shouldRfaTabSwitchContext(override, rfaModName) {
+    if (!override || typeof override !== "object") return true;
+    if (override.mode === "mod-root" || override.mode === "level") return false;
+    if (override.mode === "installed-mod") {
+        return String(override.modName || "").toLowerCase() === String(rfaModName || "").toLowerCase();
+    }
+    return true;
+}
+
+/**
+ * True when runCheck() was invoked with an explicit mod/folder/level target in `options`
+ * (e.g. switching mods in the Mod Selector) and must NOT fall back to the active editor tab.
+ */
+function hasExplicitRunCheckTarget(options) {
+    return Boolean(
+        options && (
+            options.modRootPath ||
+            options.levelDir ||
+            options.forceSymbolsMod ||
+            options.levelRfaPath ||
+            options.levelName
+        )
+    );
+}
+
+/**
+ * Build a case- and path-normalized symbols cache key shared identically across
+ * runCheck(), handleActiveDocument(), initializeWorkspaceContext(), and ensureSymbolsForDocument().
+ */
+function buildNormalizedSymbolsKey({
+    modRoot = "",
+    modName = "bf1942",
+    levelName = "",
+    levelRfa = "",
+    rfaMember = null,
+    levelDir = "",
+    standaloneFile = ""
+} = {}) {
+    const rootTag = modRoot
+        ? `MODROOT::${path.resolve(String(modRoot)).toLowerCase()}`
+        : String(modName || "bf1942").toLowerCase();
+    if (levelName) return `${rootTag}::LEVEL_RFA::${String(levelName).toLowerCase()}`;
+    if (levelRfa) return `${rootTag}::RFA::${path.resolve(String(levelRfa)).toLowerCase()}`;
+    if (rfaMember && rfaMember.rfaPath && rfaMember.rfaMember) {
+        const normRfa = path.resolve(String(rfaMember.rfaPath)).toLowerCase();
+        const normMem = String(rfaMember.rfaMember).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+        return `${rootTag}::RFA_MEM::${normRfa}::${normMem}`;
+    }
+    if (levelDir) return `${rootTag}::${path.resolve(String(levelDir)).toLowerCase()}`;
+    if (standaloneFile) return `${rootTag}::FILE::${path.resolve(String(standaloneFile)).toLowerCase()}`;
+    return `${rootTag}::`;
+}
+
+/**
  * Find Markdown RFA references on a single line so our Markdown DocumentLinkProvider
  * can open them via bf1942.openRfaLink without colliding with VS Code's built-in Markdown link handler.
  * Supports both:
@@ -2666,6 +2726,8 @@ function createVfsController(vscode, context) {
         devEnvMode: "auto", // "auto" | "mod-root" | "level"
         symbols: null,
         symbolsKey: "",
+        inFlightSymbolsKey: "",
+        symbolsMemoryCache: new Map(), // normalized symbolsKey -> { symbols, summary, diagnostics, scopeTag }
         lastSummary: null,
         hasAuditProblems: false,
         allModDiagnostics: null,
@@ -3000,6 +3062,7 @@ function createVfsController(vscode, context) {
                 if (!uri || uri.scheme !== "file" || !uri.fsPath) return;
                 const rel = path.relative(wantedRoot, uri.fsPath).replace(/\\/g, "/");
                 if (!rel || rel.startsWith("..") || isIgnoredModWatchPath(rel)) return;
+                state.symbolsMemoryCache.clear();
                 if (kind === "create") {
                     markModFileChanged(rel, "+ ");
                     scheduleStructRefresh();
@@ -4141,7 +4204,8 @@ function createVfsController(vscode, context) {
 
     async function runCheck(docOrNull, options = {}) {
         const silent = Boolean(options.silent);
-        const doc = docOrNull || (vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null);
+        const hasExplicitTarget = hasExplicitRunCheckTarget(options);
+        const doc = docOrNull || (hasExplicitTarget ? null : (vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null));
         const cfg = getEffectiveConfig();
 
         let explicitLevelRfa = options.levelRfaPath ? path.resolve(options.levelRfaPath) : null;
@@ -4152,7 +4216,8 @@ function createVfsController(vscode, context) {
             : (explicitLevelRfa ? ((detectModFromRfaPath(explicitLevelRfa) || {}).modName || null) : null);
 
         // If user invokes "Check Level" while focused on a bf1942-rfa:// tab, derive its mod/level/member stack
-        if (!explicitLevelRfa && !explicitLevelName && doc && doc.uri.scheme === RFA_URI_SCHEME) {
+        // (never override an explicit modRootPath / levelDir / forceSymbolsMod target from the Mod Selector!).
+        if (!hasExplicitTarget && !explicitLevelRfa && !explicitLevelName && doc && doc.uri.scheme === RFA_URI_SCHEME) {
             const parsedDoc = parseRfaUri(doc.uri);
             if (parsedDoc && parsedDoc.rfaPath) {
                 const rfaInfo = detectModFromRfaPath(parsedDoc.rfaPath);
@@ -4182,11 +4247,38 @@ function createVfsController(vscode, context) {
             }
         }
 
-        let devCtx = (explicitLevelRfa || explicitLevelName)
-            ? { mode: "level-rfa", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null }
-            : (explicitMod
-                ? { mode: "rfa-inspect", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null }
-                : resolveDevContextForDoc(doc));
+        let devCtx = null;
+        if (explicitLevelRfa || explicitLevelName) {
+            devCtx = { mode: "level-rfa", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null };
+        } else if (options.modRootPath && fs.existsSync(options.modRootPath)) {
+            const resolvedModRoot = path.resolve(options.modRootPath);
+            const detMod = detectUnpackedModRoot(resolvedModRoot);
+            devCtx = {
+                mode: "mod-root",
+                isManual: true,
+                modRootInfo: {
+                    modRoot: resolvedModRoot,
+                    modName: options.modName || (detMod ? detMod.modName : "") || state.activeMod || path.basename(resolvedModRoot)
+                },
+                levelInfo: (options.levelDir && fs.existsSync(options.levelDir))
+                    ? { levelDir: path.resolve(options.levelDir), levelName: path.basename(options.levelDir) }
+                    : null,
+                standaloneFile: null
+            };
+        } else if (options.levelDir && fs.existsSync(options.levelDir)) {
+            const resolvedLvl = path.resolve(options.levelDir);
+            devCtx = {
+                mode: "level",
+                isManual: true,
+                modRootInfo: null,
+                levelInfo: { levelDir: resolvedLvl, levelName: path.basename(resolvedLvl) },
+                standaloneFile: null
+            };
+        } else if (explicitMod) {
+            devCtx = { mode: "rfa-inspect", isManual: false, modRootInfo: null, levelInfo: null, standaloneFile: null };
+        } else {
+            devCtx = resolveDevContextForDoc(doc);
+        }
 
         // Preserve restored / active session modRoot or levelDir when no editor doc overrides it
         // (never override an explicit installed-mod workspace pin!)
@@ -4243,8 +4335,50 @@ function createVfsController(vscode, context) {
         state.currentLevelRfa = explicitLevelRfa;
         state.devEnvMode = devCtx.mode;
 
+        const targetSymbolsKey = buildNormalizedSymbolsKey({
+            modRoot: modRootInfo ? modRootInfo.modRoot : "",
+            modName,
+            levelName: explicitLevelName || "",
+            levelRfa: explicitLevelRfa || "",
+            rfaMember: explicitRfaMember,
+            levelDir: levelInfo ? levelInfo.levelDir : "",
+            standaloneFile: standaloneFile || ""
+        });
+
+        // Deduplicate concurrent silent checks for the exact same target (e.g. tab focus bouncing)
+        if (silent && !options.fromSave && state.inFlightSymbolsKey === targetSymbolsKey && state.pendingCheckPromise) {
+            return state.pendingCheckPromise;
+        }
+        // Short-circuit silent re-checks when this exact target is already indexed in memory
+        if (silent && !options.fromSave && state.symbols && state.symbolsKey === targetSymbolsKey) {
+            updateStatusBar();
+            return { symbols: state.symbols, summary: state.lastSummary };
+        }
+        // Instant 0ms restore from in-memory LRU cache when switching back to an unchanged target (e.g. read-only .rfa tab)
+        if (silent && !options.fromSave && state.symbolsMemoryCache.has(targetSymbolsKey)) {
+            const cached = state.symbolsMemoryCache.get(targetSymbolsKey);
+            // Touch LRU order
+            state.symbolsMemoryCache.delete(targetSymbolsKey);
+            state.symbolsMemoryCache.set(targetSymbolsKey, cached);
+            const prevScopeTag = state.symbolsScopeTag || "";
+            state.symbols = cached.symbols;
+            state.symbolsKey = targetSymbolsKey;
+            state.symbolsScopeTag = cached.scopeTag || "";
+            state.lastSummary = cached.summary || null;
+            codeLensChangeEmitter.fire();
+            if (symbolsBrowser && symbolsBrowser.isOpen() && prevScopeTag && prevScopeTag !== state.symbolsScopeTag) {
+                symbolsBrowser.populate(state.symbols, buildSymbolsMeta());
+            }
+            if (Array.isArray(cached.diagnostics)) {
+                applyDiagnosticList(cached.diagnostics, { bypassScope: Boolean(options.bypassScope) });
+            }
+            updateStatusBar();
+            return { symbols: cached.symbols, summary: cached.summary || null, diagnostics: cached.diagnostics || [] };
+        }
+
         const seq = ++state.runSeq;
         state.isBusy = true;
+        state.inFlightSymbolsKey = targetSymbolsKey;
         state.busyText = state.currentLevelName ? `${modName} (${state.currentLevelName})` : modName;
         updateStatusBar();
 
@@ -4290,6 +4424,7 @@ function createVfsController(vscode, context) {
         const clearBusyIfCurrent = () => {
             if (seq === state.runSeq) {
                 state.isBusy = false;
+                state.inFlightSymbolsKey = "";
                 state.busyText = "";
                 state.pendingCheckPromise = null;
                 updateStatusBar();
@@ -4346,18 +4481,23 @@ function createVfsController(vscode, context) {
             if (payload.symbols) {
                 const prevScopeTag = state.symbolsScopeTag || "";
                 state.symbols = payload.symbols;
-                const rootTag = modRootInfo ? `MODROOT::${modRootInfo.modRoot}` : modName;
+                const rootTag = modRootInfo
+                    ? `MODROOT::${path.resolve(modRootInfo.modRoot).toLowerCase()}`
+                    : String(modName || "bf1942").toLowerCase();
                 const scopeTag = `${rootTag}::${(explicitLevelName || (levelInfo ? levelInfo.levelName : "") || state.currentLevelName || "").toLowerCase()}`;
                 state.symbolsScopeTag = scopeTag;
-                state.symbolsKey = explicitLevelName
-                    ? `${rootTag}::LEVEL_RFA::${explicitLevelName.toLowerCase()}`
-                    : (explicitLevelRfa
-                        ? `${rootTag}::RFA::${explicitLevelRfa}`
-                        : (explicitRfaMember
-                            ? `${rootTag}::RFA_MEM::${explicitRfaMember.rfaPath}::${explicitRfaMember.rfaMember}`
-                            : (levelInfo
-                                ? `${rootTag}::${levelInfo.levelDir}`
-                                : (standaloneFile ? `${rootTag}::FILE::${standaloneFile}` : `${rootTag}::`))));
+                state.symbolsKey = targetSymbolsKey;
+                state.symbolsMemoryCache.delete(targetSymbolsKey);
+                state.symbolsMemoryCache.set(targetSymbolsKey, {
+                    symbols: payload.symbols,
+                    summary: payload.summary || null,
+                    diagnostics: Array.isArray(payload.diagnostics) ? payload.diagnostics : null,
+                    scopeTag
+                });
+                while (state.symbolsMemoryCache.size > 6) {
+                    const oldestKey = state.symbolsMemoryCache.keys().next().value;
+                    state.symbolsMemoryCache.delete(oldestKey);
+                }
                 codeLensChangeEmitter.fire();
                 // Only reload an open Symbols Browser if the active mod/level scope actually changed
                 // (never wipe inspector state when simply opening a .con file in the same mod/level!)
@@ -4434,9 +4574,10 @@ function createVfsController(vscode, context) {
         const devCtx = resolveDevContextForDoc(activeEditor ? activeEditor.document : null);
         const override = getWorkspaceDevEnvOverride();
         const levelInfo = devCtx.levelInfo;
-        const currentMod = devCtx.modRootInfo
-            ? devCtx.modRootInfo.modName
-            : (levelInfo ? getModForLevel(levelInfo.levelDir) : state.activeMod);
+        const currentMod = state.activeMod
+            || (devCtx.modRootInfo
+                ? devCtx.modRootInfo.modName
+                : (levelInfo ? getModForLevel(levelInfo.levelDir) : "bf1942"));
 
         const items = [];
 
@@ -4654,8 +4795,10 @@ function createVfsController(vscode, context) {
             return;
         }
         if (chosen.action === "select-workspace-mod-root" && chosen.modRoot) {
-            await setWorkspaceDevEnvOverride(null);
-            state.activeMod = chosen.modName || path.basename(chosen.modRoot);
+            const chosenName = chosen.modName || path.basename(chosen.modRoot);
+            // Pin this unpacked workspace mod so an already-open .rfa tab from another mod cannot snap back
+            await setWorkspaceDevEnvOverride({ mode: "mod-root", modRoot: chosen.modRoot, modName: chosenName });
+            state.activeMod = chosenName;
             state.currentModRoot = chosen.modRoot;
             state.currentLevelDir = null;
             state.currentLevelName = null;
@@ -6434,6 +6577,7 @@ function createVfsController(vscode, context) {
 
     async function clearCacheCommand() {
         state.rfaContentCache.clear();
+        state.symbolsMemoryCache.clear();
         state.symbols = null;
         state.symbolsKey = "";
         try {
@@ -7125,12 +7269,17 @@ function createVfsController(vscode, context) {
             if (!parsed || !parsed.rfaPath) return;
             const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
             if (!rfaInfo) return;
+            // Respect an explicit manual dev-environment pin (e.g. pinned GCMOD Unpacked or another installed mod):
+            // viewing a read-only .rfa tab from a different mod must never hijack the active mod or re-run checks.
+            if (!shouldRfaTabSwitchContext(getWorkspaceDevEnvOverride(), rfaInfo.modName)) {
+                return;
+            }
 
             if (rfaInfo.isLevelRfa) {
                 const resolvedRfa = path.resolve(parsed.rfaPath);
                 const baseLevelName = stripRfaPatchSuffix(resolvedRfa);
-                const wantedKey = `${rfaInfo.modName}::LEVEL_RFA::${baseLevelName.toLowerCase()}`;
-                if (state.symbolsKey !== wantedKey) {
+                const wantedKey = buildNormalizedSymbolsKey({ modName: rfaInfo.modName, levelName: baseLevelName });
+                if (state.symbolsKey !== wantedKey && state.inFlightSymbolsKey !== wantedKey) {
                     state.activeMod = rfaInfo.modName;
                     state.currentModRoot = null;
                     state.currentLevelDir = null;
@@ -7147,13 +7296,13 @@ function createVfsController(vscode, context) {
                     });
                 }
             } else {
-                const wantedKey = `${rfaInfo.modName}::`;
+                const wantedKey = buildNormalizedSymbolsKey({ modName: rfaInfo.modName });
                 // Preserve loaded level context if already on this exact installed mod (no unpacked mod-root overlay)
                 const sameModAlreadyLoaded =
                     !state.currentModRoot &&
                     state.symbols &&
                     String(state.activeMod || "").toLowerCase() === rfaInfo.modName.toLowerCase();
-                if (!sameModAlreadyLoaded && state.symbolsKey !== wantedKey) {
+                if (!sameModAlreadyLoaded && state.symbolsKey !== wantedKey && state.inFlightSymbolsKey !== wantedKey) {
                     state.activeMod = rfaInfo.modName;
                     state.currentModRoot = null;
                     state.currentLevelDir = null;
@@ -7215,11 +7364,13 @@ function createVfsController(vscode, context) {
                 return;
             }
 
-            const rootTag = `MODROOT::${modRootInfo.modRoot}`;
-            const wantedKey = levelInfo
-                ? `${rootTag}::${levelInfo.levelDir}`
-                : `${rootTag}::FILE::${doc.uri.fsPath}`;
-            if (state.symbolsKey !== wantedKey) {
+            const wantedKey = buildNormalizedSymbolsKey({
+                modRoot: modRootInfo.modRoot,
+                modName: modRootInfo.modName,
+                levelDir: levelInfo ? levelInfo.levelDir : "",
+                standaloneFile: levelInfo ? "" : doc.uri.fsPath
+            });
+            if (state.symbolsKey !== wantedKey && state.inFlightSymbolsKey !== wantedKey) {
                 state.lastSummary = null;
                 if (!preserveExistingForDoc) clearLiveDiagnostics();
                 runCheck(doc, { silent: true });
@@ -7255,15 +7406,15 @@ function createVfsController(vscode, context) {
             }
 
             // Load/check symbols for this level+mod if switching to a different level or mod
-            const wantedKey = `${state.activeMod}::${levelInfo.levelDir}`;
-            if (state.symbolsKey !== wantedKey) {
+            const wantedKey = buildNormalizedSymbolsKey({ modName: state.activeMod, levelDir: levelInfo.levelDir });
+            if (state.symbolsKey !== wantedKey && state.inFlightSymbolsKey !== wantedKey) {
                 state.lastSummary = null;
                 if (!preserveExistingForDoc) clearLiveDiagnostics();
                 runCheck(doc, { silent: true });
             }
         } else {
-            const wantedKey = `${state.activeMod}::FILE::${doc.uri.fsPath}`;
-            if (state.symbolsKey !== wantedKey) {
+            const wantedKey = buildNormalizedSymbolsKey({ modName: state.activeMod, standaloneFile: doc.uri.fsPath });
+            if (state.symbolsKey !== wantedKey && state.inFlightSymbolsKey !== wantedKey) {
                 state.currentLevelDir = null;
                 state.currentLevelName = null;
                 state.lastSummary = null;
@@ -8403,6 +8554,7 @@ function createVfsController(vscode, context) {
         if (state.saveTimer) clearTimeout(state.saveTimer);
         state.saveTimer = setTimeout(() => {
             state.saveTimer = null;
+            state.symbolsMemoryCache.clear();
             runCheck(doc, { silent: true, fromSave: true });
         }, 300);
     });
@@ -8412,6 +8564,7 @@ function createVfsController(vscode, context) {
             codeLensChangeEmitter.fire();
         }
         if (e.affectsConfiguration("bf1942")) {
+            state.symbolsMemoryCache.clear();
             state.symbolsKey = "";
             updateStatusBar();
         }
@@ -9538,7 +9691,18 @@ function createVfsController(vscode, context) {
 
     function initializeWorkspaceContext() {
         const activeDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
-        if (activeDoc && isBfDocument(activeDoc)) {
+        const override = getWorkspaceDevEnvOverride();
+        let activeDocCanDriveInit = Boolean(activeDoc && isBfDocument(activeDoc));
+        if (activeDocCanDriveInit && activeDoc.uri.scheme === RFA_URI_SCHEME) {
+            const parsed = parseRfaUri(activeDoc.uri);
+            const rfaInfo = parsed && parsed.rfaPath ? detectModFromRfaPath(parsed.rfaPath) : null;
+            if (!rfaInfo || !shouldRfaTabSwitchContext(override, rfaInfo.modName)) {
+                activeDocCanDriveInit = false;
+            }
+        } else if (activeDocCanDriveInit && activeDoc.uri.scheme === "file" && override && override.mode === "installed-mod") {
+            activeDocCanDriveInit = false;
+        }
+        if (activeDocCanDriveInit) {
             state.initialized = true;
             handleActiveDocument(activeDoc);
             return;
@@ -9553,8 +9717,8 @@ function createVfsController(vscode, context) {
             state.currentLevelRfa = null;
             state.initialized = true;
             updateStatusBar();
-            const wantedKey = `${state.activeMod}::`;
-            if (state.symbolsKey !== wantedKey) {
+            const wantedKey = buildNormalizedSymbolsKey({ modName: state.activeMod });
+            if (state.symbolsKey !== wantedKey && state.inFlightSymbolsKey !== wantedKey) {
                 runCheck(null, { silent: true, forceSymbolsMod: state.activeMod });
             }
         } else if (devCtx.modRootInfo) {
@@ -9571,11 +9735,13 @@ function createVfsController(vscode, context) {
             state.currentLevelRfa = null;
             state.initialized = true;
             updateStatusBar();
-            const wantedKey = state.currentLevelDir
-                ? `MODROOT::${devCtx.modRootInfo.modRoot}::${state.currentLevelDir}`
-                : `MODROOT::${devCtx.modRootInfo.modRoot}::`;
-            if (state.symbolsKey !== wantedKey) {
-                runCheck(null, { silent: true });
+            const wantedKey = buildNormalizedSymbolsKey({
+                modRoot: devCtx.modRootInfo.modRoot,
+                modName: devCtx.modRootInfo.modName,
+                levelDir: state.currentLevelDir || ""
+            });
+            if (state.symbolsKey !== wantedKey && state.inFlightSymbolsKey !== wantedKey) {
+                runCheck(null, { silent: true, modRootPath: devCtx.modRootInfo.modRoot, modName: devCtx.modRootInfo.modName, levelDir: state.currentLevelDir || undefined });
             }
         } else if (devCtx.levelInfo) {
             state.activeMod = getModForLevel(devCtx.levelInfo.levelDir);
@@ -9585,9 +9751,9 @@ function createVfsController(vscode, context) {
             state.currentLevelRfa = null;
             state.initialized = true;
             updateStatusBar();
-            const wantedKey = `${state.activeMod}::${devCtx.levelInfo.levelDir}`;
-            if (state.symbolsKey !== wantedKey) {
-                runCheck(null, { silent: true });
+            const wantedKey = buildNormalizedSymbolsKey({ modName: state.activeMod, levelDir: devCtx.levelInfo.levelDir });
+            if (state.symbolsKey !== wantedKey && state.inFlightSymbolsKey !== wantedKey) {
+                runCheck(null, { silent: true, levelDir: devCtx.levelInfo.levelDir });
             }
         } else if (saved) {
             // Restore last selected mod / unpacked mod root / level across IDE restarts
@@ -9649,17 +9815,18 @@ function createVfsController(vscode, context) {
             if (document.uri.scheme === RFA_URI_SCHEME) {
                 const parsed = parseRfaUri(document.uri);
                 const rfaInfo = parsed && parsed.rfaPath ? detectModFromRfaPath(parsed.rfaPath) : null;
-                if (rfaInfo) {
+                if (rfaInfo && shouldRfaTabSwitchContext(getWorkspaceDevEnvOverride(), rfaInfo.modName)) {
                     const baseLevelName = rfaInfo.isLevelRfa ? stripRfaPatchSuffix(parsed.rfaPath) : "";
-                    const wantedKey = rfaInfo.isLevelRfa
-                        ? `${rfaInfo.modName}::LEVEL_RFA::${baseLevelName.toLowerCase()}`
-                        : `${rfaInfo.modName}::`;
+                    const wantedKey = buildNormalizedSymbolsKey({
+                        modName: rfaInfo.modName,
+                        levelName: rfaInfo.isLevelRfa ? baseLevelName : ""
+                    });
                     const alreadyLoaded = Boolean(
                         state.symbols &&
                         (state.symbolsKey === wantedKey ||
                             (!rfaInfo.isLevelRfa && !state.currentModRoot && String(state.activeMod || "").toLowerCase() === rfaInfo.modName.toLowerCase()))
                     );
-                    if (!alreadyLoaded && !state.pendingCheckPromise) {
+                    if (!alreadyLoaded && state.inFlightSymbolsKey !== wantedKey && !state.pendingCheckPromise) {
                         await handleActiveDocument(document);
                     }
                 }
@@ -9778,6 +9945,7 @@ function createVfsController(vscode, context) {
         },
         invalidateAfterPack: () => {
             state.rfaContentCache.clear();
+            state.symbolsMemoryCache.clear();
             state.symbolsKey = "";
             updateStatusBar();
         },
@@ -10908,6 +11076,9 @@ module.exports = {
     parseRfaUriPath,
     getCanonicalDiagnosticKey,
     mergeDiagnosticLayers,
+    shouldRfaTabSwitchContext,
+    hasExplicitRunCheckTarget,
+    buildNormalizedSymbolsKey,
     listRfaDirectoryFromMembers,
     findRfaMarkdownLinks,
     unpackSymbolLocation,
