@@ -330,6 +330,12 @@
                 "title": "Settings: Paths, Engine, Backups & Logs...",
                 "category": "BF1942",
                 "icon": "$(gear)"
+            },
+            {
+                "command": "bf1942.openWalkthrough",
+                "title": "Getting Started Guide",
+                "category": "BF1942",
+                "icon": "$(question)"
             }
         ],
         "viewsContainers": {
@@ -343,6 +349,13 @@
         },
         "views": {
             "bf1942-explorer": [
+                {
+                    "id": "bf1942.toolbar",
+                    "type": "webview",
+                    "name": "Quick Actions",
+                    "icon": "icons/activity-bf1942.svg",
+                    "contextualTitle": "BF1942 Quick Actions"
+                },
                 {
                     "id": "bf1942.modExplorer",
                     "name": "Mod Browser",
@@ -366,15 +379,84 @@
         "viewsWelcome": [
             {
                 "view": "bf1942.modExplorer",
-                "contents": "Configure your BF1942 game install folder or open an unpacked mod/level folder to browse archives and levels.\n[Configure Paths...](command:bf1942.configurePaths)\n[Select Mod...](command:bf1942.selectMod)"
+                "contents": "Configure your BF1942 game install folder or open an unpacked mod/level folder to browse archives and levels.\n[Configure Paths...](command:bf1942.configurePaths)\n[Select Mod...](command:bf1942.selectMod)\n[Getting Started Guide](command:bf1942.openWalkthrough)"
             },
             {
                 "view": "bf1942.activeLevel",
-                "contents": "Click any level, packed .rfa archive, or mod folder in Mod Browser to browse its files here.\n[Select Level...](command:bf1942.selectLevel)\n[Switch Mod...](command:bf1942.selectMod)"
+                "contents": "Click any level, packed .rfa archive, or mod folder in Mod Browser to browse its files here.\n[Select Level...](command:bf1942.selectLevel)\n[Switch Mod...](command:bf1942.selectMod)\n[Getting Started Guide](command:bf1942.openWalkthrough)"
             },
             {
                 "view": "bf1942.fileOutline",
                 "contents": "Open a .con, .inc, .ssc, or .rs file to view its templates, run chains, patches, or subshaders."
+            }
+        ],
+        "walkthroughs": [
+            {
+                "id": "bf1942.gettingStarted",
+                "title": "Get Started with BF1942 Toolkit",
+                "description": "Configure your BF1942 install or unpacked mod, run deterministic audits, inspect 3D assemblies & materials, and navigate .rfa archives.",
+                "steps": [
+                    {
+                        "id": "configurePaths",
+                        "title": "Configure BF1942 Paths or Open an Unpacked Mod",
+                        "description": "Point the toolkit to your Battlefield 1942 install folder or pin an unpacked mod workspace.\n[Open Settings Dashboard](command:bf1942.configurePaths)",
+                        "media": {
+                            "markdown": "walkthrough/01-configure.md"
+                        },
+                        "completionEvents": [
+                            "onCommand:bf1942.configurePaths",
+                            "onCommand:bf1942.selectMod"
+                        ]
+                    },
+                    {
+                        "id": "validateAndAudit",
+                        "title": "Validate Your Mod & Explore the Audit Report",
+                        "description": "Run a deterministic audit across .con, .ssc, .rs, .sm, .wav, and every level archive.\n[Validate Entire Mod](command:bf1942.validateMod)",
+                        "media": {
+                            "markdown": "walkthrough/02-validate.md"
+                        },
+                        "completionEvents": [
+                            "onCommand:bf1942.validateMod",
+                            "onCommand:bf1942.openAuditReport"
+                        ]
+                    },
+                    {
+                        "id": "exploreTools",
+                        "title": "Inspect Templates, 3D Assembly & Material Matrix",
+                        "description": "Browse indexed templates across all layers, preview 3D models/collision meshes, and inspect MaterialManager damage rules.\n[Open Symbols Browser](command:bf1942.browseSymbols)",
+                        "media": {
+                            "markdown": "walkthrough/03-explore.md"
+                        },
+                        "completionEvents": [
+                            "onCommand:bf1942.browseSymbols",
+                            "onCommand:bf1942.openMaterialMatrix"
+                        ]
+                    },
+                    {
+                        "id": "navigateScripts",
+                        "title": "Navigate Scripts & Packed .rfa Archives",
+                        "description": "Use Ctrl+Click, hover docs, inline CodeLens (3D Assemble / Find Usages), breadcrumbs, and Ctrl+. Quick Fixes in any .con/.ssc/.rs tab.",
+                        "media": {
+                            "markdown": "walkthrough/04-navigate.md"
+                        },
+                        "completionEvents": [
+                            "onLanguage:bf1942",
+                            "onCommand:bf1942.findTemplateUsages"
+                        ]
+                    },
+                    {
+                        "id": "diffAndPack",
+                        "title": "Diff & Pack Levels Safely with Backups",
+                        "description": "Compare unpacked levels against installed .rfa archives, pack delta patches safely, or scaffold new BF1942 content.\n[Diff Level vs Installed .rfa](command:bf1942.diffLevel)",
+                        "media": {
+                            "markdown": "walkthrough/05-pack.md"
+                        },
+                        "completionEvents": [
+                            "onCommand:bf1942.diffLevel",
+                            "onCommand:bf1942.scaffoldNew"
+                        ]
+                    }
+                ]
             }
         ],
         "menus": {
@@ -808,6 +890,11 @@
                     "type": "boolean",
                     "default": true,
                     "description": "Show a clickable CodeLens banner at line 1 of BF1942 scripts indicating which file runs or references it (e.g. 'run by Init.con:63', engine entry point, or unreferenced)."
+                },
+                "bf1942.showHelpfulNotifications": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Show actionable next-step notifications and one-time onboarding tips in the bottom-right corner (e.g. after switching mods, restoring an out-of-date audit snapshot, or opening your first script)."
                 },
                 "bf1942.debuggerExePath": {
                     "type": "string",

@@ -2744,6 +2744,7 @@ function createVfsController(vscode, context) {
         modWatchStaleTimer: null,
         problemsScope: null, // null = all mod problems | { levelName, levelDir, modName }
         modValidationStale: false,
+        notifiedStaleSnapshotSigs: new Set(),
         isBusy: false,
         busyText: "",
         activeChild: null,
@@ -3092,6 +3093,129 @@ function createVfsController(vscode, context) {
         }
     }
 
+    function areHelpfulNotificationsEnabled() {
+        try {
+            return Boolean(vscode.workspace.getConfiguration("bf1942").get("showHelpfulNotifications", true));
+        } catch (_e) {
+            return true;
+        }
+    }
+
+    async function disableHelpfulNotifications() {
+        try {
+            await vscode.workspace.getConfiguration("bf1942").update(
+                "showHelpfulNotifications",
+                false,
+                vscode.ConfigurationTarget.Global
+            );
+            vscode.window.showInformationMessage("BF1942: Helpful tips muted. You can re-enable them anytime via 'bf1942.showHelpfulNotifications'.");
+        } catch (_e) { /* ignore */ }
+    }
+
+    function maybeNotifyStaleSnapshot(modName, sig, staleReason) {
+        if (!areHelpfulNotificationsEnabled()) return;
+        if (!sig || state.notifiedStaleSnapshotSigs.has(sig)) return;
+        state.notifiedStaleSnapshotSigs.add(sig);
+        Promise.resolve(
+            vscode.window.showInformationMessage(
+                `BF1942: Cached Audit Snapshot for '${modName}' is out of date (${staleReason}).`,
+                "Re-validate Mod",
+                "Open Cached Report",
+                "Mute Tips"
+            )
+        ).then((pick) => {
+            if (pick === "Re-validate Mod") {
+                validateModCommand({ autoOpenAudit: true });
+            } else if (pick === "Open Cached Report") {
+                openAuditReportForTargetCommand(null);
+            } else if (pick === "Mute Tips") {
+                disableHelpfulNotifications();
+            }
+        }).catch(() => {});
+    }
+
+    function maybeShowFirstScriptTip() {
+        if (!areHelpfulNotificationsEnabled()) return;
+        if (context.globalState.get("bf1942.tip.scriptNavigationShown", false)) return;
+        const cfg = getEffectiveConfig();
+        if (!cfg.gameInstallPath && !state.currentModRoot) return;
+        Promise.resolve(context.globalState.update("bf1942.tip.scriptNavigationShown", true)).catch(() => {});
+        Promise.resolve(
+            vscode.window.showInformationMessage(
+                "BF1942 Tip: Ctrl+Click templates, meshes, or sounds to jump inside .rfa archives, use inline CodeLens (3D Assemble / Find Usages), and press Ctrl+. for Quick Fixes.",
+                "Getting Started Guide",
+                "Got it",
+                "Mute Tips"
+            )
+        ).then((pick) => {
+            if (pick === "Getting Started Guide") {
+                vscode.commands.executeCommand("bf1942.openWalkthrough");
+            } else if (pick === "Mute Tips") {
+                disableHelpfulNotifications();
+            }
+        }).catch(() => {});
+    }
+
+    function showModSwitchedNotification(modName, isUnpacked, templateCount) {
+        const modeText = isUnpacked ? "Unpacked" : "Installed";
+        const tplPart = typeof templateCount === "number" ? ` · ${templateCount.toLocaleString()} template(s) indexed` : "";
+        let auditPart = "";
+        let buttons = [];
+        if (state.lastModAuditPayload) {
+            const errs = Number(state.lastModAuditPayload.total_errors) || 0;
+            const warns = Number(state.lastModAuditPayload.total_warnings) || 0;
+            if (state.modValidationStale) {
+                auditPart = ` · Audit out of date`;
+                buttons = ["Re-validate Mod", "Open Audit Report", "Browse Symbols"];
+            } else {
+                auditPart = ` · Audit: ${errs} err, ${warns} warn`;
+                buttons = ["Open Audit Report", "Browse Symbols", "Material Matrix"];
+            }
+        } else {
+            buttons = ["Validate Entire Mod", "Browse Symbols", "Getting Started"];
+        }
+        Promise.resolve(
+            vscode.window.showInformationMessage(
+                `BF1942: Active mod set to '${modName}' (${modeText})${tplPart}${auditPart}.`,
+                ...buttons
+            )
+        ).then((pick) => {
+            if (pick === "Re-validate Mod" || pick === "Validate Entire Mod") {
+                validateModCommand({ autoOpenAudit: true });
+            } else if (pick === "Open Audit Report") {
+                openAuditReportForTargetCommand(null);
+            } else if (pick === "Browse Symbols") {
+                browseSymbolsCommand();
+            } else if (pick === "Material Matrix") {
+                vscode.commands.executeCommand("bf1942.openMaterialMatrix");
+            } else if (pick === "Getting Started") {
+                vscode.commands.executeCommand("bf1942.openWalkthrough");
+            }
+        }).catch(() => {});
+    }
+
+    function getToolbarState() {
+        const cfg = getEffectiveConfig();
+        const isUnpacked = Boolean(state.currentModRoot);
+        const isConfigured = Boolean(cfg.gameInstallPath || state.currentModRoot || state.currentLevelDir);
+        const hasAudit = Boolean(state.lastModAuditPayload);
+        return {
+            modName: state.activeMod || "bf1942",
+            modRoot: state.currentModRoot || "",
+            levelName: state.currentLevelName || "",
+            isUnpacked,
+            modeLabel: !isConfigured ? "Setup" : (isUnpacked ? "Unpacked" : "Installed"),
+            isConfigured,
+            isBusy: Boolean(state.isBusy),
+            busyText: state.busyText || "",
+            hasAudit,
+            isStale: Boolean(state.modValidationStale),
+            staleCount: state.modStaleFilesMap ? state.modStaleFilesMap.size : 0,
+            auditErrors: hasAudit ? (Number(state.lastModAuditPayload.total_errors) || 0) : 0,
+            auditWarnings: hasAudit ? (Number(state.lastModAuditPayload.total_warnings) || 0) : 0
+        };
+    }
+
     function restoreSavedAuditSnapshotForActiveMod() {
         if (!state.initialized) return;
         const keyObj = getCurrentSnapshotKeyObj();
@@ -3133,6 +3257,9 @@ function createVfsController(vscode, context) {
                 `[BF1942] Restored AuditSnapshot for '${keyObj.modName}' (${allDiags.length} finding(s), ${isStale ? `out of date: ${staleReason}` : staleReason})`
             );
             pushFreshnessToOpenAuditPanel();
+            if (isStale) {
+                maybeNotifyStaleSnapshot(keyObj.modName, keyObj.sig, staleReason);
+            }
             return;
         }
 
@@ -3159,7 +3286,11 @@ function createVfsController(vscode, context) {
         const cfg = getEffectiveConfig();
         const scopeTag = state.problemsScope ? `${state.problemsScope.key || state.problemsScope.levelName || ""}` : "";
         const staleCount = state.modStaleFilesMap ? state.modStaleFilesMap.size : 0;
-        const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${state.currentLevelDir || ""}::${state.currentLevelName || ""}::${state.currentLevelRfa || ""}::${cfg.gameInstallPath || ""}::${state.modValidationStale ? `1:${staleCount}` : "0"}::${scopeTag}`;
+        const auditSig = state.lastModAuditPayload
+            ? `${Number(state.lastModAuditPayload.total_errors) || 0}:${Number(state.lastModAuditPayload.total_warnings) || 0}`
+            : "none";
+        const busySig = state.isBusy ? `1:${state.busyText || ""}` : "0";
+        const sig = `${state.activeMod || ""}::${state.currentModRoot || ""}::${state.currentLevelDir || ""}::${state.currentLevelName || ""}::${state.currentLevelRfa || ""}::${cfg.gameInstallPath || ""}::${state.modValidationStale ? `1:${staleCount}` : "0"}::${scopeTag}::${auditSig}::${busySig}`;
         if (sig !== lastEmittedContextSig) {
             lastEmittedContextSig = sig;
             if (state.initialized) {
@@ -4531,32 +4662,57 @@ function createVfsController(vscode, context) {
                     `${payload.summary.errors} error(s), ${payload.summary.warnings} warning(s)`
                 );
                 clearBusyIfCurrent();
-                if (!silent) {
+                if (!silent && !options.suppressToast) {
                     const label = explicitLevelRfa
                         ? `Level '${path.basename(explicitLevelRfa, path.extname(explicitLevelRfa))}'`
                         : (explicitRfaMember
                             ? path.posix.basename(explicitRfaMember.rfaMember)
                             : (levelInfo ? `Level '${levelInfo.levelName}'` : path.basename(standaloneFile || "script")));
-                    vscode.window.showInformationMessage(
-                        `BF1942 (${modName}): ${label} — ${payload.summary.errors} error(s), ${payload.summary.warnings} warning(s).`
-                    );
+                    const errCnt = Number(payload.summary.errors) || 0;
+                    const warnCnt = Number(payload.summary.warnings) || 0;
+                    const btns = (errCnt + warnCnt > 0)
+                        ? ["Open Problems", "Open Audit Report"]
+                        : (areHelpfulNotificationsEnabled() ? ["Browse Symbols", "Open Audit Report"] : []);
+                    Promise.resolve(
+                        vscode.window.showInformationMessage(
+                            `BF1942 (${modName}): ${label} — ${errCnt} error(s), ${warnCnt} warning(s).`,
+                            ...btns
+                        )
+                    ).then((pick) => {
+                        if (pick === "Open Problems") vscode.commands.executeCommand("workbench.actions.view.problems");
+                        else if (pick === "Open Audit Report") openAuditReportForTargetCommand(null);
+                        else if (pick === "Browse Symbols") browseSymbolsCommand();
+                    }).catch(() => {});
                 }
-            } else if (!silent && payload.symbols) {
+            } else if (!silent && !options.suppressToast && payload.symbols) {
                 clearBusyIfCurrent();
                 const tplCount = Object.keys(payload.symbols.object_templates || {}).length;
                 const isPackedNonLevelRfa = Boolean(doc && doc.uri.scheme === RFA_URI_SCHEME && !explicitLevelRfa && !explicitLevelName);
                 if (isPackedNonLevelRfa) {
                     const pick = await vscode.window.showInformationMessage(
-                        `BF1942 (${modName}): Indexed ${tplCount} template(s). Run Mod Audit to validate full Objects/Menu archives.`,
-                        "Audit Mod..."
+                        `BF1942 (${modName}): Indexed ${tplCount} template(s). Run Validate Entire Mod to check all archives & levels.`,
+                        "Validate Entire Mod",
+                        "Browse Symbols"
                     );
-                    if (pick === "Audit Mod...") {
-                        await auditModLevelsCommand();
+                    if (pick === "Validate Entire Mod") {
+                        await validateModCommand({ autoOpenAudit: true });
+                    } else if (pick === "Browse Symbols") {
+                        await browseSymbolsCommand();
                     }
                 } else {
-                    vscode.window.showInformationMessage(
-                        `BF1942 (${modName}): Indexed ${tplCount} template(s). Open a .con script or level file to run validation.`
+                    const pick = await vscode.window.showInformationMessage(
+                        `BF1942 (${modName}): Indexed ${tplCount} template(s).`,
+                        "Validate Entire Mod",
+                        "Browse Symbols",
+                        "Material Matrix"
                     );
+                    if (pick === "Validate Entire Mod") {
+                        await validateModCommand({ autoOpenAudit: true });
+                    } else if (pick === "Browse Symbols") {
+                        await browseSymbolsCommand();
+                    } else if (pick === "Material Matrix") {
+                        await vscode.commands.executeCommand("bf1942.openMaterialMatrix");
+                    }
                 }
             }
             return payload;
@@ -4679,6 +4835,11 @@ function createVfsController(vscode, context) {
             detail: "Open the single-page Configuration & Storage dashboard",
             action: "configure-paths"
         });
+        items.push({
+            label: "$(question) Getting Started Guide",
+            description: "Interactive step-by-step walkthrough of BF1942 Toolkit features",
+            action: "open-walkthrough"
+        });
 
         const mods = cfg.gameInstallPath ? listInstalledModsFast(cfg.gameInstallPath) : [];
         if (mods.length > 0) {
@@ -4738,17 +4899,19 @@ function createVfsController(vscode, context) {
             await configurePathsWizard(false);
             return;
         }
-            if (chosen.action === "reset-auto") {
+        if (chosen.action === "open-walkthrough") {
+            await vscode.commands.executeCommand("bf1942.openWalkthrough");
+            return;
+        }
+        if (chosen.action === "reset-auto") {
             await setWorkspaceDevEnvOverride(null);
             state.currentModRoot = null;
             state.symbolsKey = "";
             state.lastSummary = null;
             updateStatusBar();
-            const res = await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
-            if (res && res.symbols && !res.summary) {
-                const count = Object.keys(res.symbols.object_templates || {}).length;
-                vscode.window.showInformationMessage(`BF1942: Switched to '${state.activeMod}' (${count} ObjectTemplates indexed).`);
-            }
+            const res = await runCheck(activeEditor ? activeEditor.document : null, { silent: false, suppressToast: true });
+            const count = res && res.symbols ? Object.keys(res.symbols.object_templates || {}).length : undefined;
+            showModSwitchedNotification(state.activeMod || "bf1942", Boolean(state.currentModRoot), count);
             return;
         }
         if (chosen.action === "pick-mod-root") {
@@ -4771,11 +4934,9 @@ function createVfsController(vscode, context) {
             state.lastSummary = null;
             persistLastSession();
             updateStatusBar();
-            const payload = await runCheck(null, { silent: false, modRootPath: det.modRoot, modName: det.modName });
-            if (payload && payload.symbols && !payload.summary) {
-                const count = Object.keys(payload.symbols.object_templates || {}).length;
-                vscode.window.showInformationMessage(`BF1942: Active dev environment set to '${det.modName}' (${count} ObjectTemplates indexed).`);
-            }
+            const payload = await runCheck(null, { silent: false, suppressToast: true, modRootPath: det.modRoot, modName: det.modName });
+            const count = payload && payload.symbols ? Object.keys(payload.symbols.object_templates || {}).length : undefined;
+            showModSwitchedNotification(det.modName, true, count);
             return;
         }
         if (chosen.action === "pick-level-dir") {
@@ -4807,11 +4968,9 @@ function createVfsController(vscode, context) {
             state.lastSummary = null;
             persistLastSession();
             updateStatusBar();
-            const payload = await runCheck(null, { silent: false, modRootPath: chosen.modRoot, modName: state.activeMod });
-            if (payload && payload.symbols && !payload.summary) {
-                const count = Object.keys(payload.symbols.object_templates || {}).length;
-                vscode.window.showInformationMessage(`BF1942: Active dev environment set to '${state.activeMod}' (${count} ObjectTemplates indexed).`);
-            }
+            const payload = await runCheck(null, { silent: false, suppressToast: true, modRootPath: chosen.modRoot, modName: state.activeMod });
+            const count = payload && payload.symbols ? Object.keys(payload.symbols.object_templates || {}).length : undefined;
+            showModSwitchedNotification(state.activeMod, true, count);
             return;
         }
         if (chosen.action === "select-installed-mod") {
@@ -4827,11 +4986,9 @@ function createVfsController(vscode, context) {
             state.lastSummary = null;
             persistLastSession();
             updateStatusBar();
-            const payload = await runCheck(null, { silent: false, forceSymbolsMod: chosen.modFolder });
-            if (payload && payload.symbols && !payload.summary) {
-                const count = Object.keys(payload.symbols.object_templates || {}).length;
-                vscode.window.showInformationMessage(`BF1942: Active mod set to '${chosen.modFolder}' (${count} ObjectTemplates indexed).`);
-            }
+            const payload = await runCheck(null, { silent: false, suppressToast: true, forceSymbolsMod: chosen.modFolder });
+            const count = payload && payload.symbols ? Object.keys(payload.symbols.object_templates || {}).length : undefined;
+            showModSwitchedNotification(chosen.modFolder, false, count);
         }
     }
 
@@ -7250,6 +7407,9 @@ function createVfsController(vscode, context) {
     async function handleActiveDocument(doc) {
         updateStatusBar();
         if (!doc) return;
+        if (isBfDocument(doc)) {
+            maybeShowFirstScriptTip();
+        }
 
         // Preserve diagnostics already populated for this exact document (e.g. just clicked from
         // the Audit Report webview) so the first-open symbol/check refresh never blanks squigglies
@@ -9792,6 +9952,7 @@ function createVfsController(vscode, context) {
     return {
         onDidChangeContext: contextChangeEmitter.event,
         onDidChangeModFiles: modFilesChangeEmitter.event,
+        getToolbarState,
         isModValidationStale: () => Boolean(state.modValidationStale),
         getCurrentLevelName: () => state.currentLevelName,
         getCurrentLevelRfa: () => state.currentLevelRfa,

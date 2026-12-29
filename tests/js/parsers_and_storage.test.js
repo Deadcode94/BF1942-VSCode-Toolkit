@@ -1103,3 +1103,100 @@ describe("vfs_integration.js — Mod Selector Pinning & RunCheck Target Guard", 
         assert.equal(m1, m2);
     });
 });
+
+describe("sidebar_toolbar.js & Walkthrough Manifest Integrity", () => {
+    const toolbar = require("../../src/sidebar_toolbar");
+
+    it("renders compact always-visible Sidebar Toolbar HTML with valid inline JS and live state transitions", () => {
+        const html = toolbar.buildSidebarToolbarHtml({
+            modName: "GCMOD",
+            isUnpacked: true,
+            modeLabel: "Unpacked",
+            isConfigured: true,
+            hasAudit: true,
+            isStale: true,
+            staleCount: 3,
+            auditErrors: 2,
+            auditWarnings: 15
+        });
+        assert.match(html, /Content-Security-Policy/);
+        assert.match(html, /data-cmd="bf1942\.selectMod"/);
+        assert.match(html, /data-cmd="bf1942\.validateMod"/);
+        assert.match(html, /data-cmd="bf1942\.openAuditReport"/);
+        assert.match(html, /data-cmd="bf1942\.browseSymbols"/);
+        assert.match(html, /data-cmd="bf1942\.openMaterialMatrix"/);
+        assert.match(html, /data-cmd="bf1942\.configurePaths"/);
+        assert.match(html, /data-cmd="bf1942\.openWalkthrough"/);
+
+        const scriptMatch = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
+        assert.ok(scriptMatch && scriptMatch[1], "Expected inline script in Sidebar Toolbar HTML");
+        assert.doesNotThrow(() => new Function(scriptMatch[1]));
+
+        // Execute inline script in sandbox to verify live state updates
+        const posted = [];
+        const winListeners = {};
+        const els = {};
+        const makeEl = (id) => ({
+            id, textContent: "", className: "", title: "",
+            attrs: {},
+            classList: {
+                _set: new Set(),
+                add(...xs) { xs.forEach((x) => this._set.add(x)); },
+                remove(...xs) { xs.forEach((x) => this._set.delete(x)); },
+                contains(x) { return this._set.has(x); }
+            },
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+            getAttribute(k) { return this.attrs[k] || null; }
+        });
+        for (const id of ["mod-name", "mod-tag", "btn-mod", "btn-status", "status-txt", "btn-validate", "btn-audit"]) {
+            els[id] = makeEl(id);
+        }
+        const sandbox = {
+            Number, String, Boolean, Object, Array,
+            acquireVsCodeApi: () => ({ postMessage: (m) => posted.push(m) }),
+            document: {
+                addEventListener() {},
+                getElementById: (id) => els[id] || null
+            },
+            window: {
+                addEventListener: (ev, fn) => { (winListeners[ev] ||= []).push(fn); }
+            }
+        };
+        vm.runInNewContext(scriptMatch[1], sandbox);
+        assert.equal(els["mod-name"].textContent, "GCMOD");
+        assert.equal(els["mod-tag"].textContent, "Unpacked");
+        assert.equal(els["status-txt"].textContent, "Stale (3)");
+        assert.equal(els["btn-validate"].classList.contains("stale-hi"), true);
+
+        // Push clean up-to-date audit state
+        for (const fn of (winListeners.message || [])) {
+            fn({ data: { type: "state", state: { modName: "bf1942", isUnpacked: false, isConfigured: true, hasAudit: true, isStale: false, auditErrors: 0, auditWarnings: 0 } } });
+        }
+        assert.equal(els["mod-name"].textContent, "bf1942");
+        assert.equal(els["mod-tag"].textContent, "Installed");
+        assert.equal(els["status-txt"].textContent, "Clean");
+        assert.equal(els["btn-status"].attrs["data-cmd"], "bf1942.openAuditReport");
+    });
+
+    it("declares bf1942.toolbar above modExplorer and valid walkthrough markdown files in package.json", () => {
+        const repoRoot = path.resolve(__dirname, "..", "..");
+        const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+        const explorerViews = pkg.contributes.views["bf1942-explorer"];
+        assert.equal(explorerViews[0].id, "bf1942.toolbar");
+        assert.equal(explorerViews[0].type, "webview");
+        assert.equal(explorerViews[1].id, "bf1942.modExplorer");
+
+        assert.equal(pkg.contributes.configuration.properties["bf1942.showHelpfulNotifications"].default, true);
+        assert.ok(pkg.contributes.commands.some((c) => c.command === "bf1942.openWalkthrough"));
+
+        const wts = pkg.contributes.walkthroughs;
+        assert.ok(Array.isArray(wts) && wts.length >= 1);
+        const gs = wts.find((w) => w.id === "bf1942.gettingStarted");
+        assert.ok(gs && Array.isArray(gs.steps) && gs.steps.length === 5);
+        for (const st of gs.steps) {
+            const mdPath = path.join(repoRoot, st.media.markdown);
+            assert.ok(fs.existsSync(mdPath), `Missing walkthrough markdown: ${st.media.markdown}`);
+            assert.ok(fs.readFileSync(mdPath, "utf8").trim().length > 40);
+        }
+    });
+});

@@ -1553,14 +1553,12 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
 
     function syncHeaders() {
         const { modName, modRoot, cfg, problemsScope } = getDisplayMeta();
+        modBrowserView.title = "Mod Browser";
         if (modRoot) {
-            modBrowserView.title = `Mod Browser — ${modName}`;
-            modBrowserView.description = "Unpacked";
+            modBrowserView.description = `${modName} · Unpacked`;
         } else if (cfg.gameInstallPath) {
-            modBrowserView.title = `Mod Browser — ${modName}`;
-            modBrowserView.description = "Installed";
+            modBrowserView.description = `${modName} · Installed`;
         } else {
-            modBrowserView.title = "Mod Browser";
             modBrowserView.description = "Not configured";
         }
 

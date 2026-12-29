@@ -9,6 +9,7 @@ const rfaInspector = require("./rfa_inspector");
 const rfaPacker = require("./rfa_packer");
 const debugRunner = require("./debug_runner");
 const modExplorer = require("./mod_explorer");
+const sidebarToolbar = require("./sidebar_toolbar");
 
 let cachedDocs = null;
 let cachedSscDocs = null;
@@ -2787,11 +2788,26 @@ function activate(context) {
     const packerHooks = rfaPacker.registerRfaPacker(vscode, context, vfsCtrl);
     vfsCtrl.attachPackerHooks(packerHooks);
     debugRunner.registerDebugRunner(vscode, context, vfsCtrl);
+    sidebarToolbar.registerSidebarToolbar(vscode, context, vfsCtrl);
     modExplorer.registerModExplorer(vscode, context, vfsCtrl, {
         extractConOutline,
         extractSscOutline,
         extractRsOutline
     });
+    const openWalkthroughCmd = vscode.commands.registerCommand("bf1942.openWalkthrough", async () => {
+        try {
+            await vscode.commands.executeCommand(
+                "workbench.action.openWalkthrough",
+                "local-dev.bf1942-toolkit#bf1942.gettingStarted",
+                false
+            );
+        } catch (_err) {
+            vscode.window.showInformationMessage(
+                "BF1942 Toolkit: Use the Quick Actions bar in the BF1942 sidebar or click the bottom-left status bar pill to configure paths, validate your mod, browse symbols, or open Material Matrix."
+            );
+        }
+    });
+    context.subscriptions.push(openWalkthroughCmd);
 
     // --- .con / .inc providers ---
     const conHover = vscode.languages.registerHoverProvider("bf1942", {
