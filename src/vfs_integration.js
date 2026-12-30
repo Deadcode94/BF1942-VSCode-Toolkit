@@ -769,6 +769,72 @@ function pruneRecentModRoots(rawList, maxEntries = 8) {
 }
 
 /**
+ * Determine which VS Code ViewColumn to open a referenced file, inspector jump, or inline preview in.
+ * - "active": always open in ViewColumn.Active (never auto-splits).
+ * - "beside": always open in ViewColumn.Beside (auto-splits if 1 group exists).
+ * - "auto" (default): if 2+ editor groups already exist, reuse the other existing group so splits
+ *   stay visible without spawning a 3rd column; if only 1 group exists, stay in ViewColumn.Active.
+ */
+function resolveOpenViewColumn(mode, tabGroupColumns, activeColumn, ViewColumn) {
+    const m = String(mode || "auto").toLowerCase();
+    const VC = ViewColumn || { Active: -1, Beside: -2 };
+    if (m === "active") return VC.Active;
+    if (m === "beside") return VC.Beside;
+    const cols = Array.isArray(tabGroupColumns)
+        ? tabGroupColumns.filter((c) => typeof c === "number" && c > 0)
+        : [];
+    if (cols.length >= 2) {
+        const other = cols.find((c) => c !== activeColumn);
+        if (typeof other === "number") return other;
+        return VC.Beside;
+    }
+    return VC.Active;
+}
+
+/**
+ * Build trusted hover Markdown for an external BF1942 symbol with directly clickable
+ * definition links and a clickable "Referenced in N location(s)" action (no Ctrl+Click / Shift+F12 required).
+ */
+function buildSymbolHoverMarkdown(hit) {
+    if (!hit || !Array.isArray(hit.locs) || hit.locs.length === 0) return null;
+    const kindLabel = String(hit.kind || "symbol").replace(/_/g, " ");
+    const header = hit.type
+        ? `**${hit.name}** (\`${hit.type}\`)`
+        : `**${hit.name}** (${kindLabel})`;
+    const makeOpenArg = (loc) => encodeURIComponent(JSON.stringify({
+        absPath: loc.absPath || "",
+        rfaPath: loc.rfaPath || "",
+        rfaMember: loc.rfaMember || "",
+        layer: loc.layer || "RFA",
+        line: loc.line || 1
+    }));
+    const lines = hit.locs.slice(0, 5).map((loc) => {
+        const where = loc.rfaMember
+            ? `${path.basename(loc.rfaPath)} :: ${loc.rfaMember}`
+            : loc.absPath;
+        return `- **[${loc.layer}]** [${where}:${loc.line}](command:bf1942.openRfaLink?${makeOpenArg(loc)}) (\`${loc.action}\`)`;
+    });
+    const actions = [];
+    actions.push(`[$(go-to-file) Go to Definition](command:bf1942.openRfaLink?${makeOpenArg(hit.locs[0])})`);
+    const refCount = Array.isArray(hit.refs) ? hit.refs.length : 0;
+    if (refCount > 0) {
+        const refsArg = encodeURIComponent(JSON.stringify({
+            name: hit.name,
+            kind: hit.kind || "object_templates"
+        }));
+        actions.push(`[$(references) Referenced in ${refCount} location${refCount === 1 ? "" : "s"}](command:bf1942.showSymbolRefs?${refsArg})`);
+    }
+    if (hit.kind === "object_templates") {
+        const usagesArg = encodeURIComponent(JSON.stringify(hit.name));
+        actions.push(`[$(search) Find All Usages Across Mod](command:bf1942.findTemplateUsages?${usagesArg})`);
+    }
+    return {
+        markdown: `${header}\n\n${lines.join("\n")}\n\n${actions.join(" · ")}`,
+        trusted: true
+    };
+}
+
+/**
  * Map a normalized BF1942 VFS relative path (e.g. "objects/vehicles/land/willy/objects.con"
  * or "bf1942/levels/el_alamein/init.con") to the archive directory & stem where it lives
  * inside a mod's Archives/ folder.
@@ -5789,9 +5855,9 @@ function createVfsController(vscode, context) {
             assemblyPanel.webview.onDidReceiveMessage(async (msg) => {
                 if (!msg || typeof msg !== "object") return;
                 if (msg.type === "openSymbol") {
-                    await openAuditLocation(msg, vscode.ViewColumn.Active);
+                    await openAuditLocation(msg, getSmartOpenViewColumn(assemblyPanel ? assemblyPanel.viewColumn : undefined));
                 } else if (msg.type === "openRs" && msg.rsPayload) {
-                    await openAuditLocation(msg.rsPayload, vscode.ViewColumn.Active);
+                    await openAuditLocation(msg.rsPayload, getSmartOpenViewColumn(assemblyPanel ? assemblyPanel.viewColumn : undefined));
                 } else if (msg.type === "assembleEntity" && msg.key) {
                     await openAssembledEntityPreview(msg.key);
                 } else if (msg.type === "loadEnvmap") {
@@ -6229,7 +6295,7 @@ function createVfsController(vscode, context) {
 
     const symbolsBrowser = createSymbolsBrowserController(vscode, {
         openSymbol: async (msg) => {
-            await openAuditLocation(msg, vscode.ViewColumn.Active);
+            await openAuditLocation(msg, getSmartOpenViewColumn());
         },
         assembleEntity: async (msg) => {
             if (msg && msg.key) await openAssembledEntityPreview(msg.key);
@@ -6454,7 +6520,7 @@ function createVfsController(vscode, context) {
             levelName: state.currentLevelName || ""
         });
         const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
-        await vscode.window.showTextDocument(doc, { preview: true });
+        await vscode.window.showTextDocument(doc, { viewColumn: getSmartOpenViewColumn(), preview: false });
     }
 
     async function exportBundleCommand(explicitArg) {
@@ -6726,7 +6792,8 @@ function createVfsController(vscode, context) {
                     backupTotalLabel: st.backupTotalLabel,
                     backupTargetCount: st.backupTargetCount,
                     operationLogMode: st.operationLogMode,
-                    logFilePath: st.logFilePath
+                    logFilePath: st.logFilePath,
+                    openTargetColumn: String(rawCfg.get("openTargetColumn", "auto") || "auto")
                 };
             },
             async browseGame() {
@@ -6794,6 +6861,11 @@ function createVfsController(vscode, context) {
                 }
                 await wsCfg.update("backupsMode", mode, vscode.ConfigurationTarget.Global);
                 updateStatusBar();
+            },
+            async setOpenTargetColumn(mode) {
+                const allowed = new Set(["auto", "active", "beside"]);
+                if (!allowed.has(mode)) return;
+                await vscode.workspace.getConfiguration("bf1942").update("openTargetColumn", mode, vscode.ConfigurationTarget.Global);
             },
             async browseBackupCustom() {
                 const dlg = await vscode.window.showOpenDialog({
@@ -7869,7 +7941,7 @@ function createVfsController(vscode, context) {
                 if (Array.isArray(loc.levelDiagnostics) && loc.levelDiagnostics.length > 0) {
                     applyDiagnosticList(loc.levelDiagnostics);
                 }
-                await openAuditLocation(loc, vscode.ViewColumn.Active);
+                await openAuditLocation(loc, getSmartOpenViewColumn(panel ? panel.viewColumn : undefined));
             },
             openLevelNav: async (nav) => {
                 if (!nav || typeof nav !== "object") return;
@@ -8265,13 +8337,31 @@ function createVfsController(vscode, context) {
         return null;
     }
 
-    async function openAuditLocation(loc, viewColumn = vscode.ViewColumn.Beside) {
+    function getSmartOpenViewColumn(sourceColumn) {
+        const rawCfg = vscode.workspace.getConfiguration("bf1942");
+        const mode = String(rawCfg.get("openTargetColumn", "auto") || "auto");
+        const tabGroups = (vscode.window.tabGroups && Array.isArray(vscode.window.tabGroups.all))
+            ? vscode.window.tabGroups.all
+            : [];
+        const cols = tabGroups.map((g) => g.viewColumn).filter((c) => typeof c === "number");
+        const activeCol = (typeof sourceColumn === "number" && sourceColumn > 0)
+            ? sourceColumn
+            : (vscode.window.tabGroups && vscode.window.tabGroups.activeTabGroup
+                ? vscode.window.tabGroups.activeTabGroup.viewColumn
+                : (vscode.window.activeTextEditor ? vscode.window.activeTextEditor.viewColumn : undefined));
+        return resolveOpenViewColumn(mode, cols, activeCol, vscode.ViewColumn);
+    }
+
+    async function openAuditLocation(loc, viewColumn = null) {
         if (!loc || typeof loc !== "object") return;
+        const resolvedCol = (typeof viewColumn === "number")
+            ? viewColumn
+            : (loc.fromSidebar ? vscode.ViewColumn.Active : getSmartOpenViewColumn());
         const targetPathCheck = String(loc.rfaMember || loc.absPath || "").toLowerCase();
         if (targetPathCheck.endsWith(".sm")) {
             if (loc.absPath && !loc.rfaPath && fs.existsSync(loc.absPath)) {
                 await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(loc.absPath), {
-                    viewColumn: vscode.ViewColumn.Active,
+                    viewColumn: resolvedCol,
                     preview: false
                 });
                 return;
@@ -8282,7 +8372,8 @@ function createVfsController(vscode, context) {
                 rfaPath: loc.rfaPath || "",
                 rfaMember: loc.rfaMember || "",
                 relPath: loc.rfaMember || loc.absPath || "",
-                layer: loc.layer || (loc.rfaPath ? "BF1942" : "DISK")
+                layer: loc.layer || (loc.rfaPath ? "BF1942" : "DISK"),
+                fromSidebar: Boolean(loc.fromSidebar)
             });
             return;
         }
@@ -8300,7 +8391,7 @@ function createVfsController(vscode, context) {
         }
         const doc = await vscode.workspace.openTextDocument(uri);
         await vscode.window.showTextDocument(doc, {
-            viewColumn,
+            viewColumn: resolvedCol,
             selection: sel,
             preview: false
         });
@@ -8405,7 +8496,7 @@ function createVfsController(vscode, context) {
     async function showFileCallersCommand(arg) {
         // Direct jump when invoked from a single-caller CodeLens
         if (arg && typeof arg === "object" && (arg.absPath || (arg.rfaPath && arg.rfaMember))) {
-            await openAuditLocation(arg, vscode.ViewColumn.Active);
+            await openAuditLocation(arg, getSmartOpenViewColumn());
             return;
         }
         const doc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
@@ -8415,7 +8506,7 @@ function createVfsController(vscode, context) {
         }
         const info = resolveFileCallersForDoc(doc);
         if (info.callers.length === 1) {
-            await openAuditLocation(info.callers[0], vscode.ViewColumn.Active);
+            await openAuditLocation(info.callers[0], getSmartOpenViewColumn());
             return;
         }
         if (info.callers.length > 1) {
@@ -8430,7 +8521,7 @@ function createVfsController(vscode, context) {
                 placeHolder: "Select a caller to jump to its reference line"
             });
             if (picked && picked.caller) {
-                await openAuditLocation(picked.caller, vscode.ViewColumn.Active);
+                await openAuditLocation(picked.caller, getSmartOpenViewColumn());
             }
             return;
         }
@@ -8782,13 +8873,16 @@ function createVfsController(vscode, context) {
                         rfaMember: msg.rfaMember || "",
                         layer: msg.layer || "MOD",
                         line: msg.line || 1
-                    }, vscode.ViewColumn.Beside);
+                    }, getSmartOpenViewColumn(usagesPanel ? usagesPanel.viewColumn : undefined));
                 } else if (msg.type === "searchTemplate" && msg.template) {
                     await findTemplateUsagesCommand(String(msg.template));
                 } else if (msg.type === "exportMarkdown" && msg.filtered) {
                     const md = formatUsagesMarkdownReport(msg.filtered);
                     const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
-                    await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
+                    await vscode.window.showTextDocument(doc, {
+                        viewColumn: getSmartOpenViewColumn(usagesPanel ? usagesPanel.viewColumn : undefined),
+                        preview: false
+                    });
                 }
             });
         } else {
@@ -9077,7 +9171,59 @@ function createVfsController(vscode, context) {
     const subCmdOpenEnclosingVfs = vscode.commands.registerCommand("bf1942.openEnclosingVfs", openEnclosingVfsCommand);
     const subCmdOpenRfaLink = vscode.commands.registerCommand("bf1942.openRfaLink", async (arg) => {
         if (arg && typeof arg === "object") {
-            await openAuditLocation(arg, vscode.ViewColumn.Active);
+            const col = arg.fromSidebar ? vscode.ViewColumn.Active : getSmartOpenViewColumn();
+            await openAuditLocation(arg, col);
+        }
+    });
+    const subCmdShowSymbolRefs = vscode.commands.registerCommand("bf1942.showSymbolRefs", async (arg) => {
+        if (!arg || typeof arg !== "object" || !arg.name || !state.symbols) return;
+        const regKey = (arg.kind && state.symbols[arg.kind]) ? arg.kind : "object_templates";
+        const isObjTpl = regKey === "object_templates";
+        const rec = (state.symbols[regKey] || {})[String(arg.name).toLowerCase()];
+        const rawRefs = (rec && Array.isArray(rec.r)) ? rec.r : [];
+        const refs = rawRefs.map((t) => unpackSymbolReference(state.symbols, t)).filter(Boolean);
+        if (refs.length === 0) {
+            if (isObjTpl) {
+                await findTemplateUsagesCommand(arg.name);
+            } else {
+                vscode.window.showInformationMessage(`BF1942: No active-context references found for '${arg.name}'.`);
+            }
+            return;
+        }
+        if (refs.length === 1) {
+            await openAuditLocation(refs[0], getSmartOpenViewColumn());
+            return;
+        }
+        const items = [];
+        if (isObjTpl) {
+            items.push({
+                label: `$(search) Find All Usages Across Entire Mod (${arg.name})...`,
+                description: "Scan all levels & mod archives in Find Usages panel",
+                openAllUsages: true
+            });
+            items.push({ label: `Active Context References (${refs.length})`, kind: vscode.QuickPickItemKind.Separator });
+        }
+        for (const r of refs) {
+            const disp = r.rfaMember
+                ? `${path.basename(r.rfaPath)} :: ${r.rfaMember}`
+                : (state.currentModRoot ? path.relative(state.currentModRoot, r.absPath).replace(/\\/g, "/") : r.absPath);
+            items.push({
+                label: `$(arrow-right) ${path.posix.basename(String(disp).replace(/\\/g, "/"))}:${r.line}`,
+                description: disp,
+                ref: r
+            });
+        }
+        const chosen = await vscode.window.showQuickPick(items, {
+            title: `BF1942: References to '${arg.name}' (${refs.length})`,
+            placeHolder: "Select a reference to jump to..."
+        });
+        if (!chosen) return;
+        if (chosen.openAllUsages) {
+            await findTemplateUsagesCommand(arg.name);
+            return;
+        }
+        if (chosen.ref) {
+            await openAuditLocation(chosen.ref, getSmartOpenViewColumn());
         }
     });
     const subCmdRevealAsset = vscode.commands.registerCommand("bf1942.revealAsset", async (arg) => {
@@ -9723,7 +9869,7 @@ function createVfsController(vscode, context) {
             materialMatrixPanel.webview.onDidReceiveMessage(async (msg) => {
                 if (!msg || typeof msg !== "object") return;
                 if (msg.type === "openFile") {
-                    await openAuditLocation(msg, vscode.ViewColumn.Active);
+                    await openAuditLocation(msg, getSmartOpenViewColumn(materialMatrixPanel ? materialMatrixPanel.viewColumn : undefined));
                 } else if (msg.type === "openSymbol") {
                     const symKey = String(msg.name || "").trim().toLowerCase();
                     if (!symKey) return;
@@ -9733,7 +9879,7 @@ function createVfsController(vscode, context) {
                     if (rec && Array.isArray(rec.l) && rec.l.length > 0) {
                         const [layer, line, , absPath, rfaIdx, rfaMember] = rec.l[0];
                         const rfaPath = (typeof rfaIdx === "number" && rfaIdx >= 0 && rfaIdx < rfaTable.length) ? rfaTable[rfaIdx] : "";
-                        await openAuditLocation({ absPath: absPath || "", rfaPath, rfaMember: rfaMember || "", layer: layer || "BF1942", line: line || 1 }, vscode.ViewColumn.Active);
+                        await openAuditLocation({ absPath: absPath || "", rfaPath, rfaMember: rfaMember || "", layer: layer || "BF1942", line: line || 1 }, getSmartOpenViewColumn(materialMatrixPanel ? materialMatrixPanel.viewColumn : undefined));
                     } else {
                         vscode.window.showInformationMessage(`Template '${msg.name}' was not found in the indexed mod symbols.`);
                     }
@@ -10059,6 +10205,7 @@ function createVfsController(vscode, context) {
     }
 
     const mediaPreview = createMediaPreviewController(vscode, readAssetBinaryBytes, {
+        resolveViewColumn: (payload) => (payload && payload.fromSidebar ? vscode.ViewColumn.Active : getSmartOpenViewColumn()),
         resolveRsForMesh,
         resolveTextureForRs,
         resolveCollisionMaterials,
@@ -10266,7 +10413,7 @@ function createVfsController(vscode, context) {
         { dispose: () => { if (rfaDecoTimer) { clearTimeout(rfaDecoTimer); rfaDecoTimer = null; } } },
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdFindTemplateUsages, subCmdDiffAgainstBase, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
-        subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
+        subCmdOpenRfaLink, subCmdShowSymbolRefs, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
 
@@ -10627,22 +10774,7 @@ function createVfsController(vscode, context) {
 
             const hit = findExternalSymbolLocations(state.symbols, lineText, charIndex);
             if (hit && hit.locs && hit.locs.length > 0) {
-                const kindLabel = hit.kind.replace(/_/g, " ");
-                const header = hit.type
-                    ? `**${hit.name}** (\`${hit.type}\`)`
-                    : `**${hit.name}** (${kindLabel})`;
-                const lines = hit.locs.slice(0, 5).map((loc) => {
-                    const where = loc.rfaMember
-                        ? `${path.basename(loc.rfaPath)} :: \`${loc.rfaMember}\``
-                        : `\`${loc.absPath}\``;
-                    return `- **[${loc.layer}]** ${where} (line ${loc.line}, \`${loc.action}\`)`;
-                });
-                const refCount = Array.isArray(hit.refs) ? hit.refs.length : 0;
-                const refNote = refCount > 0 ? `\n\nReferenced in **${refCount}** location(s) — *Ctrl+Click or Shift+F12 to inspect.*` : "\n\n*Ctrl+Click to jump to definition.*";
-                return {
-                    markdown: `${header}\n\n${lines.join("\n")}${refNote}`,
-                    trusted: false
-                };
+                return buildSymbolHoverMarkdown(hit);
             }
             const cfg = getEffectiveConfig();
             const assetCtx = {
@@ -11662,6 +11794,8 @@ module.exports = {
     shouldRfaTabSwitchContext,
     computeMemoryCacheLimits,
     putByteBudgetedLru,
+    resolveOpenViewColumn,
+    buildSymbolHoverMarkdown,
     inferArchiveFamilyFromVfsPath,
     sortRfaStackDescending,
     pruneRecentModRoots,

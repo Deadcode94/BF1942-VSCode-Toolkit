@@ -1331,4 +1331,39 @@ describe("UX Polish — Texture Pan/Zoom, Diff VFS Helpers & Mod Browser Create 
         assert.match(modExplorer.buildStarterTemplateContent("sound-ssc", { name: "Engine" }), /newPatch[\s\S]*beginEffect[\s\S]*endEffect/);
         assert.match(modExplorer.buildStarterTemplateContent("shader-rs", { name: "Hull" }), /subshader "Hull_Material" "StandardMesh\/Default"/);
     });
+
+    it("resolves smart openTargetColumn ('auto'/'active'/'beside') and builds clickable symbol hover links", () => {
+        const VC = { Active: -1, Beside: -2 };
+        // Auto with 1 group -> Active (no unexpected split beside AI chat)
+        assert.equal(vfs.resolveOpenViewColumn("auto", [1], 1, VC), VC.Active);
+        // Auto with 2 groups -> reuses the other existing group
+        assert.equal(vfs.resolveOpenViewColumn("auto", [1, 2], 1, VC), 2);
+        assert.equal(vfs.resolveOpenViewColumn("auto", [1, 2], 2, VC), 1);
+        // Explicit active / beside overrides
+        assert.equal(vfs.resolveOpenViewColumn("active", [1, 2], 1, VC), VC.Active);
+        assert.equal(vfs.resolveOpenViewColumn("beside", [1], 1, VC), VC.Beside);
+
+        // Hover markdown has clickable definition link, clickable reference count, and Find All Usages
+        const hover = vfs.buildSymbolHoverMarkdown({
+            kind: "object_templates",
+            name: "Willy",
+            type: "PlayerControlObject",
+            locs: [
+                { layer: "BF1942", rfaPath: "C:\\Objects.rfa", rfaMember: "objects/vehicles/land/willy/objects.con", line: 4, action: "create" }
+            ],
+            refs: [{ line: 12 }, { line: 28 }]
+        });
+        assert.equal(hover.trusted, true);
+        assert.match(hover.markdown, /command:bf1942\.openRfaLink\?/);
+        assert.match(hover.markdown, /Go to Definition/);
+        assert.match(hover.markdown, /Referenced in 2 locations\]\(command:bf1942\.showSymbolRefs\?/);
+        assert.match(hover.markdown, /Find All Usages Across Mod\]\(command:bf1942\.findTemplateUsages\?/);
+
+        // Setting declared in package.json with auto default
+        const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "..", "package.json"), "utf8"));
+        const prop = pkg.contributes.configuration.properties["bf1942.openTargetColumn"];
+        assert.ok(prop);
+        assert.equal(prop.default, "auto");
+        assert.deepEqual(prop.enum, ["auto", "active", "beside"]);
+    });
 });

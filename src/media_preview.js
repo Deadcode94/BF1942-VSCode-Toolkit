@@ -948,20 +948,27 @@ function buildLoadingHtml(title, subtitle) {
 }
 
 function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHooks = null) {
-    let previewPanel = null;
-    let panelDisposed = true;
-    let loadSeq = 0;
-    let currentPayload = null;
-    let currentRsPayload = null;
+    function createSlot(viewType) {
+        return {
+            viewType,
+            panel: null,
+            disposed: true,
+            loadSeq: 0,
+            currentPayload: null,
+            currentRsPayload: null
+        };
+    }
+    const mediaSlot = createSlot("bf1942.mediaPreview");
+    const meshSlot = createSlot("bf1942.meshPreview");
     const thumbCache = new Map();
     const MAX_THUMB_CACHE = 64;
 
-    function isPanelAlive(panel, seq) {
-        return Boolean(panel && !panelDisposed && panel === previewPanel && seq === loadSeq);
+    function isSlotAlive(slot, panel, seq) {
+        return Boolean(slot && panel && !slot.disposed && panel === slot.panel && seq === slot.loadSeq);
     }
 
-    function safeSetHtml(panel, seq, html) {
-        if (!isPanelAlive(panel, seq)) return false;
+    function safeSetHtml(slot, panel, seq, html) {
+        if (!isSlotAlive(slot, panel, seq)) return false;
         try {
             panel.webview.html = html;
             return true;
@@ -1083,83 +1090,81 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         }
     }
 
-    function ensurePanel(title, iconName = "tab-media.svg", preferActive = false) {
+    function ensurePanel(slot, title, iconName = "tab-media.svg", targetColumn = vscode.ViewColumn.Active) {
         const iconUri = vscode.Uri.file(path.resolve(__dirname, "..", "icons", iconName));
-        if (previewPanel && !panelDisposed) {
+        if (slot.panel && !slot.disposed) {
             try {
-                previewPanel.title = title;
-                previewPanel.iconPath = iconUri;
-                if (preferActive) {
-                    previewPanel.reveal(previewPanel.viewColumn || vscode.ViewColumn.Active, false);
-                } else {
-                    previewPanel.reveal(previewPanel.viewColumn || vscode.ViewColumn.Beside, true);
-                }
-                return previewPanel;
+                slot.panel.title = title;
+                slot.panel.iconPath = iconUri;
+                slot.panel.reveal(slot.panel.viewColumn || targetColumn, false);
+                return slot.panel;
             } catch (_err) {
-                previewPanel = null;
-                panelDisposed = true;
+                slot.panel = null;
+                slot.disposed = true;
             }
         }
-        previewPanel = vscode.window.createWebviewPanel(
-            "bf1942.mediaPreview",
+        const created = vscode.window.createWebviewPanel(
+            slot.viewType,
             title,
-            preferActive
-                ? { viewColumn: vscode.ViewColumn.Active, preserveFocus: false }
-                : { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+            { viewColumn: targetColumn, preserveFocus: false },
             { enableScripts: true, retainContextWhenHidden: true }
         );
-        panelDisposed = false;
-        previewPanel.iconPath = iconUri;
-        previewPanel.onDidDispose(() => {
-            panelDisposed = true;
-            previewPanel = null;
-            currentPayload = null;
-            currentRsPayload = null;
-            loadSeq++;
+        slot.panel = created;
+        slot.disposed = false;
+        created.iconPath = iconUri;
+        created.onDidDispose(() => {
+            if (slot.panel === created) {
+                slot.disposed = true;
+                slot.panel = null;
+                slot.currentPayload = null;
+                slot.currentRsPayload = null;
+                slot.loadSeq++;
+            }
         });
-        previewPanel.webview.onDidReceiveMessage(async (msg) => {
-            if (!msg || !currentPayload) return;
+        created.webview.onDidReceiveMessage(async (msg) => {
+            const payload = slot.currentPayload;
+            if (!msg || !payload) return;
             if (msg.type === "openRs") {
-                const targetRs = msg.rsPayload || currentRsPayload;
+                const targetRs = msg.rsPayload || slot.currentRsPayload;
                 if (targetRs) await vscode.commands.executeCommand("bf1942.openRfaLink", targetRs);
             } else if (msg.type === "assembleEntity" && msg.key) {
                 await vscode.commands.executeCommand("bf1942.assembleEntity3D", msg.key);
-            } else if (msg.type === "locate" && currentPayload.rfaPath) {
-                const targetName = path.posix.basename(String(currentPayload.rfaMember || currentPayload.relPath || "").replace(/\\/g, "/")).toLowerCase();
+            } else if (msg.type === "locate" && payload.rfaPath) {
+                const targetName = path.posix.basename(String(payload.rfaMember || payload.relPath || "").replace(/\\/g, "/")).toLowerCase();
                 await vscode.commands.executeCommand("bf1942.openVfsFolder", {
-                    rawPath: currentPayload.relPath || currentPayload.rfaMember || "",
+                    rawPath: payload.relPath || payload.rfaMember || "",
                     filterPrefix: targetName,
-                    isLevelFolder: Boolean(currentPayload.isLevelFolder),
-                    levelName: currentPayload.levelName || "",
-                    modName: currentPayload.modName || "bf1942",
-                    rfaPath: currentPayload.rfaPath,
+                    isLevelFolder: Boolean(payload.isLevelFolder),
+                    levelName: payload.levelName || "",
+                    modName: payload.modName || "bf1942",
+                    rfaPath: payload.rfaPath,
                     absDir: ""
                 });
             } else if (msg.type === "loadEnvmap") {
                 if (meshCompanionHooks && typeof meshCompanionHooks.loadEnvmapCubemap === "function") {
                     const res = await meshCompanionHooks.loadEnvmapCubemap(String(msg.envId || "studio"));
-                    if (previewPanel && !panelDisposed) {
-                        previewPanel.webview.postMessage(Object.assign({ type: "envmapLoaded" }, res));
+                    if (slot.panel === created && !slot.disposed) {
+                        created.webview.postMessage(Object.assign({ type: "envmapLoaded" }, res));
                     }
                 }
             } else if (msg.type === "openMaterialMatrix") {
                 await vscode.commands.executeCommand("bf1942.openMaterialMatrix", { matId: msg.matId });
             } else if (msg.type === "saveRsMaterial") {
-                await applyRsMaterialSave(msg.rsPayload || currentRsPayload, msg, (p) => {
-                    if (previewPanel && !panelDisposed) previewPanel.webview.postMessage(p);
+                await applyRsMaterialSave(msg.rsPayload || slot.currentRsPayload, msg, (p) => {
+                    if (slot.panel === created && !slot.disposed) created.webview.postMessage(p);
                 });
             } else if (msg.type === "saveSmColMatIds") {
-                const smPath = msg.smAbsPath || ((currentPayload && currentPayload.absPath && !currentPayload.rfaPath) ? currentPayload.absPath : "");
+                const smPath = msg.smAbsPath || ((payload && payload.absPath && !payload.rfaPath) ? payload.absPath : "");
                 await applySmColMatSave(smPath, msg.edits, (p) => {
-                    if (previewPanel && !panelDisposed) previewPanel.webview.postMessage(p);
+                    if (slot.panel === created && !slot.disposed) created.webview.postMessage(p);
                 });
             } else if (msg.type === "selectTrack") {
                 const idx = Number(msg.index);
-                const pl = currentPayload && Array.isArray(currentPayload.playlist) ? currentPayload.playlist : null;
+                const pl = payload && Array.isArray(payload.playlist) ? payload.playlist : null;
                 if (!pl || !Number.isInteger(idx) || idx < 0 || idx >= pl.length) return;
                 const item = pl[idx];
-                currentPayload = {
-                    ...currentPayload,
+                slot.currentPayload = {
+                    ...payload,
                     absPath: item.absPath || "",
                     rfaPath: item.rfaPath || "",
                     rfaMember: item.rfaMember || "",
@@ -1171,24 +1176,24 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                 };
                 try {
                     const raw = await readAssetBytesFn(item);
-                    if (!previewPanel || panelDisposed) return;
+                    if (slot.panel !== created || slot.disposed) return;
                     if (!raw || !Buffer.isBuffer(raw) || raw.length === 0) {
-                        previewPanel.webview.postMessage({ type: "trackLoaded", index: idx, error: "Could not read WAV bytes." });
+                        created.webview.postMessage({ type: "trackLoaded", index: idx, error: "Could not read WAV bytes." });
                         return;
                     }
                     const info = parseWavInfo(raw);
                     if (!info.ok) {
-                        previewPanel.webview.postMessage({ type: "trackLoaded", index: idx, error: info.error || "Unsupported WAV format." });
+                        created.webview.postMessage({ type: "trackLoaded", index: idx, error: info.error || "Unsupported WAV format." });
                         return;
                     }
                     const fn = path.posix.basename(String(item.rfaMember || item.relPath || item.absPath || item.fileName || "sound.wav").replace(/\\/g, "/"));
                     const srcLbl = item.rfaPath
                         ? `[${item.layer || "RFA"}] ${path.basename(item.rfaPath)} :: ${item.rfaMember || item.relPath || ""}`
                         : `[${item.layer || "DISK"}] ${item.absPath || ""}`;
-                    previewPanel.title = currentPayload.sscTitle
-                        ? `Audio: ${currentPayload.sscTitle} (${fn})`
+                    created.title = slot.currentPayload.sscTitle
+                        ? `Audio: ${slot.currentPayload.sscTitle} (${fn})`
                         : `Preview: ${fn}`;
-                    previewPanel.webview.postMessage({
+                    created.webview.postMessage({
                         type: "trackLoaded",
                         index: idx,
                         fileName: fn,
@@ -1204,19 +1209,19 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                         wavBase64: raw.toString("base64")
                     });
                 } catch (err) {
-                    if (previewPanel && !panelDisposed) {
-                        previewPanel.webview.postMessage({ type: "trackLoaded", index: idx, error: err && err.message ? err.message : String(err) });
+                    if (slot.panel === created && !slot.disposed) {
+                        created.webview.postMessage({ type: "trackLoaded", index: idx, error: err && err.message ? err.message : String(err) });
                     }
                 }
             } else if (msg.type === "reveal") {
                 await vscode.commands.executeCommand("bf1942.revealAsset", {
                     action: "reveal",
-                    absPath: currentPayload.absPath || "",
-                    rfaPath: currentPayload.rfaPath || ""
+                    absPath: payload.absPath || "",
+                    rfaPath: payload.rfaPath || ""
                 });
             }
         });
-        return previewPanel;
+        return created;
     }
 
     async function buildMeshPreviewForPayload(payload, raw, checkAlive) {
@@ -1306,58 +1311,62 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
 
     async function openPreview(payload) {
         if (!payload || typeof payload !== "object") return;
-        const mySeq = ++loadSeq;
-        currentPayload = payload;
-        currentRsPayload = null;
         const fileName = path.posix.basename(String(payload.rfaMember || payload.relPath || payload.absPath || "Asset").replace(/\\/g, "/"));
         const lowName = fileName.toLowerCase();
         const kind = payload.kind || (lowName.endsWith(".sm") ? "mesh" : (lowName.endsWith(".wav") ? "audio" : "image"));
         const isMesh = kind === "mesh" || lowName.endsWith(".sm");
+        const slot = isMesh ? meshSlot : mediaSlot;
+        const mySeq = ++slot.loadSeq;
+        slot.currentPayload = payload;
+        slot.currentRsPayload = null;
         const tabTitle = isMesh
             ? `3D Mesh: ${fileName}`
             : (payload.sscTitle && Array.isArray(payload.playlist) && payload.playlist.length > 1
                 ? `Audio: ${payload.sscTitle} (${fileName})`
                 : `Preview: ${fileName}`);
-        const panel = ensurePanel(tabTitle, isMesh ? "lang-sm.svg" : "tab-media.svg", isMesh);
-        safeSetHtml(panel, mySeq, buildLoadingHtml(fileName, isMesh ? "Parsing 3D mesh & resolving materials..." : "Loading asset..."));
+        const targetColumn = (meshCompanionHooks && typeof meshCompanionHooks.resolveViewColumn === "function")
+            ? meshCompanionHooks.resolveViewColumn(payload)
+            : vscode.ViewColumn.Active;
+        const panel = ensurePanel(slot, tabTitle, isMesh ? "lang-sm.svg" : "tab-media.svg", targetColumn);
+        safeSetHtml(slot, panel, mySeq, buildLoadingHtml(fileName, isMesh ? "Parsing 3D mesh & resolving materials..." : "Loading asset..."));
 
         let raw = null;
         try {
             raw = await readAssetBytesFn(payload);
         } catch (err) {
-            safeSetHtml(panel, mySeq, buildErrorHtml(fileName, `Failed to read asset: ${err && err.message ? err.message : String(err)}`));
+            safeSetHtml(slot, panel, mySeq, buildErrorHtml(fileName, `Failed to read asset: ${err && err.message ? err.message : String(err)}`));
             return;
         }
-        if (!isPanelAlive(panel, mySeq)) return;
+        if (!isSlotAlive(slot, panel, mySeq)) return;
         if (!raw || !Buffer.isBuffer(raw) || raw.length === 0) {
-            safeSetHtml(panel, mySeq, buildErrorHtml(fileName, "Could not load asset bytes (ensure RFA engine is configured if reading from .rfa)."));
+            safeSetHtml(slot, panel, mySeq, buildErrorHtml(fileName, "Could not load asset bytes (ensure RFA engine is configured if reading from .rfa)."));
             return;
         }
 
         if (isMesh) {
-            const res = await buildMeshPreviewForPayload(payload, raw, () => isPanelAlive(panel, mySeq));
-            if (!res || !isPanelAlive(panel, mySeq)) return;
-            currentRsPayload = res.rsPayload;
-            safeSetHtml(panel, mySeq, res.html);
+            const res = await buildMeshPreviewForPayload(payload, raw, () => isSlotAlive(slot, panel, mySeq));
+            if (!res || !isSlotAlive(slot, panel, mySeq)) return;
+            slot.currentRsPayload = res.rsPayload;
+            safeSetHtml(slot, panel, mySeq, res.html);
             return;
         }
 
         if (kind === "audio" || lowName.endsWith(".wav")) {
             const info = parseWavInfo(raw);
             if (!info.ok) {
-                safeSetHtml(panel, mySeq, buildErrorHtml(fileName, info.error || "Unsupported WAV format."));
+                safeSetHtml(slot, panel, mySeq, buildErrorHtml(fileName, info.error || "Unsupported WAV format."));
                 return;
             }
-            safeSetHtml(panel, mySeq, buildAudioPreviewHtml(info, raw.toString("base64"), payload));
+            safeSetHtml(slot, panel, mySeq, buildAudioPreviewHtml(info, raw.toString("base64"), payload));
             return;
         }
 
         const decoded = decodeImageToPng(raw, fileName);
         if (!decoded.ok) {
-            safeSetHtml(panel, mySeq, buildErrorHtml(fileName, decoded.error || "Unsupported image format."));
+            safeSetHtml(slot, panel, mySeq, buildErrorHtml(fileName, decoded.error || "Unsupported image format."));
             return;
         }
-        safeSetHtml(panel, mySeq, buildImagePreviewHtml(decoded, payload));
+        safeSetHtml(slot, panel, mySeq, buildImagePreviewHtml(decoded, payload));
     }
 
     function registerSmCustomEditor() {

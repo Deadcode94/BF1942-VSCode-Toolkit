@@ -618,7 +618,7 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         if (pick === "Open Log Summary") {
             const md = formatDebugLogMarkdown(parsed, Object.assign({ logPath: logFilePath }, meta));
             const doc = await vscode.workspace.openTextDocument({ content: md, language: "markdown" });
-            await vscode.window.showTextDocument(doc, { preview: true });
+            await vscode.window.showTextDocument(doc, { preview: false });
         } else if (pick === "Open Raw Log") {
             const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(logFilePath));
             await vscode.window.showTextDocument(doc, { preview: false });

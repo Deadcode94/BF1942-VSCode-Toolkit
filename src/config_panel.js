@@ -434,6 +434,34 @@ function buildConfigPanelHtml(nonce) {
             </div>
         </div>
     </section>
+
+    <!-- Section 4: Editor Tabs & Split Behavior -->
+    <section class="card">
+        <div class="card-header">
+            <span>Editor Tabs &amp; Split Behavior</span>
+            <span class="meta-note">Controls where clicked references, inspector links, and inline previews open</span>
+        </div>
+
+        <div class="row">
+            <div class="label-col">
+                <div class="label-title">
+                    <span>Target Editor Column</span>
+                    <span id="badgeOpenCol" class="badge badge-info"><span class="dot"></span><span>Auto</span></span>
+                </div>
+                <div class="label-desc"><code>Auto</code> reuses the other split if 2+ editor groups are open, or stays in the active group when only 1 column is open (great alongside side chat panels).</div>
+            </div>
+            <div class="value-col">
+                <div class="inline-controls">
+                    <select id="selOpenTargetColumn" aria-label="Target Editor Column">
+                        <option value="auto">Auto — reuse split if open, else Active (Recommended)</option>
+                        <option value="active">Active — always open in current editor group</option>
+                        <option value="beside">Beside — always split beside current editor</option>
+                    </select>
+                </div>
+            </div>
+            <div class="actions-col"></div>
+        </div>
+    </section>
 </div>
 
 <script nonce="${nonce}">
@@ -545,6 +573,17 @@ function buildConfigPanelHtml(nonce) {
             setPathBox(document.getElementById("valLogPath"), s.logFilePath, lMode === "custom" ? "Select a custom log folder..." : "Pending workspace root");
         }
 
+        // Target Editor Column
+        const openCol = s.openTargetColumn || "auto";
+        document.getElementById("selOpenTargetColumn").value = openCol;
+        if (openCol === "auto") {
+            setBadge(document.getElementById("badgeOpenCol"), "ok", "Auto");
+        } else if (openCol === "beside") {
+            setBadge(document.getElementById("badgeOpenCol"), "info", "Beside");
+        } else {
+            setBadge(document.getElementById("badgeOpenCol"), "info", "Active");
+        }
+
         // Probe status banner
         const banner = document.getElementById("probeBanner");
         if (s.probeState && s.probeState.text) {
@@ -572,6 +611,9 @@ function buildConfigPanelHtml(nonce) {
     });
     document.getElementById("selLogMode").addEventListener("change", (e) => {
         vscode.postMessage({ type: "setLogMode", value: e.target.value });
+    });
+    document.getElementById("selOpenTargetColumn").addEventListener("change", (e) => {
+        vscode.postMessage({ type: "setOpenTargetColumn", value: e.target.value });
     });
 
     window.addEventListener("message", (event) => {
@@ -662,6 +704,10 @@ function createConfigPanelController(vscode, context, handlers) {
                     await handlers.manageBackups();
                 } else if (msg.type === "setLogMode") {
                     await handlers.setLogMode(msg.value);
+                } else if (msg.type === "setOpenTargetColumn") {
+                    if (typeof handlers.setOpenTargetColumn === "function") {
+                        await handlers.setOpenTargetColumn(msg.value);
+                    }
                 } else if (msg.type === "browseLogCustom") {
                     await handlers.browseLogCustom();
                 } else if (msg.type === "showLog") {

@@ -2827,7 +2827,10 @@ function activate(context) {
             const extHit = await vfsCtrl.getExternalHover(document.lineAt(position.line).text, position.character);
             if (extHit) {
                 const md = new vscode.MarkdownString(extHit.markdown);
-                if (extHit.trusted) md.isTrusted = true;
+                if (extHit.trusted) {
+                    md.isTrusted = true;
+                    md.supportThemeIcons = true;
+                }
                 if (extHit.supportHtml) md.supportHtml = true;
                 const rng = (typeof extHit.start === "number" && typeof extHit.end === "number")
                     ? new vscode.Range(position.line, extHit.start, position.line, extHit.end)

@@ -1134,8 +1134,12 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
             const customIcon = getCustomBfFileIconUri(vscode, node.fsPath);
             if (customIcon) item.iconPath = customIcon;
             if (isMeshPath(node.fsPath)) {
-                // Open unpacked .sm files via our registered CustomReadonlyEditor directly in the normal central view tab!
-                item.command = { command: "vscode.open", title: "Open 3D Mesh", arguments: [uri] };
+                // Open unpacked .sm files via our registered CustomReadonlyEditor directly in a permanent Active tab
+                item.command = {
+                    command: "vscode.open",
+                    title: "Open 3D Mesh",
+                    arguments: [uri, { viewColumn: vscode.ViewColumn.Active, preview: false }]
+                };
             } else if (isPreviewableMedia(node.fsPath)) {
                 item.command = {
                     command: "bf1942.previewAsset",
@@ -1149,11 +1153,16 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                         layer: "DISK",
                         isLevelFolder: Boolean(node.levelInfo),
                         levelName: node.levelInfo ? node.levelInfo.levelName : "",
-                        modName: vfsCtrl.getActiveMod() || "bf1942"
+                        modName: vfsCtrl.getActiveMod() || "bf1942",
+                        fromSidebar: true
                     }]
                 };
             } else {
-                item.command = { command: "vscode.open", title: "Open File", arguments: [uri] };
+                item.command = {
+                    command: "vscode.open",
+                    title: "Open File",
+                    arguments: [uri, { viewColumn: vscode.ViewColumn.Active, preview: false }]
+                };
             }
             return item;
         }
@@ -1191,7 +1200,8 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                         rfaPath: node.rfaPath,
                         rfaMember: node.rawPath,
                         layer: rfaLayer,
-                        line: 1
+                        line: 1,
+                        fromSidebar: true
                     }]
                 };
             } else if (isMedia) {
@@ -1203,6 +1213,7 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                         kind: isMeshPath(node.rawPath) ? "mesh" : (isAudioPath(node.rawPath) ? "audio" : "image"),
                         rfaPath: node.rfaPath,
                         rfaMember: node.rawPath,
+                        fromSidebar: true,
                         absPath: "",
                         relPath: node.rawPath,
                         layer: rfaLayer,
