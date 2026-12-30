@@ -249,6 +249,30 @@
                 "icon": "$(folder-opened)"
             },
             {
+                "command": "bf1942.diffAgainstBase",
+                "title": "Diff Against Base / Vanilla Layer",
+                "category": "BF1942",
+                "icon": "$(diff)"
+            },
+            {
+                "command": "bf1942.explorerNewFile",
+                "title": "New File...",
+                "category": "BF1942",
+                "icon": "$(new-file)"
+            },
+            {
+                "command": "bf1942.explorerNewFolder",
+                "title": "New Folder...",
+                "category": "BF1942",
+                "icon": "$(new-folder)"
+            },
+            {
+                "command": "bf1942.explorerNewTemplate",
+                "title": "New BF1942 Template...",
+                "category": "BF1942",
+                "icon": "$(file-code)"
+            },
+            {
                 "command": "bf1942.openMaterialMatrix",
                 "title": "Explore: Material & Damage Matrix (Game.rfa)...",
                 "category": "BF1942",
@@ -494,6 +518,21 @@
                     "when": "false"
                 },
                 {
+                    "command": "bf1942.explorerNewFile",
+                    "when": "view == bf1942.activeLevel && bf1942.activeTargetIsDisk",
+                    "group": "0_create@1"
+                },
+                {
+                    "command": "bf1942.explorerNewFolder",
+                    "when": "view == bf1942.activeLevel && bf1942.activeTargetIsDisk",
+                    "group": "0_create@2"
+                },
+                {
+                    "command": "bf1942.explorerNewTemplate",
+                    "when": "view == bf1942.activeLevel && bf1942.activeTargetIsDisk",
+                    "group": "0_create@3"
+                },
+                {
                     "command": "bf1942.activeLevelOpenAudit",
                     "when": "view == bf1942.activeLevel && bf1942.hasAuditProblems",
                     "group": "1_inspect@0"
@@ -638,6 +677,21 @@
                     "group": "navigation@3"
                 },
                 {
+                    "command": "bf1942.explorerNewFile",
+                    "when": "view == bf1942.activeLevel && bf1942.activeTargetIsDisk",
+                    "group": "0_create@1"
+                },
+                {
+                    "command": "bf1942.explorerNewFolder",
+                    "when": "view == bf1942.activeLevel && bf1942.activeTargetIsDisk",
+                    "group": "0_create@2"
+                },
+                {
+                    "command": "bf1942.explorerNewTemplate",
+                    "when": "view == bf1942.activeLevel && bf1942.activeTargetIsDisk",
+                    "group": "0_create@3"
+                },
+                {
                     "command": "bf1942.activeLevelOpenAudit",
                     "when": "view == bf1942.activeLevel && bf1942.hasAuditProblems",
                     "group": "1_inspect@0"
@@ -715,9 +769,44 @@
                     "group": "1_actions@1d"
                 },
                 {
+                    "command": "bf1942.explorerNewFile",
+                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "0_create@1"
+                },
+                {
+                    "command": "bf1942.explorerNewFolder",
+                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "0_create@2"
+                },
+                {
+                    "command": "bf1942.explorerNewTemplate",
+                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "0_create@3"
+                },
+                {
+                    "command": "bf1942.diffAgainstBase",
+                    "when": "view == bf1942.modExplorer && (viewItem == diskFile || viewItem == rfaFile)",
+                    "group": "1_actions@1e"
+                },
+                {
                     "command": "bf1942.explorerRevealFolder",
                     "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile || viewItem == packedArchive || viewItem == packedArchiveStack || viewItem == packedLevel)",
                     "group": "1_actions@2"
+                },
+                {
+                    "command": "bf1942.explorerNewFile",
+                    "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "0_create@1"
+                },
+                {
+                    "command": "bf1942.explorerNewFolder",
+                    "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "0_create@2"
+                },
+                {
+                    "command": "bf1942.explorerNewTemplate",
+                    "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "0_create@3"
                 },
                 {
                     "command": "bf1942.explorerFilterTargetProblems",
@@ -740,6 +829,11 @@
                     "group": "1_actions@0b"
                 },
                 {
+                    "command": "bf1942.diffAgainstBase",
+                    "when": "view == bf1942.activeLevel && (viewItem == diskFile || viewItem == rfaFile)",
+                    "group": "1_actions@0c"
+                },
+                {
                     "command": "bf1942.explorerRevealFolder",
                     "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile || viewItem == rfaFile)",
                     "group": "1_actions@1"
@@ -755,6 +849,11 @@
                     "command": "bf1942.openAuditForActiveFile",
                     "when": "bf1942.hasAuditProblems && (editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs)",
                     "group": "1_modification@9b"
+                },
+                {
+                    "command": "bf1942.diffAgainstBase",
+                    "when": "editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs || resourceScheme == bf1942-rfa",
+                    "group": "1_modification@9c"
                 },
                 {
                     "command": "bf1942.inspectEntity",
@@ -792,6 +891,11 @@
                     "command": "bf1942.checkLevel",
                     "when": "editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs",
                     "group": "navigation@1"
+                },
+                {
+                    "command": "bf1942.diffAgainstBase",
+                    "when": "editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs || resourceScheme == bf1942-rfa",
+                    "group": "navigation@1b"
                 },
                 {
                     "command": "bf1942.revealInExplorer",

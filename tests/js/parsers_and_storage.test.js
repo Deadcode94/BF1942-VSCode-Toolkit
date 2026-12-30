@@ -1261,5 +1261,74 @@ describe("sidebar_toolbar.js & Walkthrough Manifest Integrity", () => {
             assert.ok(fs.existsSync(mdPath), `Missing walkthrough markdown: ${st.media.markdown}`);
             assert.ok(fs.readFileSync(mdPath, "utf8").trim().length > 40);
         }
+
+        // Verify Diff vs Base and Mod Browser Create commands are declared
+        for (const cmd of ["bf1942.diffAgainstBase", "bf1942.explorerNewFile", "bf1942.explorerNewFolder", "bf1942.explorerNewTemplate"]) {
+            assert.ok(pkg.contributes.commands.some((c) => c.command === cmd), `Missing command: ${cmd}`);
+        }
+        assert.ok(pkg.contributes.menus["editor/title"].some((m) => m.command === "bf1942.diffAgainstBase"));
+        assert.ok(pkg.contributes.menus["view/item/context"].some((m) => m.command === "bf1942.explorerNewTemplate"));
+    });
+});
+
+describe("UX Polish — Texture Pan/Zoom, Diff VFS Helpers & Mod Browser Create Templates", () => {
+    const mediaPreview = require("../../src/media_preview");
+    const modExplorer = require("../../src/mod_explorer");
+    const vfs = require("../../src/vfs_integration");
+
+    it("renders Texture Preview with mouse drag panning, passive:false wheel zoom, and valid JS", () => {
+        const html = mediaPreview.buildImagePreviewHtml(
+            { width: 256, height: 256, origWidth: 256, origHeight: 256, format: "DDS DXT5", mipCount: 5, hasAlpha: true, byteLength: 65536, pngBase64: "iVBORw0KGgo=" },
+            { label: "bactatank.dds", sourceLabel: "texture/bactatank.dds" }
+        );
+        assert.match(html, /cursor:\s*grab/);
+        assert.match(html, /stage\.addEventListener\("mousedown"/);
+        assert.match(html, /window\.addEventListener\("wheel"[\s\S]*?passive:\s*false/);
+        assert.match(html, /stage\.addEventListener\("dblclick"/);
+        const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+        assert.ok(scriptMatch && scriptMatch[1], "Expected inline script in Texture Preview HTML");
+        assert.doesNotThrow(() => new Function(scriptMatch[1]));
+    });
+
+    it("maps VFS relative paths to archive families and sorts .rfa patch stacks descending", () => {
+        const lvl = vfs.inferArchiveFamilyFromVfsPath("bf1942/levels/El_Alamein/Objects/Willy/Objects.con");
+        assert.equal(lvl.kind, "level");
+        assert.equal(lvl.stem, "el_alamein");
+        assert.equal(lvl.localPath, "objects/willy/objects.con");
+
+        const obj = vfs.inferArchiveFamilyFromVfsPath("objects/Vehicles/Land/bactatank/Objects.con");
+        assert.equal(obj.kind, "archive");
+        assert.equal(obj.stem, "objects");
+
+        const game = vfs.inferArchiveFamilyFromVfsPath("bf1942/Game/MaterialManagerSettings.con");
+        assert.equal(game.kind, "archive");
+        assert.equal(game.stem, "game");
+
+        const stack = vfs.sortRfaStackDescending(
+            ["Objects.rfa", "Objects_001.rfa", "Objects_002.rfa", "Sound.rfa", "Objects_backup.rfa"],
+            "objects"
+        );
+        assert.deepEqual(stack, ["Objects_002.rfa", "Objects_001.rfa", "Objects.rfa"]);
+    });
+
+    it("validates safe child paths and generates clean Refractor 1 starter templates", () => {
+        const base = path.resolve(os.tmpdir(), "bf42-create-root");
+        const okFile = modExplorer.resolveSafeChildPath(base, "Vehicles/Land/Objects.con");
+        assert.equal(okFile.ok, true);
+        assert.equal(okFile.relPath, "Vehicles/Land/Objects.con");
+
+        assert.equal(modExplorer.resolveSafeChildPath(base, "../escape.con").ok, false);
+        assert.equal(modExplorer.resolveSafeChildPath(base, "C:\\Windows\\evil.con").ok, false);
+        assert.equal(modExplorer.resolveSafeChildPath(base, "CON.con").ok, false);
+        assert.equal(modExplorer.resolveSafeChildPath(base, "bad<name>.con").ok, false);
+
+        for (const kind of ["object-con", "override-con", "geometry-con", "sound-ssc", "shader-rs"]) {
+            const txt = modExplorer.buildStarterTemplateContent(kind, { name: "TestTank", objectType: "PlayerControlObject" });
+            assert.ok(txt.length > 20, `Empty template for ${kind}`);
+            assert.doesNotMatch(txt, /activeSafe|GenericFireArm|\.tweak|import bf2/i);
+        }
+        assert.match(modExplorer.buildStarterTemplateContent("override-con", { name: "Willy" }), /ObjectTemplate\.active Willy/);
+        assert.match(modExplorer.buildStarterTemplateContent("sound-ssc", { name: "Engine" }), /newPatch[\s\S]*beginEffect[\s\S]*endEffect/);
+        assert.match(modExplorer.buildStarterTemplateContent("shader-rs", { name: "Hull" }), /subshader "Hull_Material" "StandardMesh\/Default"/);
     });
 });

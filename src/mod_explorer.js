@@ -71,6 +71,146 @@ function findDirCaseInsensitive(parentDir, name) {
     return null;
 }
 
+const RE_WINDOWS_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+/**
+ * Validate and resolve a user-supplied relative file or folder path strictly inside `baseDir`.
+ * Rejects empty names, absolute paths, path traversal (`..`), illegal Windows filename chars,
+ * and Windows reserved device names.
+ */
+function resolveSafeChildPath(baseDir, rawRelPath) {
+    if (!baseDir || typeof baseDir !== "string") {
+        return { ok: false, error: "Target folder is not available." };
+    }
+    const trimmed = String(rawRelPath || "").trim();
+    if (!trimmed) {
+        return { ok: false, error: "Name cannot be empty." };
+    }
+    if (path.isAbsolute(trimmed) || /^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith("/") || trimmed.startsWith("\\")) {
+        return { ok: false, error: "Enter a relative path inside the selected folder." };
+    }
+    const parts = trimmed.replace(/\\/g, "/").split("/").filter((p) => p.length > 0);
+    if (parts.length === 0) {
+        return { ok: false, error: "Name cannot be empty." };
+    }
+    for (const seg of parts) {
+        if (seg === "." || seg === "..") {
+            return { ok: false, error: "Path cannot contain '.' or '..' traversal segments." };
+        }
+        if (/[<>:"|?*\x00-\x1f]/.test(seg)) {
+            return { ok: false, error: `Invalid filename character in '${seg}'.` };
+        }
+        if (RE_WINDOWS_RESERVED.test(seg)) {
+            return { ok: false, error: `'${seg}' is a reserved Windows device name.` };
+        }
+    }
+    const resolvedBase = path.resolve(baseDir);
+    const fullPath = path.resolve(resolvedBase, ...parts);
+    const relCheck = path.relative(resolvedBase, fullPath);
+    if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+        return { ok: false, error: "Path escapes the target folder." };
+    }
+    return { ok: true, fullPath, relPath: parts.join("/") };
+}
+
+/**
+ * Generate clean, retail-verified Refractor 1 starter template content (zero BF2 constructs).
+ */
+function buildStarterTemplateContent(kind, opts = {}) {
+    const rawName = String(opts.name || "MyTemplate").trim();
+    const safeName = rawName.replace(/[^A-Za-z0-9_-]/g, "_") || "MyTemplate";
+    if (kind === "object-con") {
+        const objType = String(opts.objectType || "SimpleObject").trim();
+        const hasGeom = ["SimpleObject", "Bundle", "PlayerControlObject", "Obstacle", "GenericProjectile", "FireArms", "RotationalBundle"].includes(objType);
+        const lines = [
+            `rem *** ${safeName} (${objType}) ***`,
+            `ObjectTemplate.create ${objType} ${safeName}`
+        ];
+        if (hasGeom) {
+            lines.push(`ObjectTemplate.geometry ${safeName}_m1`);
+        }
+        if (objType === "SimpleObject" || objType === "Obstacle") {
+            lines.push("ObjectTemplate.hasCollisionPhysics 1");
+            lines.push("ObjectTemplate.saveInSeparateFile 1");
+        } else if (objType === "PlayerControlObject") {
+            lines.push("ObjectTemplate.setNetworkableInfo BasicInfo");
+            lines.push("ObjectTemplate.saveInSeparateFile 1");
+            lines.push("ObjectTemplate.hasMobilePhysics 1");
+            lines.push("ObjectTemplate.hasDynamicShadow 1");
+            lines.push("ObjectTemplate.hasCollisionPhysics 1");
+            lines.push("ObjectTemplate.hasResponsePhysics 1");
+            lines.push("ObjectTemplate.setHitpoints 100");
+            lines.push("ObjectTemplate.setMaxHitpoints 100");
+        } else if (objType === "EffectBundle") {
+            lines.push("ObjectTemplate.saveInSeparateFile 1");
+            lines.push("ObjectTemplate.timeToLive CRD_NONE/1.0/0/0");
+        } else {
+            lines.push("ObjectTemplate.saveInSeparateFile 1");
+        }
+        lines.push("");
+        return lines.join("\n");
+    }
+    if (kind === "override-con") {
+        return [
+            `rem *** Override existing template: ${safeName} ***`,
+            `rem Uses ObjectTemplate.active so the base definition is modified in-place without duplicate create errors.`,
+            `ObjectTemplate.active ${safeName}`,
+            `rem ObjectTemplate.setHitpoints 100`,
+            ""
+        ].join("\n");
+    }
+    if (kind === "geometry-con") {
+        const geomType = String(opts.geometryType || "StandardMesh").trim();
+        return [
+            `rem *** ${safeName} (${geomType}) ***`,
+            `GeometryTemplate.create ${geomType} ${safeName}_m1`,
+            `GeometryTemplate.file ${safeName}_m1`,
+            `GeometryTemplate.setLodDistance 0 0`,
+            ""
+        ].join("\n");
+    }
+    if (kind === "sound-ssc") {
+        return [
+            `### ${safeName} Sound Script ###`,
+            `newPatch`,
+            `load @ROOT/Sound/@RTD/${safeName}.wav`,
+            `minDistance 5`,
+            `priority 5`,
+            `dopplerOff`,
+            `*** Distance Volume ***`,
+            `beginEffect`,
+            `\tcontrolDestination Volume`,
+            `\tcontrolSource Distance`,
+            `\tenvelope Ramp`,
+            `\tparam 5`,
+            `\tparam 80`,
+            `\tparam 1`,
+            `\tparam -1`,
+            `endEffect`,
+            ""
+        ].join("\n");
+    }
+    if (kind === "shader-rs") {
+        const texPath = String(opts.texturePath || `texture/${safeName}`).replace(/\\/g, "/");
+        return [
+            `subshader "${safeName}_Material" "StandardMesh/Default"`,
+            `{`,
+            `\tlighting true;`,
+            `\tlightingSpecular false;`,
+            `\tmaterialDiffuse 1 1 1;`,
+            `\tstage`,
+            `\t{`,
+            `\t\ttexture "${texPath}";`,
+            `\t\tcombine color mul texture diffuse;`,
+            `\t\tcombine alpha single texture;`,
+            `\t}`,
+            `}`,
+            ""
+        ].join("\n");
+    }
+    return `rem *** ${safeName} ***\n`;
+}
+
 /**
  * Build a compacted virtual folder tree from RFA entry objects.
  * Each folder node stores { name, fullPath, dirs, files, fileCount, totalBytes, patchedCount }.
@@ -2180,6 +2320,200 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         }
     });
 
+    function resolveTargetDiskDirForCreate(node) {
+        if (node && node.fsPath) {
+            if (node.kind === "diskFile") return path.dirname(node.fsPath);
+            if (node.kind === "diskFolder" || node.kind === "unpackedModFolder" || node.kind === "unpackedLevel") {
+                return node.fsPath;
+            }
+            try {
+                return fs.statSync(node.fsPath).isDirectory() ? node.fsPath : path.dirname(node.fsPath);
+            } catch (_e) {
+                return null;
+            }
+        }
+        const target = getEffectiveTarget();
+        if (target) {
+            if (target.kind === "level" && target.levelDir && fs.existsSync(target.levelDir)) return target.levelDir;
+            if (target.kind === "folder" && target.fsPath && fs.existsSync(target.fsPath)) return target.fsPath;
+        }
+        const modRoot = vfsCtrl.getCurrentModRoot();
+        return (modRoot && fs.existsSync(modRoot)) ? modRoot : null;
+    }
+
+    const subNewFile = vscode.commands.registerCommand("bf1942.explorerNewFile", async (node) => {
+        const baseDir = resolveTargetDiskDirForCreate(node);
+        if (!baseDir) {
+            vscode.window.showWarningMessage("BF1942: Select an unpacked mod or level folder to create a file.");
+            return;
+        }
+        const relInput = await vscode.window.showInputBox({
+            title: `BF1942: New File in ${path.basename(baseDir)}`,
+            prompt: "Enter file name (subfolders allowed, e.g. Objects.con or Sounds/Engine.ssc)",
+            placeHolder: "Objects.con",
+            validateInput: (val) => {
+                const check = resolveSafeChildPath(baseDir, val);
+                if (!check.ok) return check.error;
+                if (fs.existsSync(check.fullPath)) return `'${check.relPath}' already exists.`;
+                return null;
+            }
+        });
+        if (!relInput) return;
+        const resolved = resolveSafeChildPath(baseDir, relInput);
+        if (!resolved.ok) {
+            vscode.window.showErrorMessage(`BF1942: ${resolved.error}`);
+            return;
+        }
+        try {
+            fs.mkdirSync(path.dirname(resolved.fullPath), { recursive: true });
+            fs.writeFileSync(resolved.fullPath, "", "utf8");
+            refresh(false);
+            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(resolved.fullPath));
+            await vscode.window.showTextDocument(doc, { preview: false });
+        } catch (err) {
+            vscode.window.showErrorMessage(`BF1942: Failed to create file: ${err && err.message ? err.message : err}`);
+        }
+    });
+
+    const subNewFolder = vscode.commands.registerCommand("bf1942.explorerNewFolder", async (node) => {
+        const baseDir = resolveTargetDiskDirForCreate(node);
+        if (!baseDir) {
+            vscode.window.showWarningMessage("BF1942: Select an unpacked mod or level folder to create a folder.");
+            return;
+        }
+        const relInput = await vscode.window.showInputBox({
+            title: `BF1942: New Folder in ${path.basename(baseDir)}`,
+            prompt: "Enter folder name (nested paths allowed, e.g. Vehicles/Land/MyTank)",
+            placeHolder: "NewFolder",
+            validateInput: (val) => {
+                const check = resolveSafeChildPath(baseDir, val);
+                if (!check.ok) return check.error;
+                if (fs.existsSync(check.fullPath)) return `'${check.relPath}' already exists.`;
+                return null;
+            }
+        });
+        if (!relInput) return;
+        const resolved = resolveSafeChildPath(baseDir, relInput);
+        if (!resolved.ok) {
+            vscode.window.showErrorMessage(`BF1942: ${resolved.error}`);
+            return;
+        }
+        try {
+            fs.mkdirSync(resolved.fullPath, { recursive: true });
+            refresh(false);
+        } catch (err) {
+            vscode.window.showErrorMessage(`BF1942: Failed to create folder: ${err && err.message ? err.message : err}`);
+        }
+    });
+
+    const subNewTemplate = vscode.commands.registerCommand("bf1942.explorerNewTemplate", async (node) => {
+        const baseDir = resolveTargetDiskDirForCreate(node);
+        if (!baseDir) {
+            vscode.window.showWarningMessage("BF1942: Select an unpacked mod or level folder to scaffold a template.");
+            return;
+        }
+        const pick = await vscode.window.showQuickPick([
+            { label: "$(symbol-class) ObjectTemplate (.con)", description: "Create a new ObjectTemplate.create starter file", kind: "object-con" },
+            { label: "$(edit) ObjectTemplate Override Stub (.con)", description: "Create an ObjectTemplate.active override file (level/SSM safe)", kind: "override-con" },
+            { label: "$(symbol-interface) GeometryTemplate (.con)", description: "Create a GeometryTemplate.create StandardMesh/TreeMesh file", kind: "geometry-con" },
+            { label: "$(unmute) Sound Script (.ssc)", description: "Create a newPatch + Distance Volume .ssc sound script", kind: "sound-ssc" },
+            { label: "$(paintcan) Shader Material (.rs)", description: "Create a StandardMesh/Default subshader .rs file", kind: "shader-rs" },
+            { label: "Full Multi-File Wizards", kind: vscode.QuickPickItemKind.Separator },
+            { label: "$(sparkle) Open Full BF1942 Scaffolding Wizard...", description: "Multi-file Vehicle, Static, Weapon, Effect, or 3-Tier Sound Set", kind: "wizard" }
+        ], {
+            title: `BF1942: New Template in ${path.basename(baseDir)}`,
+            placeHolder: "Choose a Refractor 1 starter template..."
+        });
+        if (!pick) return;
+        if (pick.kind === "wizard") {
+            await vscode.commands.executeCommand("bf1942.scaffoldNew");
+            return;
+        }
+
+        let objectType = "SimpleObject";
+        let geometryType = "StandardMesh";
+        if (pick.kind === "object-con") {
+            const tp = await vscode.window.showQuickPick([
+                { label: "SimpleObject", description: "Static/simple prop with collision" },
+                { label: "Bundle", description: "Grouped multi-part object" },
+                { label: "PlayerControlObject", description: "Controllable vehicle or turret" },
+                { label: "FireArms", description: "Weapon / gun barrel" },
+                { label: "GenericProjectile", description: "Shell, rocket, or bullet" },
+                { label: "EffectBundle", description: "Visual particle / explosion effect" },
+                { label: "RotationalBundle", description: "Rotating turret / wing / rudder" },
+                { label: "Engine", description: "Vehicle propulsion engine" },
+                { label: "Obstacle", description: "Static destructible/blocking obstacle" }
+            ], { title: "Select ObjectTemplate Type", placeHolder: "Choose Refractor 1 ObjectTemplate type..." });
+            if (!tp) return;
+            objectType = tp.label;
+        } else if (pick.kind === "geometry-con") {
+            const gp = await vscode.window.showQuickPick([
+                { label: "StandardMesh", description: "Standard 3D mesh (.sm)" },
+                { label: "TreeMesh", description: "Foliage / tree mesh (.tm)" },
+                { label: "AnimatedMesh", description: "Skinned/animated mesh" }
+            ], { title: "Select GeometryTemplate Type" });
+            if (!gp) return;
+            geometryType = gp.label;
+        }
+
+        const tplName = await vscode.window.showInputBox({
+            title: `Template Name (${pick.label.replace(/\$\([^)]+\)\s*/, "")})`,
+            prompt: pick.kind === "override-con"
+                ? "Enter the exact existing BF1942 template name to override with ObjectTemplate.active"
+                : "Enter a Refractor 1 identifier (letters, digits, underscores, hyphens)",
+            placeHolder: pick.kind === "override-con" ? "Willy" : path.basename(baseDir).replace(/[^A-Za-z0-9_-]/g, "_") || "MyObject",
+            validateInput: (val) => {
+                const t = String(val || "").trim();
+                if (!t) return "Template name is required.";
+                if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(t)) return "Start with a letter/underscore; use only letters, digits, '_' or '-'.";
+                return null;
+            }
+        });
+        if (!tplName) return;
+
+        const defaultFile = pick.kind === "object-con"
+            ? (fs.existsSync(path.join(baseDir, "Objects.con")) ? `${tplName}.con` : "Objects.con")
+            : pick.kind === "geometry-con"
+                ? (fs.existsSync(path.join(baseDir, "Geometries.con")) ? `${tplName}_Geometries.con` : "Geometries.con")
+                : pick.kind === "override-con"
+                    ? `${tplName}_Override.con`
+                    : pick.kind === "sound-ssc"
+                        ? `${tplName}.ssc`
+                        : `${tplName}.rs`;
+
+        const fileRel = await vscode.window.showInputBox({
+            title: `File Name in ${path.basename(baseDir)}`,
+            prompt: "Confirm or customize the output filename (subfolders allowed)",
+            value: defaultFile,
+            validateInput: (val) => {
+                const check = resolveSafeChildPath(baseDir, val);
+                if (!check.ok) return check.error;
+                if (fs.existsSync(check.fullPath)) return `'${check.relPath}' already exists.`;
+                return null;
+            }
+        });
+        if (!fileRel) return;
+        const resolved = resolveSafeChildPath(baseDir, fileRel);
+        if (!resolved.ok) {
+            vscode.window.showErrorMessage(`BF1942: ${resolved.error}`);
+            return;
+        }
+        const content = buildStarterTemplateContent(pick.kind, {
+            name: tplName.trim(),
+            objectType,
+            geometryType
+        });
+        try {
+            fs.mkdirSync(path.dirname(resolved.fullPath), { recursive: true });
+            fs.writeFileSync(resolved.fullPath, content, "utf8");
+            refresh(false);
+            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(resolved.fullPath));
+            await vscode.window.showTextDocument(doc, { preview: false });
+        } catch (err) {
+            vscode.window.showErrorMessage(`BF1942: Failed to create template: ${err && err.message ? err.message : err}`);
+        }
+    });
+
     const subActiveEd = vscode.window.onDidChangeActiveTextEditor(() => {
         syncHeaders();
         outlineEmitter.fire();
@@ -2222,13 +2556,16 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         subExplorerDiagDeco, subDiagWatcher, subCtx, subModFiles, subActiveEd, subTextEdit,
         subSelectTarget, subFilesToggleIssues, subFilesShowAll, subSelectLevel, subRefresh, subReveal, subJumpOutline,
         subActiveLevelCheck, subActiveLevelFilter, subActiveLevelOpenVfs, subActiveLevelRevealFolder, subActiveLevelOpenAudit,
-        subExplorerFilterLevel, subExplorerFilterTarget, subExplorerOpenAudit, subOpenNodeVfs, subInspectArchiveLayer, subCheckNode, subRevealFolder
+        subExplorerFilterLevel, subExplorerFilterTarget, subExplorerOpenAudit, subOpenNodeVfs, subInspectArchiveLayer, subCheckNode, subRevealFolder,
+        subNewFile, subNewFolder, subNewTemplate
     );
 
     return { refresh, revealActiveFile: revealActiveFileCommand };
 }
 
 module.exports = {
+    resolveSafeChildPath,
+    buildStarterTemplateContent,
     buildVirtualFolderTree,
     listModRootArchives,
     discoverInheritedBaseMods,

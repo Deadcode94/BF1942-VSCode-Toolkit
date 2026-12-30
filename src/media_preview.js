@@ -121,12 +121,16 @@ function buildImagePreviewHtml(meta, payload) {
   .zoom-label { font-size: 11.5px; opacity: 0.8; min-width: 44px; text-align: center; }
   .stage {
     flex: 1;
-    overflow: auto;
+    position: relative;
+    overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 20px;
+    user-select: none;
+    cursor: grab;
+    touch-action: none;
   }
+  .stage.dragging { cursor: grabbing; }
   .stage.bg-checker {
     background-image:
       linear-gradient(45deg, #2c2c2c 25%, transparent 25%),
@@ -144,6 +148,20 @@ function buildImagePreviewHtml(meta, payload) {
     box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
     border: 1px solid rgba(128, 128, 128, 0.35);
     transform-origin: center center;
+    will-change: transform;
+    flex-shrink: 0;
+  }
+  .hint-bar {
+    position: absolute;
+    right: 10px;
+    bottom: 8px;
+    font-size: 11px;
+    opacity: 0.65;
+    pointer-events: none;
+    background: rgba(0, 0, 0, 0.45);
+    color: #fff;
+    padding: 2px 7px;
+    border-radius: 3px;
   }
 </style>
 </head>
@@ -185,8 +203,9 @@ function buildImagePreviewHtml(meta, payload) {
       <button id="btnReveal">Reveal in Explorer</button>
     </div>
   </div>
-  <div class="stage bg-checker" id="stage">
+  <div class="stage bg-checker" id="stage" tabindex="0">
     <canvas id="canvas"></canvas>
+    <div class="hint-bar">Scroll: zoom &middot; Drag: pan &middot; Double-click: Fit / 100%</div>
   </div>
   <script>
     const vscode = acquireVsCodeApi();
@@ -202,21 +221,36 @@ function buildImagePreviewHtml(meta, payload) {
     let channelMode = "rgba";
     let zoomMode = "fit";
     let zoomScale = 1;
+    let panX = 0;
+    let panY = 0;
+    let isDragging = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let panStartX = 0;
+    let panStartY = 0;
 
-    function applyZoom() {
+    function updateCanvasTransform() {
+      canvas.style.width = imgW + "px";
+      canvas.style.height = imgH + "px";
+      canvas.style.transform = "translate(" + panX.toFixed(1) + "px, " + panY.toFixed(1) + "px) scale(" + zoomScale + ")";
+      canvas.style.imageRendering = zoomScale >= 1.5 ? "pixelated" : "auto";
+      zoomLabel.textContent = Math.round(zoomScale * 100) + "%";
+    }
+
+    function applyZoom(resetPan = false) {
       if (zoomMode === "fit") {
         const pad = 40;
         const maxW = Math.max(64, stage.clientWidth - pad);
         const maxH = Math.max(64, stage.clientHeight - pad);
         zoomScale = Math.min(maxW / imgW, maxH / imgH, 4);
         if (zoomScale > 1 && Math.max(imgW, imgH) >= 256) zoomScale = 1;
-        zoomLabel.textContent = Math.round(zoomScale * 100) + "%";
-      } else {
-        zoomLabel.textContent = Math.round(zoomScale * 100) + "%";
+        panX = 0;
+        panY = 0;
+      } else if (resetPan) {
+        panX = 0;
+        panY = 0;
       }
-      canvas.style.width = Math.max(1, Math.round(imgW * zoomScale)) + "px";
-      canvas.style.height = Math.max(1, Math.round(imgH * zoomScale)) + "px";
-      canvas.style.imageRendering = zoomScale >= 1.5 ? "pixelated" : "auto";
+      updateCanvasTransform();
     }
 
     function renderChannel() {
@@ -256,11 +290,11 @@ function buildImagePreviewHtml(meta, payload) {
       ctx.drawImage(img, 0, 0);
       origImageData = ctx.getImageData(0, 0, imgW, imgH);
       renderChannel();
-      applyZoom();
+      applyZoom(true);
     };
     img.src = PNG_SRC;
 
-    window.addEventListener("resize", () => { if (zoomMode === "fit") applyZoom(); });
+    window.addEventListener("resize", () => { if (zoomMode === "fit") applyZoom(true); });
 
     document.getElementById("zoomGroup").addEventListener("click", (e) => {
       const btn = e.target.closest("button");
@@ -275,29 +309,85 @@ function buildImagePreviewHtml(meta, payload) {
         zoomMode = "fixed";
         zoomScale = parseFloat(z) || 1;
       }
-      applyZoom();
+      applyZoom(true);
     });
 
-    const stepZoom = (factor) => {
+    const stepZoom = (factor, anchorClientX, anchorClientY) => {
       for (const b of document.querySelectorAll("#zoomGroup button[data-zoom]")) b.classList.remove("active");
+      const oldScale = zoomScale;
+      const nextScale = Math.max(0.1, Math.min(16, oldScale * factor));
       zoomMode = "fixed";
-      zoomScale = Math.max(0.1, Math.min(16, zoomScale * factor));
-      applyZoom();
+      if (typeof anchorClientX === "number" && typeof anchorClientY === "number" && oldScale > 0) {
+        const rect = stage.getBoundingClientRect();
+        const cx = anchorClientX - (rect.left + rect.width / 2);
+        const cy = anchorClientY - (rect.top + rect.height / 2);
+        const ratio = nextScale / oldScale;
+        panX = cx - (cx - panX) * ratio;
+        panY = cy - (cy - panY) * ratio;
+      }
+      zoomScale = nextScale;
+      updateCanvasTransform();
     };
     document.getElementById("zoomIn").addEventListener("click", () => stepZoom(1.25));
     document.getElementById("zoomOut").addEventListener("click", () => stepZoom(0.8));
-    stage.addEventListener("wheel", (e) => {
-      if (!e.ctrlKey && !e.shiftKey) return;
+
+    // Support both plain scroll wheel and Ctrl/Shift+wheel zoom reliably even when opened beside .con
+    window.addEventListener("wheel", (e) => {
+      if (!stage.contains(e.target) && e.target !== stage) return;
       e.preventDefault();
-      stepZoom(e.deltaY < 0 ? 1.2 : 0.83);
+      stepZoom(e.deltaY < 0 ? 1.18 : 0.85, e.clientX, e.clientY);
     }, { passive: false });
+
+    // Mouse click + drag panning
+    stage.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 && e.button !== 1) return;
+      e.preventDefault();
+      stage.focus({ preventScroll: true });
+      isDragging = true;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      panStartX = panX;
+      panStartY = panY;
+      stage.classList.add("dragging");
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!isDragging) return;
+      panX = panStartX + (e.clientX - dragStartX);
+      panY = panStartY + (e.clientY - dragStartY);
+      updateCanvasTransform();
+    });
+    const endDrag = () => {
+      if (!isDragging) return;
+      isDragging = false;
+      stage.classList.remove("dragging");
+    };
+    window.addEventListener("mouseup", endDrag);
+    window.addEventListener("blur", endDrag);
+
+    // Double-click toggles Fit <-> 100%
+    stage.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      for (const b of document.querySelectorAll("#zoomGroup button[data-zoom]")) b.classList.remove("active");
+      if (zoomMode === "fit") {
+        zoomMode = "fixed";
+        zoomScale = 1;
+        const b1 = document.querySelector('#zoomGroup button[data-zoom="1"]');
+        if (b1) b1.classList.add("active");
+        applyZoom(true);
+      } else {
+        zoomMode = "fit";
+        const bf = document.querySelector('#zoomGroup button[data-zoom="fit"]');
+        if (bf) bf.classList.add("active");
+        applyZoom(true);
+      }
+    });
 
     document.getElementById("bgGroup").addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-bg]");
       if (!btn) return;
       for (const b of document.querySelectorAll("#bgGroup button")) b.classList.remove("active");
       btn.classList.add("active");
-      stage.className = "stage bg-" + btn.getAttribute("data-bg");
+      stage.className = "stage bg-" + btn.getAttribute("data-bg") + (isDragging ? " dragging" : "");
     });
 
     document.getElementById("chanGroup").addEventListener("click", (e) => {

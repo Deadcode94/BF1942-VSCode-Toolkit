@@ -769,6 +769,69 @@ function pruneRecentModRoots(rawList, maxEntries = 8) {
 }
 
 /**
+ * Map a normalized BF1942 VFS relative path (e.g. "objects/vehicles/land/willy/objects.con"
+ * or "bf1942/levels/el_alamein/init.con") to the archive directory & stem where it lives
+ * inside a mod's Archives/ folder.
+ */
+function inferArchiveFamilyFromVfsPath(relVfsPath) {
+    const norm = String(relVfsPath || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+    if (!norm) return null;
+    const lvlMatch = norm.match(/^bf1942\/levels\/([^/]+)\/(.+)$/);
+    if (lvlMatch) {
+        return {
+            kind: "level",
+            subdir: path.join("bf1942", "levels"),
+            stem: lvlMatch[1],
+            memberPath: norm,
+            localPath: lvlMatch[2]
+        };
+    }
+    if (norm.startsWith("bf1942/game/") || norm.startsWith("game/")) {
+        return {
+            kind: "archive",
+            subdir: "",
+            stem: "game",
+            memberPath: norm.startsWith("bf1942/") ? norm : `bf1942/${norm}`
+        };
+    }
+    const seg = norm.split("/")[0];
+    const known = new Set(["objects", "standardmesh", "treemesh", "texture", "sound", "menu", "fonts", "animations", "ai", "bf1942"]);
+    if (known.has(seg)) {
+        return {
+            kind: "archive",
+            subdir: "",
+            stem: seg === "bf1942" ? "game" : seg,
+            memberPath: norm
+        };
+    }
+    return null;
+}
+
+/**
+ * Filter and sort a directory's .rfa filenames for a given archive stem (e.g. "objects"
+ * or "el_alamein") in descending Refractor 1 patch priority (_002 > _001 > base).
+ */
+function sortRfaStackDescending(fileNames, wantedStem) {
+    const stemLow = String(wantedStem || "").toLowerCase();
+    if (!stemLow || !Array.isArray(fileNames)) return [];
+    const matched = [];
+    for (const name of fileNames) {
+        if (typeof name !== "string" || !name.toLowerCase().endsWith(".rfa")) continue;
+        const base = name.slice(0, -4).toLowerCase();
+        if (base === stemLow) {
+            matched.push({ name, patchNum: -1 });
+        } else if (base.startsWith(`${stemLow}_`)) {
+            const suffix = base.slice(stemLow.length + 1);
+            if (/^\d+$/.test(suffix)) {
+                matched.push({ name, patchNum: parseInt(suffix, 10) });
+            }
+        }
+    }
+    matched.sort((a, b) => b.patchNum - a.patchNum);
+    return matched.map((m) => m.name);
+}
+
+/**
  * True when runCheck() was invoked with an explicit mod/folder/level target in `options`
  * (e.g. switching mods in the Mod Selector) and must NOT fall back to the active editor tab.
  */
@@ -8735,8 +8798,279 @@ function createVfsController(vscode, context) {
         usagesPanel.webview.html = buildUsagesWebviewHtml(report);
     }
 
+    async function diffAgainstBaseCommand(arg) {
+        const cfg = getEffectiveConfig();
+        let targetUri = null;
+        let targetDiskPath = "";
+        let targetRfa = null;
+
+        if (arg && typeof arg === "object") {
+            if (arg.kind === "diskFile" && arg.fsPath) {
+                targetDiskPath = path.resolve(arg.fsPath);
+                targetUri = vscode.Uri.file(targetDiskPath);
+            } else if (arg.kind === "rfaFile" && arg.rfaPath && arg.rfaMember) {
+                targetRfa = { rfaPath: path.resolve(arg.rfaPath), rfaMember: arg.rfaMember, layer: arg.layer || "RFA" };
+                targetUri = vscode.Uri.from(buildRfaUriComponents(targetRfa.rfaPath, targetRfa.rfaMember, targetRfa.layer));
+            } else if (arg.scheme === "file" && arg.fsPath) {
+                targetDiskPath = path.resolve(arg.fsPath);
+                targetUri = arg;
+            } else if (arg.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUri(arg);
+                if (parsed && parsed.rfaPath && parsed.rfaMember) {
+                    targetRfa = { rfaPath: path.resolve(parsed.rfaPath), rfaMember: parsed.rfaMember, layer: parsed.layer || "RFA" };
+                    targetUri = arg;
+                }
+            }
+        }
+        if (!targetUri) {
+            const activeDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
+            if (!activeDoc) {
+                vscode.window.showInformationMessage("BF1942: Open a .con, .ssc, or .rs file first to diff against its base/vanilla version.");
+                return;
+            }
+            targetUri = activeDoc.uri;
+            if (activeDoc.uri.scheme === "file") {
+                targetDiskPath = path.resolve(activeDoc.uri.fsPath);
+            } else if (activeDoc.uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUri(activeDoc.uri);
+                if (parsed && parsed.rfaPath && parsed.rfaMember) {
+                    targetRfa = { rfaPath: path.resolve(parsed.rfaPath), rfaMember: parsed.rfaMember, layer: parsed.layer || "RFA" };
+                }
+            }
+        }
+
+        const fileName = targetDiskPath
+            ? path.basename(targetDiskPath)
+            : (targetRfa ? path.posix.basename(String(targetRfa.rfaMember).replace(/\\/g, "/")) : path.basename(targetUri.path || "file"));
+        const selfCanonical = getCanonicalDiagnosticKey(targetUri);
+
+        const candidates = [];
+        const seenKeys = new Set();
+        if (selfCanonical) seenKeys.add(selfCanonical);
+        const addCandidate = (cand) => {
+            if (!cand || !cand.uri) return;
+            const ck = getCanonicalDiagnosticKey(cand.uri) || cand.uri.toString().toLowerCase();
+            if (seenKeys.has(ck)) return;
+            seenKeys.add(ck);
+            candidates.push(cand);
+        };
+
+        // 1. Template-based counterparts from loaded symbols (e.g. level Objects/Willy/Objects.con <-> Objects.rfa)
+        let targetText = "";
+        try {
+            const openDoc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === targetUri.toString());
+            if (openDoc) {
+                targetText = openDoc.getText();
+            } else if (targetDiskPath && fs.existsSync(targetDiskPath)) {
+                targetText = fs.readFileSync(targetDiskPath, "utf8");
+            }
+        } catch (_e) { /* ignore */ }
+
+        if (targetText && /\.(?:con|inc)$/i.test(fileName) && state.symbols) {
+            const localSyms = scanCurrentFileSymbols(targetText.split(/\r?\n/));
+            const tplQueries = [
+                { regKey: "object_templates", names: Object.keys(localSyms.object_templates || {}) },
+                { regKey: "geometry_templates", names: Object.keys(localSyms.geometry_templates || {}) }
+            ];
+            for (const q of tplQueries) {
+                const table = state.symbols[q.regKey] || {};
+                for (const tplKey of q.names) {
+                    const rec = table[tplKey];
+                    if (!rec || !Array.isArray(rec.l)) continue;
+                    const displayTpl = rec.n || tplKey;
+                    for (const tup of rec.l) {
+                        const loc = unpackSymbolLocation(state.symbols, tup);
+                        if (!loc) continue;
+                        if (loc.rfaPath && loc.rfaMember) {
+                            const u = vscode.Uri.from(buildRfaUriComponents(loc.rfaPath, loc.rfaMember, loc.layer || "RFA"));
+                            const layerTag = loc.layer || "RFA";
+                            const isVanilla = layerTag.toUpperCase() === "BF1942";
+                            addCandidate({
+                                label: `$(layers) [${layerTag}] ${path.basename(loc.rfaPath)}`,
+                                description: `${loc.rfaMember} · template: ${displayTpl}`,
+                                uri: u,
+                                title: `${path.basename(loc.rfaPath)} (${layerTag}) ↔ ${fileName}`,
+                                rank: isVanilla ? 35 : 22
+                            });
+                        } else if (loc.absPath && fs.existsSync(loc.absPath)) {
+                            const u = vscode.Uri.file(loc.absPath);
+                            const relLabel = state.currentModRoot
+                                ? path.relative(state.currentModRoot, loc.absPath).replace(/\\/g, "/")
+                                : loc.absPath;
+                            addCandidate({
+                                label: `$(folder-opened) [${loc.layer || "Unpacked"}] ${path.basename(loc.absPath)}`,
+                                description: `${relLabel} · template: ${displayTpl}`,
+                                uri: u,
+                                title: `${relLabel} ↔ ${fileName}`,
+                                rank: 10
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Exact VFS relative-path counterparts across unpacked mod root and installed mod -> vanilla .rfa cascade
+        const relCandidates = [];
+        const pushRel = (p) => {
+            const norm = String(p || "").replace(/\\/g, "/").replace(/^\/+/, "");
+            if (norm && !relCandidates.some((x) => x.toLowerCase() === norm.toLowerCase())) {
+                relCandidates.push(norm);
+            }
+        };
+
+        let activeModName = state.activeMod || "bf1942";
+        if (targetRfa) {
+            pushRel(targetRfa.rfaMember);
+            const rfaInfo = detectModFromRfaPath(targetRfa.rfaPath);
+            if (rfaInfo && rfaInfo.modName) activeModName = rfaInfo.modName;
+        } else if (targetDiskPath) {
+            const modRoot = state.currentModRoot || (detectUnpackedModRoot(targetDiskPath) || {}).modRoot || "";
+            if (modRoot) {
+                const relFromMod = path.relative(modRoot, targetDiskPath).replace(/\\/g, "/");
+                if (relFromMod && !relFromMod.startsWith("..")) {
+                    pushRel(relFromMod);
+                    const lvlMatch = relFromMod.match(/^bf1942\/levels\/([^/]+)\/(.+)$/i);
+                    if (lvlMatch) {
+                        pushRel(lvlMatch[2]);
+                        // Check unpacked mod-root counterpart for level-local overrides
+                        const modLocalCandidate = path.join(modRoot, lvlMatch[2]);
+                        if (fs.existsSync(modLocalCandidate) && path.resolve(modLocalCandidate).toLowerCase() !== targetDiskPath.toLowerCase()) {
+                            addCandidate({
+                                label: `$(folder-opened) [Unpacked Mod] ${lvlMatch[2]}`,
+                                description: modRoot,
+                                uri: vscode.Uri.file(modLocalCandidate),
+                                title: `${lvlMatch[2]} (Mod Root) ↔ ${fileName}`,
+                                rank: 5
+                            });
+                        }
+                    }
+                }
+            }
+            const lvlInfo = detectLevelRoot(targetDiskPath);
+            if (lvlInfo && lvlInfo.levelDir) {
+                const relFromLvl = path.relative(lvlInfo.levelDir, targetDiskPath).replace(/\\/g, "/");
+                if (relFromLvl && !relFromLvl.startsWith("..")) {
+                    pushRel(`bf1942/levels/${lvlInfo.levelName}/${relFromLvl}`);
+                    pushRel(relFromLvl);
+                }
+            }
+        }
+
+        if (cfg.gameInstallPath && relCandidates.length > 0) {
+            const installedMods = listInstalledModsFast(cfg.gameInstallPath);
+            const modMeta = installedMods.find((m) => m.folder.toLowerCase() === activeModName.toLowerCase());
+            const cascadeOrder = [];
+            const pushMod = (m) => {
+                if (m && !cascadeOrder.some((x) => x.toLowerCase() === m.toLowerCase())) cascadeOrder.push(m);
+            };
+            pushMod(activeModName);
+            if (modMeta && Array.isArray(modMeta.cascade)) {
+                for (let i = modMeta.cascade.length - 1; i >= 0; i--) pushMod(modMeta.cascade[i]);
+            }
+            pushMod("bf1942");
+
+            await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Window, title: `BF1942: Searching base/vanilla counterparts for ${fileName}...` },
+                async () => {
+                    for (let mIdx = 0; mIdx < cascadeOrder.length; mIdx++) {
+                        const modFolder = cascadeOrder[mIdx];
+                        const isVanilla = modFolder.toLowerCase() === "bf1942";
+                        const layerTag = isVanilla ? "BF1942" : `MOD:${modFolder}`;
+                        for (const rel of relCandidates) {
+                            const fam = inferArchiveFamilyFromVfsPath(rel);
+                            if (!fam) continue;
+                            const archDir = path.join(cfg.gameInstallPath, "Mods", modFolder, "Archives", fam.subdir);
+                            if (!fs.existsSync(archDir)) continue;
+                            let dirNames = [];
+                            try {
+                                dirNames = fs.readdirSync(archDir);
+                            } catch (_e) {
+                                continue;
+                            }
+                            const stack = sortRfaStackDescending(dirNames, fam.stem);
+                            for (const rfaName of stack) {
+                                const rfaFull = path.join(archDir, rfaName);
+                                if (targetRfa && path.resolve(rfaFull).toLowerCase() === targetRfa.rfaPath.toLowerCase()) {
+                                    continue;
+                                }
+                                const members = await getRfaMemberIndex(rfaFull);
+                                if (!members) continue;
+                                const hitMember = members.get(fam.memberPath.toLowerCase())
+                                    || (fam.localPath ? members.get(fam.localPath.toLowerCase()) : null);
+                                if (hitMember) {
+                                    const u = vscode.Uri.from(buildRfaUriComponents(rfaFull, hitMember, layerTag));
+                                    addCandidate({
+                                        label: `$(layers) [${layerTag}] ${rfaName}`,
+                                        description: hitMember,
+                                        uri: u,
+                                        title: `${rfaName} (${layerTag}) ↔ ${fileName}`,
+                                        rank: (isVanilla ? 30 : 15) + mIdx
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            );
+        }
+
+        candidates.sort((a, b) => (a.rank - b.rank) || a.label.localeCompare(b.label));
+
+        const pickManualFileAndDiff = async () => {
+            const picked = await vscode.window.showOpenDialog({
+                canSelectFiles: true,
+                canSelectFolders: false,
+                canSelectMany: false,
+                openLabel: "Select Base File to Diff Against"
+            });
+            if (!picked || picked.length === 0) return;
+            const leftUri = picked[0];
+            await vscode.commands.executeCommand(
+                "vscode.diff",
+                leftUri,
+                targetUri,
+                `${path.basename(leftUri.fsPath)} ↔ ${fileName}`
+            );
+        };
+
+        if (candidates.length === 0) {
+            const choice = await vscode.window.showInformationMessage(
+                `BF1942: No matching base or vanilla counterpart found for '${fileName}'.`,
+                "Compare with Another File..."
+            );
+            if (choice === "Compare with Another File...") {
+                await pickManualFileAndDiff();
+            }
+            return;
+        }
+
+        if (candidates.length === 1) {
+            const c = candidates[0];
+            await vscode.commands.executeCommand("vscode.diff", c.uri, targetUri, c.title);
+            return;
+        }
+
+        const pickItems = [
+            ...candidates,
+            { label: "Other", kind: vscode.QuickPickItemKind.Separator },
+            { label: "$(file) Compare with Another File on Disk...", description: "Choose any local file manually", manual: true }
+        ];
+        const chosen = await vscode.window.showQuickPick(pickItems, {
+            title: `BF1942 Diff — Choose Base Version for ${fileName}`,
+            placeHolder: "Select the mod or vanilla layer to compare against (shown on the left)..."
+        });
+        if (!chosen) return;
+        if (chosen.manual) {
+            await pickManualFileAndDiff();
+            return;
+        }
+        await vscode.commands.executeCommand("vscode.diff", chosen.uri, targetUri, chosen.title);
+    }
+
     const subCmdAssembleEntity = vscode.commands.registerCommand("bf1942.assembleEntity3D", assembleEntity3DCommand);
     const subCmdFindTemplateUsages = vscode.commands.registerCommand("bf1942.findTemplateUsages", findTemplateUsagesCommand);
+    const subCmdDiffAgainstBase = vscode.commands.registerCommand("bf1942.diffAgainstBase", diffAgainstBaseCommand);
     const subCmdTraceTemplate = vscode.commands.registerCommand("bf1942.traceTemplate", traceTemplateCommand);
     const subCmdExportBundle = vscode.commands.registerCommand("bf1942.exportBundle", exportBundleCommand);
     const subCmdShowCallers = vscode.commands.registerCommand("bf1942.showFileCallers", showFileCallersCommand);
@@ -9931,7 +10265,7 @@ function createVfsController(vscode, context) {
         { dispose: disposeModFileWatcher },
         { dispose: () => { if (rfaDecoTimer) { clearTimeout(rfaDecoTimer); rfaDecoTimer = null; } } },
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
-        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdFindTemplateUsages, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
+        subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdFindTemplateUsages, subCmdDiffAgainstBase, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
         subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
     );
@@ -11328,6 +11662,8 @@ module.exports = {
     shouldRfaTabSwitchContext,
     computeMemoryCacheLimits,
     putByteBudgetedLru,
+    inferArchiveFamilyFromVfsPath,
+    sortRfaStackDescending,
     pruneRecentModRoots,
     hasExplicitRunCheckTarget,
     buildNormalizedSymbolsKey,
