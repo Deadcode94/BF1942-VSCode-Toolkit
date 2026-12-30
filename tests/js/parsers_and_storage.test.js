@@ -1449,9 +1449,92 @@ describe("UX Polish — Texture Pan/Zoom, Diff VFS Helpers & Mod Browser Create 
             "bf1942.explorerDelete",
             "bf1942.explorerOpenToSide",
             "bf1942.explorerCopyVfsPath",
-            "bf1942.explorerExtractToMod"
+            "bf1942.explorerExtractToMod",
+            "bf1942.openLevelMap"
         ]) {
             assert.ok(pkg.contributes.commands.some((c) => c.command === cmd), `Missing command: ${cmd}`);
         }
+        assert.ok(pkg.contributes.customEditors.some((ce) => ce.viewType === "bf1942.rawPreview"));
+    });
+});
+
+describe("level_map_viewer.js — Terrain .raw Decoders, Gamemode Parsers & 2D Tactical Map", () => {
+    const lmv = require("../../src/level_map_viewer");
+
+    it("parses Init/Terrain.con, Init.con metadata, and gamemode ControlPoints/Spawners/SoldierSpawns", () => {
+        const terrain = lmv.parseTerrainCon([
+            "GeometryTemplate.worldSize 2048",
+            "GeometryTemplate.yScale 0.600000",
+            "GeometryTemplate.waterLevel 55.0",
+            "GeometryTemplate.materialSize 512"
+        ].join("\n"));
+        assert.equal(terrain.worldSize, 2048);
+        assert.equal(terrain.yScale, 0.6);
+        assert.equal(terrain.waterLevel, 55);
+
+        const initMeta = lmv.parseLevelInitMeta([
+            "game.setTeamSkin 1 GermanSoldier",
+            "game.setKit 1 0 Axis_Scout",
+            "game.setTeamSkin 2 BritishSoldier",
+            "game.setActiveCombatArea 128 256 1792 1536",
+            "Game.setViewDistance 800"
+        ].join("\n"));
+        assert.deepEqual(initMeta.combatArea, { x: 128, z: 256, w: 1792, h: 1536 });
+        assert.equal(initMeta.teams[1].skin, "GermanSoldier");
+        assert.equal(initMeta.teams[1].kits[0].name, "Axis_Scout");
+        assert.equal(initMeta.viewDistance, 800);
+
+        const gm = lmv.buildGamemodeData("Conquest", {
+            cpText: "Object.create Axis_Base\nObject.absolutePosition 340/82/271\n",
+            cpLoc: { absPath: "C:\\Map\\Conquest\\ControlPoints.con" },
+            cpTplText: "ObjectTemplate.create ControlPoint Axis_Base\nObjectTemplate.setControlPointName Axis_Airfield\nObjectTemplate.radius 50\nObjectTemplate.team 1\nObjectTemplate.spawnGroupId 7\n",
+            objText: "Object.create Jeep\nObject.absolutePosition 350/83/290\nObject.rotation 90/0/0\nObject.setTeam 1\n",
+            objTplText: "ObjectTemplate.create ObjectSpawner Jeep\nObjectTemplate.setObjectTemplate 1 kubelwagen\nObjectTemplate.setObjectTemplate 2 willy\n",
+            soldierText: "Object.create Spawn_1\nObject.absolutePosition 332/82/269\n",
+            soldierTplText: "ObjectTemplate.create SpawnPoint Spawn_1\nObjectTemplate.setGroup 7\n"
+        });
+        assert.equal(gm.controlPoints.length, 1);
+        assert.equal(gm.controlPoints[0].displayName, "Axis_Airfield");
+        assert.equal(gm.controlPoints[0].radius, 50);
+        assert.equal(gm.controlPoints[0].team, 1);
+        assert.equal(gm.objectSpawners[0].team1Template, "kubelwagen");
+        assert.equal(gm.soldierSpawns[0].team, 1); // Inherited from spawnGroupId 7!
+    });
+
+    it("decodes Heightmap.raw and Materialmap.raw with verified South-row-0 orientation and builds valid HTML", () => {
+        // 4x4 uint16 heightmap: row 0 (South) = 0, row 3 (North) = 25600 (-> 60.0m at yScale 0.6)
+        const hmBuf = Buffer.alloc(4 * 4 * 2);
+        for (let c = 0; c < 4; c++) hmBuf.writeUInt16LE(25600, (3 * 4 + c) * 2);
+        const hm = lmv.decodeHeightmapRaw(hmBuf, { worldSize: 1024, yScale: 0.6, waterLevel: 10 });
+        assert.equal(hm.ok, true);
+        assert.equal(hm.grid, 4);
+        assert.equal(hm.minMeters, 0);
+        assert.equal(hm.maxMeters, 60);
+        assert.ok(Buffer.from(hm.shadedPngBase64, "base64").slice(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])));
+
+        // 4x4 uint8 materialmap: half water (1), half paved road (15)
+        const mmBuf = Buffer.alloc(16, 1);
+        for (let i = 8; i < 16; i++) mmBuf[i] = 15;
+        const mm = lmv.decodeMaterialmapRaw(mmBuf, new Map([[1, "Water"], [15, "PavedRoad"]]));
+        assert.equal(mm.ok, true);
+        assert.equal(mm.grid, 4);
+        assert.equal(mm.legend.length, 2);
+        assert.equal(mm.legend[0].pct, 50);
+        assert.ok(mm.legend.some((x) => x.id === 15 && x.name === "PavedRoad"));
+
+        const html = lmv.buildLevelMapHtml({
+            levelName: "Battle_of_Britain",
+            modName: "bf1942",
+            terrain: { worldSize: 2048, yScale: 0.6, waterLevel: 55 },
+            heightmap: hm,
+            materialmap: mm,
+            gamemodes: []
+        });
+        assert.match(html, /id="btnFlipY"/);
+        assert.match(html, /id="pillOrient"/);
+        assert.match(html, /drawCompass/);
+        const scriptMatch = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
+        assert.ok(scriptMatch && scriptMatch[1], "Expected inline script in Level Map Viewer HTML");
+        assert.doesNotThrow(() => new Function(scriptMatch[1]));
     });
 });

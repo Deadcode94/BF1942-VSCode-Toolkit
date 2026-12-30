@@ -1299,6 +1299,18 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
                         modName: node.meta.modName || "bf1942"
                     }]
                 };
+            } else if (/\.raw$/i.test(node.rawPath)) {
+                item.iconPath = customIcon || new vscode.ThemeIcon("map");
+                item.command = {
+                    command: "bf1942.openLevelMap",
+                    title: "Open Tactical Map & Terrain",
+                    arguments: [{
+                        levelRfaPath: node.rfaPath,
+                        levelName: node.meta.levelName || "",
+                        modName: node.meta.modName || "bf1942",
+                        initialLayer: /material/i.test(node.rawPath) ? "material" : "heightShaded"
+                    }]
+                };
             } else {
                 item.iconPath = customIcon || new vscode.ThemeIcon("file-binary");
             }
