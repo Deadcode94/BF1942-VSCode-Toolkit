@@ -1075,13 +1075,26 @@ describe("symbols_browser.js — Multi-Layer Symbol Search Results", () => {
 describe("vfs_integration.js — Mod Selector Pinning & RunCheck Target Guard", () => {
     const vfs = require("../../src/vfs_integration");
 
-    it("prevents open .rfa tabs from hijacking pinned unpacked mod/level or different installed mod", () => {
+    it("protects pinned unpacked mod/level from .rfa tabs while allowing packed .rfa tabs to switch between installed mods", () => {
         assert.equal(vfs.shouldRfaTabSwitchContext(null, "bf1942"), true);
         assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "mod-root", modRoot: "C:\\GC\\src", modName: "GCMOD" }, "bf1942"), false);
         assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "mod-root", modRoot: "C:\\GC\\src", modName: "GCMOD" }, "GCMOD"), false);
         assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "level", levelDir: "C:\\GC\\src\\bf1942\\levels\\GC_Lok" }, "bf1942"), false);
-        assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "installed-mod", modName: "GCMOD" }, "bf1942"), false);
+        assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "installed-mod", modName: "bfheroes" }, "bf1942"), true);
         assert.equal(vfs.shouldRfaTabSwitchContext({ mode: "installed-mod", modName: "GCMOD" }, "gcmod"), true);
+    });
+
+    it("deduplicates and LRU-prunes recent unpacked mod folders", () => {
+        const list = vfs.pruneRecentModRoots([
+            { modRoot: "C:\\Mods\\A\\src", modName: "ModA", ts: 100 },
+            { modRoot: "c:\\mods\\a\\src", modName: "ModA", ts: 300 },
+            { modRoot: "C:\\Mods\\B\\src", modName: "ModB", ts: 200 },
+            { modRoot: "C:\\Mods\\C\\src", modName: "ModC", ts: 50 }
+        ], 2);
+        assert.equal(list.length, 2);
+        assert.equal(list[0].modName, "ModA");
+        assert.equal(list[0].ts, 300);
+        assert.equal(list[1].modName, "ModB");
     });
 
     it("detects explicit runCheck targets so mod switches never fall back to active .rfa editor", () => {

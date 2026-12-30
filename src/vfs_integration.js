@@ -679,15 +679,35 @@ function mergeDiagnosticLayers(auditByKey, liveByKey, openRfaUriMap) {
  * the active mod/level context when a manual dev-environment override is pinned.
  * - No override (auto-detect): always allow.
  * - Pinned unpacked mod-root or unpacked level: never let a packed .rfa tab hijack it.
- * - Pinned installed-mod: only allow tabs belonging to that same pinned mod.
+ * - Pinned installed-mod (packed browsing): allow switching cleanly between packed mods
+ *   so clicking a bf1942 tab from a bfheroes tab immediately follows that tab's mod & errors.
  */
-function shouldRfaTabSwitchContext(override, rfaModName) {
+function shouldRfaTabSwitchContext(override, _rfaModName) {
     if (!override || typeof override !== "object") return true;
     if (override.mode === "mod-root" || override.mode === "level") return false;
-    if (override.mode === "installed-mod") {
-        return String(override.modName || "").toLowerCase() === String(rfaModName || "").toLowerCase();
-    }
     return true;
+}
+
+/**
+ * Normalize, deduplicate, and LRU-prune a list of recent unpacked mod folders.
+ */
+function pruneRecentModRoots(rawList, maxEntries = 8) {
+    const src = Array.isArray(rawList) ? rawList : [];
+    const byKey = new Map();
+    for (const item of src) {
+        if (!item || typeof item !== "object" || !item.modRoot) continue;
+        const resolved = path.resolve(String(item.modRoot));
+        const key = resolved.toLowerCase();
+        const ts = Number(item.ts) || 0;
+        const modName = String(item.modName || path.basename(resolved));
+        const prev = byKey.get(key);
+        if (!prev || ts >= prev.ts) {
+            byKey.set(key, { modRoot: resolved, modName, ts });
+        }
+    }
+    return Array.from(byKey.values())
+        .sort((a, b) => (b.ts - a.ts) || a.modName.toLowerCase().localeCompare(b.modName.toLowerCase()))
+        .slice(0, Math.max(1, maxEntries));
 }
 
 /**
@@ -2728,6 +2748,7 @@ function createVfsController(vscode, context) {
         symbolsKey: "",
         inFlightSymbolsKey: "",
         symbolsMemoryCache: new Map(), // normalized symbolsKey -> { symbols, summary, diagnostics, scopeTag }
+        auditSnapshotMemoryCache: new Map(), // snapshot sig -> { saved, allDiags }
         lastSummary: null,
         hasAuditProblems: false,
         allModDiagnostics: null,
@@ -2768,6 +2789,22 @@ function createVfsController(vscode, context) {
         if (context.workspaceState) {
             await context.workspaceState.update("bf1942.devEnvOverride", overrideObj || null);
         }
+    }
+
+    function getRecentModRoots() {
+        const raw = context.globalState ? context.globalState.get("bf1942.recentModRoots", []) : [];
+        return pruneRecentModRoots(raw, 8).filter((e) => fs.existsSync(e.modRoot));
+    }
+
+    async function rememberRecentModRoot(modRoot, modName) {
+        if (!modRoot || !context.globalState) return;
+        const resolved = path.resolve(String(modRoot));
+        const raw = context.globalState.get("bf1942.recentModRoots", []);
+        const next = pruneRecentModRoots(
+            [{ modRoot: resolved, modName: String(modName || path.basename(resolved)), ts: Date.now() }, ...(Array.isArray(raw) ? raw : [])],
+            8
+        );
+        await context.globalState.update("bf1942.recentModRoots", next);
     }
 
     function resolveDevContextForDoc(doc) {
@@ -3064,6 +3101,7 @@ function createVfsController(vscode, context) {
                 const rel = path.relative(wantedRoot, uri.fsPath).replace(/\\/g, "/");
                 if (!rel || rel.startsWith("..") || isIgnoredModWatchPath(rel)) return;
                 state.symbolsMemoryCache.clear();
+                state.auditSnapshotMemoryCache.clear();
                 if (kind === "create") {
                     markModFileChanged(rel, "+ ");
                     scheduleStructRefresh();
@@ -3221,17 +3259,34 @@ function createVfsController(vscode, context) {
         const keyObj = getCurrentSnapshotKeyObj();
         if (state.auditSnapshotKey === keyObj.sig) return;
 
-        const saved = loadAuditSnapshot(auditSnapshotDir, keyObj);
+        let cachedSnap = state.auditSnapshotMemoryCache.get(keyObj.sig) || null;
+        let saved = cachedSnap ? cachedSnap.saved : null;
+        if (!saved) {
+            saved = loadAuditSnapshot(auditSnapshotDir, keyObj);
+            if (saved && saved.payload) {
+                const flatDiags = [];
+                for (const r of (saved.payload.results || [])) {
+                    if (Array.isArray(r.diagnostics)) {
+                        for (const d of r.diagnostics) flatDiags.push(d);
+                    }
+                }
+                cachedSnap = { saved, allDiags: flatDiags };
+                state.auditSnapshotMemoryCache.set(keyObj.sig, cachedSnap);
+                while (state.auditSnapshotMemoryCache.size > 4) {
+                    const oldest = state.auditSnapshotMemoryCache.keys().next().value;
+                    state.auditSnapshotMemoryCache.delete(oldest);
+                }
+            }
+        } else {
+            // Touch LRU order
+            state.auditSnapshotMemoryCache.delete(keyObj.sig);
+            state.auditSnapshotMemoryCache.set(keyObj.sig, cachedSnap);
+        }
         if (saved && saved.payload) {
             const currentFp = computeModFingerprint(keyObj);
             const diff = diffModFingerprints(saved.fingerprint, currentFp);
             const validatorChanged = Boolean(validatorFingerprint && saved.validatorFingerprint !== validatorFingerprint);
-            const allDiags = [];
-            for (const r of (saved.payload.results || [])) {
-                if (Array.isArray(r.diagnostics)) {
-                    for (const d of r.diagnostics) allDiags.push(d);
-                }
-            }
+            const allDiags = cachedSnap ? cachedSnap.allDiags : [];
             state.lastModAuditPayload = saved.payload;
             state.auditSnapshotKey = keyObj.sig;
             state.auditSnapshotSavedAt = Number(saved.savedAt) || 0;
@@ -3375,7 +3430,7 @@ function createVfsController(vscode, context) {
             auditTip,
             backupTip,
             getWorkspaceDevEnvOverride() ? "Dev Environment: Manual Override" : "Dev Environment: Auto-Detected",
-            "Click for BF1942 Quick Actions, Mod Switcher & Settings"
+            "Click to switch active BF1942 mod or dev folder"
         ].filter(Boolean);
         statusBarItem.tooltip = tipLines.join("\n");
         statusBarItem.show();
@@ -3788,6 +3843,7 @@ function createVfsController(vscode, context) {
     function clearAuditProblemsCommand() {
         const keyObj = getCurrentSnapshotKeyObj();
         deleteAuditSnapshot(auditSnapshotDir, keyObj);
+        state.auditSnapshotMemoryCache.delete(keyObj.sig);
         auditByKey.clear();
         flushDiagnostics();
         state.allModDiagnostics = null;
@@ -4625,7 +4681,7 @@ function createVfsController(vscode, context) {
                     diagnostics: Array.isArray(payload.diagnostics) ? payload.diagnostics : null,
                     scopeTag
                 });
-                while (state.symbolsMemoryCache.size > 6) {
+                while (state.symbolsMemoryCache.size > 10) {
                     const oldestKey = state.symbolsMemoryCache.keys().next().value;
                     state.symbolsMemoryCache.delete(oldestKey);
                 }
@@ -4737,170 +4793,107 @@ function createVfsController(vscode, context) {
 
         const items = [];
 
-        // Quick Actions (top section)
-        items.push({ label: "Quick Actions", kind: vscode.QuickPickItemKind.Separator });
-        items.push({
-            label: "$(check) Check Active Level / Script",
-            description: levelInfo ? levelInfo.levelName : (state.currentLevelName || currentMod || "active file"),
-            action: "quick-check"
-        });
-        items.push({
-            label: "$(layers) Explore: Merged Level (.rfa Stack)...",
-            description: `Browse merged base + _00x.rfa stack (${currentMod})`,
-            action: "quick-inspect-level"
-        });
-        items.push({
-            label: "$(symbol-class) Explore: Templates & Symbols...",
-            description: `Search indexed templates in '${currentMod}'`,
-            action: "quick-browse-symbols"
-        });
-        if (levelInfo || state.currentLevelDir) {
-            items.push({
-                label: "$(diff) Pack: Diff Level vs Installed .rfa...",
-                description: levelInfo ? levelInfo.levelName : path.basename(state.currentLevelDir),
-                action: "quick-diff-level"
+        // 1. Unpacked Mods (Active, Workspace, and Recent) — compact 1-line rows
+        const unpackedItems = [];
+        const seenUnpackedRoots = new Set();
+        const pushUnpackedModItem = (modRoot, modName, sourceTag) => {
+            if (!modRoot || !fs.existsSync(modRoot)) return;
+            const resolved = path.resolve(modRoot);
+            const key = resolved.toLowerCase();
+            if (seenUnpackedRoots.has(key)) return;
+            seenUnpackedRoots.add(key);
+            const isActive = Boolean(state.currentModRoot && path.resolve(state.currentModRoot).toLowerCase() === key);
+            unpackedItems.push({
+                label: `${isActive ? "$(check) " : "$(folder-opened) "}${modName} (Unpacked)`,
+                description: [isActive ? "Active" : "", sourceTag, resolved].filter(Boolean).join(" · "),
+                action: "select-workspace-mod-root",
+                modRoot: resolved,
+                modName
             });
+        };
+        if (state.currentModRoot) {
+            pushUnpackedModItem(state.currentModRoot, state.activeMod || path.basename(state.currentModRoot), "Current");
         }
-        if (state.lastModAuditPayload && state.modValidationStale) {
-            const cnt = state.modStaleFilesMap.size;
-            items.push({
-                label: `$(sync) Re-validate Entire Mod (${cnt > 0 ? `${cnt} file(s) changed` : "out of date"})`,
-                description: "Refresh Audit Report, Problems & Sidebar badges atomically",
-                action: "quick-revalidate-mod"
-            });
-        }
-        if (state.hasAuditProblems || state.lastModAuditPayload) {
-            items.push({
-                label: "$(checklist) Open Mod Audit Report",
-                description: state.modValidationStale
-                    ? "Inspect cached snapshot (out of date — Re-validate inside)"
-                    : "Inspect up-to-date mod findings with file-type & issue filters (0ms)",
-                action: "quick-open-audit"
-            });
-            items.push({
-                label: "$(clear-all) Clear Audit Problems",
-                description: "Dismiss pinned audit findings & saved snapshot",
-                action: "quick-clear-audit"
-            });
-        }
-
-        // Dev Environment & Settings controls
-        items.push({ label: "Dev Environment & Settings", kind: vscode.QuickPickItemKind.Separator });
-        if (override) {
-            const ovDetail = override.mode === "mod-root"
-                ? `Currently pinned to mod root: ${override.modRoot}`
-                : (override.mode === "installed-mod"
-                    ? `Currently pinned to installed mod: ${override.modName}`
-                    : `Currently pinned to level: ${override.levelDir}`);
-            items.push({
-                label: "$(sparkle) Reset to Auto-Detect Dev Environment",
-                description: "Clear manual mod/folder override",
-                detail: ovDetail,
-                action: "reset-auto"
-            });
-        }
-        // Offer a 1-click return to the open workspace's unpacked mod when currently pinned to an installed mod
-        if (!state.currentModRoot && Array.isArray(vscode.workspace.workspaceFolders)) {
+        if (Array.isArray(vscode.workspace.workspaceFolders)) {
             for (const wf of vscode.workspace.workspaceFolders) {
                 const wsHit = detectUnpackedModRoot(wf.uri.fsPath);
                 const isRefDump = Boolean(wsHit && referenceDumpRootNorm && path.resolve(wsHit.modRoot).toLowerCase() === referenceDumpRootNorm);
                 if (wsHit && !isRefDump) {
-                    items.push({
-                        label: `$(folder-opened) Workspace Mod: ${wsHit.modName} (Unpacked)`,
-                        description: "Switch back to unpacked workspace mod",
-                        detail: wsHit.modRoot,
-                        action: "select-workspace-mod-root",
-                        modRoot: wsHit.modRoot,
-                        modName: wsHit.modName
-                    });
-                    break;
+                    pushUnpackedModItem(wsHit.modRoot, wsHit.modName, "Workspace");
                 }
             }
         }
-        items.push({
-            label: "$(folder-opened) Select Unpacked Mod Folder...",
-            description: "Pin an unpacked/hybrid mod dev root (e.g. GCMod src/ or BFHeroes/)",
-            detail: state.currentModRoot ? `Active: ${state.currentModRoot}` : "Overlays local objects/ & bf1942/game/ over vanilla .rfa archives",
-            action: "pick-mod-root"
-        });
-        items.push({
-            label: "$(map) Select Unpacked Level Folder...",
-            description: "Pin a specific unpacked level folder for validation & navigation",
-            detail: state.currentLevelDir ? `Active: ${state.currentLevelDir}` : "Choose any unpacked BF1942 map directory",
-            action: "pick-level-dir"
-        });
-        items.push({
-            label: "$(gear) Settings: Paths, Engine, Backups & Logs...",
-            description: "Game folder, Readout Scripts, Python, Backups, Cache & Operation Log",
-            detail: "Open the single-page Configuration & Storage dashboard",
-            action: "configure-paths"
-        });
-        items.push({
-            label: "$(question) Getting Started Guide",
-            description: "Interactive step-by-step walkthrough of BF1942 Toolkit features",
-            action: "open-walkthrough"
-        });
+        for (const rec of getRecentModRoots()) {
+            const isRefDump = Boolean(referenceDumpRootNorm && path.resolve(rec.modRoot).toLowerCase() === referenceDumpRootNorm);
+            if (!isRefDump) {
+                pushUnpackedModItem(rec.modRoot, rec.modName, "Recent");
+            }
+        }
+        if (unpackedItems.length > 0) {
+            items.push({ label: "Unpacked Mods", kind: vscode.QuickPickItemKind.Separator });
+            items.push(...unpackedItems);
+        }
 
+        // 2. Installed Mods (Packed .rfa) — compact 1-line rows
         const mods = cfg.gameInstallPath ? listInstalledModsFast(cfg.gameInstallPath) : [];
         if (mods.length > 0) {
             items.push({ label: "Installed Mods (Packed .rfa)", kind: vscode.QuickPickItemKind.Separator });
             for (const m of mods) {
                 const isCurrent = !state.currentModRoot && m.folder.toLowerCase() === String(currentMod || "bf1942").toLowerCase();
                 const ver = m.version ? `v${m.version}` : "";
-                const cascade = m.cascade.length > 1 ? m.cascade.join(" -> ") : "vanilla base";
+                const cascade = m.cascade.length > 1 ? m.cascade.join(" -> ") : "";
                 items.push({
                     label: `${isCurrent ? "$(check) " : "$(layers) "}${m.folder}`,
-                    description: [ver, `${m.archiveCount} rfa`, `${m.levelRfaCount} levels`].filter(Boolean).join(" · "),
-                    detail: [m.info ? m.info.slice(0, 100) : "", `Cascade: ${cascade}`].filter(Boolean).join(" — "),
+                    description: [isCurrent ? "Active" : "", ver, `${m.archiveCount} rfa`, `${m.levelRfaCount} levels`, cascade].filter(Boolean).join(" · "),
                     action: "select-installed-mod",
                     modFolder: m.folder
                 });
             }
         }
 
+        // 3. Minimal folder / override footer (all tools live in the Quick Actions sidebar bar)
+        items.push({ label: "More", kind: vscode.QuickPickItemKind.Separator });
+        items.push({
+            label: "$(folder-opened) Browse Unpacked Mod Folder...",
+            description: "Pin a local unpacked mod root",
+            action: "pick-mod-root"
+        });
+        items.push({
+            label: "$(map) Browse Unpacked Level Folder...",
+            description: state.currentLevelDir ? `Active: ${path.basename(state.currentLevelDir)}` : "Pin a standalone unpacked map",
+            action: "pick-level-dir"
+        });
+        if (override) {
+            const ovSummary = override.mode === "mod-root"
+                ? `Pinned: ${override.modName || path.basename(override.modRoot)}`
+                : (override.mode === "installed-mod"
+                    ? `Pinned: ${override.modName}`
+                    : `Pinned: ${path.basename(override.levelDir)}`);
+            items.push({
+                label: "$(sparkle) Reset to Auto-Detect",
+                description: ovSummary,
+                action: "reset-auto"
+            });
+        }
+        if (!cfg.gameInstallPath) {
+            items.push({
+                label: "$(gear) Configure BF1942 Paths...",
+                description: "Set BF1942 install folder to list installed mods",
+                action: "configure-paths"
+            });
+        }
+
         const title = state.currentModRoot
-            ? `BF1942 Dev Environment (Unpacked Mod: ${currentMod})`
-            : (levelInfo ? `BF1942 Mod & Dev Environment ('${levelInfo.levelName}')` : "BF1942 Mod & Dev Environment");
+            ? `BF1942 Active Mod — ${currentMod} (Unpacked)`
+            : (levelInfo ? `BF1942 Active Mod — ${currentMod} (Level: ${levelInfo.levelName})` : `BF1942 Active Mod — ${currentMod}`);
         const chosen = await vscode.window.showQuickPick(items, {
             title,
-            placeHolder: "Run a quick action, switch installed mod, or configure dev folders & settings"
+            placeHolder: "Type to filter unpacked or installed BF1942 mods..."
         });
         if (!chosen) return;
 
-        if (chosen.action === "quick-check") {
-            await runCheck(activeEditor ? activeEditor.document : null, { silent: false });
-            return;
-        }
-        if (chosen.action === "quick-inspect-level") {
-            await vscode.commands.executeCommand("bf1942.inspectLevelVfs");
-            return;
-        }
-        if (chosen.action === "quick-browse-symbols") {
-            await browseSymbolsCommand();
-            return;
-        }
-        if (chosen.action === "quick-diff-level") {
-            await vscode.commands.executeCommand("bf1942.diffLevel");
-            return;
-        }
-        if (chosen.action === "quick-revalidate-mod") {
-            await validateModCommand({ autoOpenAudit: Boolean(state.activeAuditPanel), initialTarget: state.activeAuditScope });
-            return;
-        }
-        if (chosen.action === "quick-open-audit") {
-            await openAuditReportForTargetCommand(null);
-            return;
-        }
-        if (chosen.action === "quick-clear-audit") {
-            clearAuditProblemsCommand();
-            return;
-        }
         if (chosen.action === "configure-paths") {
             await configurePathsWizard(false);
-            return;
-        }
-        if (chosen.action === "open-walkthrough") {
-            await vscode.commands.executeCommand("bf1942.openWalkthrough");
             return;
         }
         if (chosen.action === "reset-auto") {
@@ -4925,6 +4918,7 @@ function createVfsController(vscode, context) {
             const picked = res[0].fsPath;
             const det = detectUnpackedModRoot(picked) || { modRoot: path.resolve(picked), modName: path.basename(picked) };
             await setWorkspaceDevEnvOverride({ mode: "mod-root", modRoot: det.modRoot, modName: det.modName });
+            await rememberRecentModRoot(det.modRoot, det.modName);
             state.activeMod = det.modName;
             state.currentModRoot = det.modRoot;
             state.currentLevelDir = null;
@@ -4959,6 +4953,7 @@ function createVfsController(vscode, context) {
             const chosenName = chosen.modName || path.basename(chosen.modRoot);
             // Pin this unpacked workspace mod so an already-open .rfa tab from another mod cannot snap back
             await setWorkspaceDevEnvOverride({ mode: "mod-root", modRoot: chosen.modRoot, modName: chosenName });
+            await rememberRecentModRoot(chosen.modRoot, chosenName);
             state.activeMod = chosenName;
             state.currentModRoot = chosen.modRoot;
             state.currentLevelDir = null;
@@ -4974,6 +4969,31 @@ function createVfsController(vscode, context) {
             return;
         }
         if (chosen.action === "select-installed-mod") {
+            // If currently editing a standalone unpacked map (outside any unpacked mod root),
+            // remember this mod choice for that map folder and keep the map active!
+            const isStandaloneUnpackedLevel = Boolean(
+                !state.currentModRoot &&
+                levelInfo &&
+                levelInfo.levelDir &&
+                !(override && override.mode === "installed-mod")
+            );
+            if (isStandaloneUnpackedLevel) {
+                await setModForLevel(levelInfo.levelDir, chosen.modFolder);
+                state.activeMod = chosen.modFolder;
+                state.currentLevelDir = levelInfo.levelDir;
+                state.currentLevelName = levelInfo.levelName;
+                state.currentLevelRfa = null;
+                state.symbolsKey = "";
+                state.lastSummary = null;
+                persistLastSession();
+                updateStatusBar();
+                await runCheck(activeEditor ? activeEditor.document : null, {
+                    silent: false,
+                    levelDir: levelInfo.levelDir,
+                    forceSymbolsMod: chosen.modFolder
+                });
+                return;
+            }
             // Pin this installed packed mod so an open unpacked workspace folder never snaps back automatically
             await setWorkspaceDevEnvOverride({ mode: "installed-mod", modName: chosen.modFolder });
             await context.globalState.update("bf1942.defaultMod", chosen.modFolder);
@@ -6735,6 +6755,7 @@ function createVfsController(vscode, context) {
     async function clearCacheCommand() {
         state.rfaContentCache.clear();
         state.symbolsMemoryCache.clear();
+        state.auditSnapshotMemoryCache.clear();
         state.symbols = null;
         state.symbolsKey = "";
         try {
@@ -7354,6 +7375,7 @@ function createVfsController(vscode, context) {
                 state.modValidationStale = false;
                 state.modStaleFilesMap = new Map();
                 saveAuditSnapshot(auditSnapshotDir, keyObj, payload, fp, validatorFingerprint);
+                state.auditSnapshotMemoryCache.delete(keyObj.sig);
                 const fileCount = applyAuditDiagnosticList(allDiags);
                 const errCount = Number(payload.total_errors) || 0;
                 const warnCount = Number(payload.total_warnings) || 0;
@@ -7429,10 +7451,14 @@ function createVfsController(vscode, context) {
             if (!parsed || !parsed.rfaPath) return;
             const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
             if (!rfaInfo) return;
-            // Respect an explicit manual dev-environment pin (e.g. pinned GCMOD Unpacked or another installed mod):
-            // viewing a read-only .rfa tab from a different mod must never hijack the active mod or re-run checks.
-            if (!shouldRfaTabSwitchContext(getWorkspaceDevEnvOverride(), rfaInfo.modName)) {
+            const curOverride = getWorkspaceDevEnvOverride();
+            // Respect a pinned unpacked mod/level root (e.g. GCMOD Unpacked) so peeking at a reference .rfa
+            // tab never hijacks unpacked work, while allowing packed .rfa tabs (bfheroes <-> bf1942) to switch cleanly.
+            if (!shouldRfaTabSwitchContext(curOverride, rfaInfo.modName)) {
                 return;
+            }
+            if (curOverride && curOverride.mode === "installed-mod" && String(curOverride.modName || "").toLowerCase() !== rfaInfo.modName.toLowerCase()) {
+                setWorkspaceDevEnvOverride({ mode: "installed-mod", modName: rfaInfo.modName }).catch(() => {});
             }
 
             if (rfaInfo.isLevelRfa) {
@@ -9884,6 +9910,7 @@ function createVfsController(vscode, context) {
         } else if (devCtx.modRootInfo) {
             state.activeMod = devCtx.modRootInfo.modName;
             state.currentModRoot = devCtx.modRootInfo.modRoot;
+            rememberRecentModRoot(devCtx.modRootInfo.modRoot, devCtx.modRootInfo.modName).catch(() => {});
             // Restore last-opened level inside this unpacked mod root if still valid
             const savedLvlValid = Boolean(
                 saved &&
@@ -11238,6 +11265,7 @@ module.exports = {
     getCanonicalDiagnosticKey,
     mergeDiagnosticLayers,
     shouldRfaTabSwitchContext,
+    pruneRecentModRoots,
     hasExplicitRunCheckTarget,
     buildNormalizedSymbolsKey,
     listRfaDirectoryFromMembers,
