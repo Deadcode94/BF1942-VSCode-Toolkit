@@ -27,10 +27,11 @@
     ],
     "scripts": {
         "lint": "node tests/run_all.js --lint-only",
+        "test:smoke": "node --test tests/js/activation_smoke.test.js",
         "test:js": "node --test tests/js/*.test.js",
         "test:py": "node tests/run_all.js --py-only",
         "test": "node tests/run_all.js",
-        "package": "node -e \"require('fs').mkdirSync('builds',{recursive:true})\" && npx --yes @vscode/vsce package --allow-missing-repository --no-dependencies --out builds/"
+        "package": "npm run lint && npm run test:smoke && node -e \"require('fs').mkdirSync('builds',{recursive:true})\" && npx --yes @vscode/vsce package --allow-missing-repository --no-dependencies --out builds/"
     },
     "contributes": {
         "commands": [
