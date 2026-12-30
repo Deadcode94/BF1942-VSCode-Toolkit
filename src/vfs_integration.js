@@ -2,6 +2,7 @@
 
 const cp = require("child_process");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { showAuditReportPanel, attachAuditReportPanel } = require("./audit_report");
 const { buildUsagesWebviewHtml, formatUsagesMarkdownReport } = require("./usages_panel");
@@ -686,6 +687,63 @@ function shouldRfaTabSwitchContext(override, _rfaModName) {
     if (!override || typeof override !== "object") return true;
     if (override.mode === "mod-root" || override.mode === "level") return false;
     return true;
+}
+
+/**
+ * Compute adaptive in-memory LRU cache limits based on system RAM so 4 GB / 8 GB
+ * machines stay lean while 16 GB+ workstations keep more mods hot simultaneously.
+ */
+function computeMemoryCacheLimits(totalMemBytes = os.totalmem()) {
+    const gib = (Number(totalMemBytes) || 0) / (1024 * 1024 * 1024);
+    if (gib > 0 && gib <= 4.5) {
+        return {
+            tier: "low",
+            maxSymbolsEntries: 3,
+            maxAuditEntries: 1,
+            maxAuditBytes: 6 * 1024 * 1024
+        };
+    }
+    if (gib > 0 && gib <= 8.5) {
+        return {
+            tier: "medium",
+            maxSymbolsEntries: 5,
+            maxAuditEntries: 2,
+            maxAuditBytes: 10 * 1024 * 1024
+        };
+    }
+    return {
+        tier: "high",
+        maxSymbolsEntries: 10,
+        maxAuditEntries: 4,
+        maxAuditBytes: 20 * 1024 * 1024
+    };
+}
+
+/**
+ * Insert an entry into a Map-backed LRU cache constrained by both entry count and
+ * cumulative byte budget. Entries larger than `maxTotalBytes` are skipped (not pinned
+ * in RAM; they continue to load cleanly from disk when needed).
+ */
+function putByteBudgetedLru(map, key, entry, maxEntries, maxTotalBytes) {
+    if (!map || !key || !entry) return false;
+    const entryBytes = Math.max(0, Number(entry.byteSize) || 0);
+    if (maxTotalBytes > 0 && entryBytes > maxTotalBytes) {
+        map.delete(key);
+        return false;
+    }
+    map.delete(key);
+    map.set(key, entry);
+    let totalBytes = 0;
+    for (const v of map.values()) {
+        totalBytes += Math.max(0, Number(v && v.byteSize) || 0);
+    }
+    while (map.size > Math.max(1, maxEntries) || (maxTotalBytes > 0 && totalBytes > maxTotalBytes && map.size > 0)) {
+        const oldestKey = map.keys().next().value;
+        const oldestVal = map.get(oldestKey);
+        map.delete(oldestKey);
+        totalBytes -= Math.max(0, Number(oldestVal && oldestVal.byteSize) || 0);
+    }
+    return map.has(key);
 }
 
 /**
@@ -2729,6 +2787,7 @@ function createVfsController(vscode, context) {
     const cacheDir = path.join(context.globalStorageUri.fsPath, "cache");
     const auditSnapshotDir = path.join(context.globalStorageUri.fsPath, "audit-snapshots");
     const validatorFingerprint = computeValidatorFingerprint(context.extensionPath);
+    const memCacheLimits = computeMemoryCacheLimits(os.totalmem());
     const modFilesChangeEmitter = new vscode.EventEmitter();
     const toolPath = path.join(context.extensionPath, "Scripts", "tools", "bf42_tool.py");
     const localFallback = loadLocalPathsFallback(context.extensionPath);
@@ -3270,12 +3329,14 @@ function createVfsController(vscode, context) {
                         for (const d of r.diagnostics) flatDiags.push(d);
                     }
                 }
-                cachedSnap = { saved, allDiags: flatDiags };
-                state.auditSnapshotMemoryCache.set(keyObj.sig, cachedSnap);
-                while (state.auditSnapshotMemoryCache.size > 4) {
-                    const oldest = state.auditSnapshotMemoryCache.keys().next().value;
-                    state.auditSnapshotMemoryCache.delete(oldest);
-                }
+                cachedSnap = { saved, allDiags: flatDiags, byteSize: Number(saved._rawBytes) || 0 };
+                putByteBudgetedLru(
+                    state.auditSnapshotMemoryCache,
+                    keyObj.sig,
+                    cachedSnap,
+                    memCacheLimits.maxAuditEntries,
+                    memCacheLimits.maxAuditBytes
+                );
             }
         } else {
             // Touch LRU order
@@ -4681,7 +4742,7 @@ function createVfsController(vscode, context) {
                     diagnostics: Array.isArray(payload.diagnostics) ? payload.diagnostics : null,
                     scopeTag
                 });
-                while (state.symbolsMemoryCache.size > 10) {
+                while (state.symbolsMemoryCache.size > memCacheLimits.maxSymbolsEntries) {
                     const oldestKey = state.symbolsMemoryCache.keys().next().value;
                     state.symbolsMemoryCache.delete(oldestKey);
                 }
@@ -11265,6 +11326,8 @@ module.exports = {
     getCanonicalDiagnosticKey,
     mergeDiagnosticLayers,
     shouldRfaTabSwitchContext,
+    computeMemoryCacheLimits,
+    putByteBudgetedLru,
     pruneRecentModRoots,
     hasExplicitRunCheckTarget,
     buildNormalizedSymbolsKey,

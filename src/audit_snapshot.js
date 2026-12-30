@@ -281,6 +281,11 @@ function loadAuditSnapshot(snapshotDir, keyObj) {
         if (!parsed || parsed.version !== SNAPSHOT_VERSION || !parsed.payload || !Array.isArray(parsed.payload.results)) {
             return null;
         }
+        Object.defineProperty(parsed, "_rawBytes", {
+            value: Buffer.byteLength(raw, "utf8"),
+            enumerable: false,
+            configurable: true
+        });
         return parsed;
     } catch (_err) {
         return null;

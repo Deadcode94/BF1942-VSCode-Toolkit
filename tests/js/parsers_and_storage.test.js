@@ -1115,6 +1115,56 @@ describe("vfs_integration.js — Mod Selector Pinning & RunCheck Target Guard", 
         const m2 = vfs.buildNormalizedSymbolsKey({ modRoot: "c:\\git\\gc\\src", modName: "gcmod" });
         assert.equal(m1, m2);
     });
+
+    it("scales memory cache limits by system RAM and enforces byte-budgeted LRU eviction", () => {
+        const GiB = 1024 * 1024 * 1024;
+        const MiB = 1024 * 1024;
+        const low = vfs.computeMemoryCacheLimits(4 * GiB);
+        const med = vfs.computeMemoryCacheLimits(8 * GiB);
+        const high = vfs.computeMemoryCacheLimits(16 * GiB);
+        assert.equal(low.tier, "low");
+        assert.equal(low.maxSymbolsEntries, 3);
+        assert.equal(low.maxAuditEntries, 1);
+        assert.equal(low.maxAuditBytes, 6 * MiB);
+
+        assert.equal(med.tier, "medium");
+        assert.equal(med.maxSymbolsEntries, 5);
+        assert.equal(med.maxAuditEntries, 2);
+        assert.equal(med.maxAuditBytes, 10 * MiB);
+
+        assert.equal(high.tier, "high");
+        assert.equal(high.maxSymbolsEntries, 10);
+        assert.equal(high.maxAuditEntries, 4);
+        assert.equal(high.maxAuditBytes, 20 * MiB);
+
+        // Byte-budgeted LRU: multiple small snapshots stay hot; oversized snapshot is skipped without wiping cache
+        const cache = new Map();
+        assert.equal(vfs.putByteBudgetedLru(cache, "bf1942", { byteSize: 3 * MiB }, 4, 10 * MiB), true);
+        assert.equal(vfs.putByteBudgetedLru(cache, "gcmod", { byteSize: 4 * MiB }, 4, 10 * MiB), true);
+        assert.equal(vfs.putByteBudgetedLru(cache, "bfheroes", { byteSize: 2 * MiB }, 4, 10 * MiB), true);
+        assert.deepEqual(Array.from(cache.keys()), ["bf1942", "gcmod", "bfheroes"]);
+
+        // Giant outlier (24 MiB > 10 MiB budget) must not be pinned in RAM and must leave existing small mods intact
+        assert.equal(vfs.putByteBudgetedLru(cache, "interstate", { byteSize: 24 * MiB }, 4, 10 * MiB), false);
+        assert.deepEqual(Array.from(cache.keys()), ["bf1942", "gcmod", "bfheroes"]);
+
+        // Adding another 4 MiB mod evicts oldest ("bf1942") to stay within 10 MiB budget (4 + 2 + 4 = 10 MiB)
+        assert.equal(vfs.putByteBudgetedLru(cache, "fh", { byteSize: 4 * MiB }, 4, 10 * MiB), true);
+        assert.deepEqual(Array.from(cache.keys()), ["gcmod", "bfheroes", "fh"]);
+
+        // loadAuditSnapshot attaches non-enumerable _rawBytes matching persisted file size
+        const { buildSnapshotKey, saveAuditSnapshot, loadAuditSnapshot } = require("../../src/audit_snapshot");
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bf42-snap-bytes-"));
+        try {
+            const keyObj = buildSnapshotKey({ modName: "bf1942", gameInstallPath: "C:\\BF1942" });
+            saveAuditSnapshot(tmpDir, keyObj, { results: [] }, { files: {} }, "abc123");
+            const loaded = loadAuditSnapshot(tmpDir, keyObj);
+            assert.ok(loaded && loaded._rawBytes > 20);
+            assert.equal(Object.prototype.propertyIsEnumerable.call(loaded, "_rawBytes"), false);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
 });
 
 describe("sidebar_toolbar.js & Walkthrough Manifest Integrity", () => {
