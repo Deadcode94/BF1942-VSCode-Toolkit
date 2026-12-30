@@ -1365,5 +1365,31 @@ describe("UX Polish — Texture Pan/Zoom, Diff VFS Helpers & Mod Browser Create 
         assert.ok(prop);
         assert.equal(prop.default, "auto");
         assert.deepEqual(prop.enum, ["auto", "active", "beside"]);
+
+        const probProp = pkg.contributes.configuration.properties["bf1942.problemsPanelScope"];
+        assert.ok(probProp);
+        assert.equal(probProp.default, "visibleEditors");
+        assert.deepEqual(probProp.enum, ["visibleEditors", "activeLevel", "all"]);
+
+        // filterPublishedDiagnostics keeps side-by-side visible editors in visibleEditors mode
+        const uA = { scheme: "file", fsPath: "C:\\Mod\\levels\\MapA\\Init.con", toString: () => "file:///c:/Mod/levels/MapA/Init.con" };
+        const uB = { scheme: "file", fsPath: "C:\\Mod\\levels\\MapA\\Objects.con", toString: () => "file:///c:/Mod/levels/MapA/Objects.con" };
+        const uC = { scheme: "file", fsPath: "C:\\Mod\\levels\\MapB\\Init.con", toString: () => "file:///c:/Mod/levels/MapB/Init.con" };
+        const sampleEntries = [[uA, ["d1"]], [uB, ["d2"]], [uC, ["d3"]]];
+        const visSet = new Set([vfs.getCanonicalDiagnosticKey(uA), vfs.getCanonicalDiagnosticKey(uC)]);
+        const visOnly = vfs.filterPublishedDiagnostics(sampleEntries, { mode: "visibleEditors", visibleCanonicalKeys: visSet });
+        assert.equal(visOnly.length, 2);
+        assert.equal(visOnly[0][0], uA);
+        assert.equal(visOnly[1][0], uC);
+
+        const lvlAndVis = vfs.filterPublishedDiagnostics(sampleEntries, {
+            mode: "activeLevel",
+            visibleCanonicalKeys: new Set([vfs.getCanonicalDiagnosticKey(uC)]),
+            activeLevelMatcher: (u) => u.fsPath.includes("MapA")
+        });
+        assert.equal(lvlAndVis.length, 3);
+
+        const allEntries = vfs.filterPublishedDiagnostics(sampleEntries, { mode: "all" });
+        assert.equal(allEntries.length, 3);
     });
 });

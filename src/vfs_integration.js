@@ -769,6 +769,35 @@ function pruneRecentModRoots(rawList, maxEntries = 8) {
 }
 
 /**
+ * Filter merged [uri, Diagnostic[]] entries before publishing to VS Code's bottom Problems panel.
+ * - "visibleEditors": keep only files currently visible in editor tabs (including side-by-side splits).
+ * - "activeLevel": keep files matching activeLevelMatcher plus any currently visible editor files.
+ * - "all": publish all entries.
+ */
+function filterPublishedDiagnostics(entries, opts = {}) {
+    const list = Array.isArray(entries) ? entries : [];
+    const mode = String(opts.mode || "visibleEditors");
+    if (mode === "all") return list;
+    const visKeys = opts.visibleCanonicalKeys instanceof Set ? opts.visibleCanonicalKeys : new Set();
+    const getKey = typeof opts.getKey === "function" ? opts.getKey : getCanonicalDiagnosticKey;
+    const lvlMatch = typeof opts.activeLevelMatcher === "function" ? opts.activeLevelMatcher : null;
+    const out = [];
+    for (const pair of list) {
+        if (!Array.isArray(pair) || pair.length < 2) continue;
+        const [uri] = pair;
+        const ck = getKey(uri);
+        if (ck && visKeys.has(ck)) {
+            out.push(pair);
+            continue;
+        }
+        if (mode === "activeLevel" && lvlMatch && lvlMatch(uri)) {
+            out.push(pair);
+        }
+    }
+    return out;
+}
+
+/**
  * Determine which VS Code ViewColumn to open a referenced file, inspector jump, or inline preview in.
  * - "active": always open in ViewColumn.Active (never auto-splits).
  * - "beside": always open in ViewColumn.Beside (auto-splits if 1 group exists).
@@ -2918,6 +2947,7 @@ function createVfsController(vscode, context) {
     const validatorFingerprint = computeValidatorFingerprint(context.extensionPath);
     const memCacheLimits = computeMemoryCacheLimits(os.totalmem());
     const modFilesChangeEmitter = new vscode.EventEmitter();
+    const auditDiagnosticsChangeEmitter = new vscode.EventEmitter();
     const toolPath = path.join(context.extensionPath, "Scripts", "tools", "bf42_tool.py");
     const localFallback = loadLocalPathsFallback(context.extensionPath);
     let packerHooks = null;
@@ -3523,6 +3553,7 @@ function createVfsController(vscode, context) {
             state.auditSnapshotSavedAt = 0;
             state.auditSnapshotFingerprint = null;
             state.auditSnapshotKey = keyObj.sig;
+            auditDiagnosticsChangeEmitter.fire();
             syncAuditProblemsContext();
         }
     }
@@ -3807,6 +3838,37 @@ function createVfsController(vscode, context) {
         return byKey;
     }
 
+    function getConfiguredProblemsPanelScope() {
+        const raw = String(vscode.workspace.getConfiguration("bf1942").get("problemsPanelScope", "visibleEditors") || "visibleEditors");
+        return (raw === "activeLevel" || raw === "all") ? raw : "visibleEditors";
+    }
+
+    function getVisibleEditorCanonicalKeys() {
+        const keys = new Set();
+        const editors = Array.isArray(vscode.window.visibleTextEditors) ? vscode.window.visibleTextEditors : [];
+        for (const ed of editors) {
+            if (!ed || !ed.document || !ed.document.uri) continue;
+            const ck = getCanonicalDiagnosticKey(ed.document.uri);
+            if (ck) keys.add(ck);
+        }
+        const activeDoc = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document : null;
+        if (activeDoc && activeDoc.uri) {
+            const ck = getCanonicalDiagnosticKey(activeDoc.uri);
+            if (ck) keys.add(ck);
+        }
+        return keys;
+    }
+
+    function uriToScopeProbe(uri) {
+        if (!uri) return {};
+        if (uri.scheme === "file") return { abs_path: uri.fsPath };
+        if (uri.scheme === RFA_URI_SCHEME) {
+            const p = parseRfaUri(uri) || {};
+            return { rfa_path: p.rfaPath || "", rfa_member: p.rfaMember || "" };
+        }
+        return {};
+    }
+
     function flushDiagnostics() {
         const openRfaUriMap = buildOpenRfaUriMap();
         // Keep stored entry URIs synced with any open bf1942-rfa:// tabs so rebind checks stay O(1)
@@ -3816,7 +3878,27 @@ function createVfsController(vscode, context) {
             const le = liveByKey.get(ck);
             if (le) le.uri = openUri;
         }
-        const entries = mergeDiagnosticLayers(auditByKey, liveByKey, openRfaUriMap);
+        const mergedEntries = mergeDiagnosticLayers(auditByKey, liveByKey, openRfaUriMap);
+        let publishMode = getConfiguredProblemsPanelScope();
+        if (state.problemsScope) {
+            if (state.problemsScope.kind === "visibleEditors") {
+                publishMode = "visibleEditors";
+            } else {
+                // Explicit level, folder, file, or "all" override: auditByKey is already scoped to it
+                publishMode = "all";
+            }
+        }
+        const visibleKeys = publishMode === "all" ? null : getVisibleEditorCanonicalKeys();
+        const activeLvlScope = (publishMode === "activeLevel" && (state.currentLevelName || state.currentLevelDir))
+            ? { levelName: state.currentLevelName || "", levelDir: state.currentLevelDir || null }
+            : null;
+        const entries = filterPublishedDiagnostics(mergedEntries, {
+            mode: publishMode,
+            visibleCanonicalKeys: visibleKeys,
+            activeLevelMatcher: activeLvlScope
+                ? (uri) => diagnosticMatchesLevelScope(uriToScopeProbe(uri), activeLvlScope)
+                : null
+        });
         if (entries.length === 0) {
             if (publishedByUriStr.size > 0) {
                 diagnosticCollection.clear();
@@ -4000,7 +4082,12 @@ function createVfsController(vscode, context) {
 
     function renderAuditCollectionFromState() {
         const source = Array.isArray(state.allModDiagnostics) ? state.allModDiagnostics : [];
-        const visible = state.problemsScope
+        const hasNarrowingScope = Boolean(
+            state.problemsScope &&
+            state.problemsScope.kind !== "all" &&
+            state.problemsScope.kind !== "visibleEditors"
+        );
+        const visible = hasNarrowingScope
             ? source.filter((d) => diagnosticMatchesLevelScope(d, state.problemsScope))
             : source;
         const byKey = buildDiagnosticsByUri(visible, "BF1942 Audit");
@@ -4011,6 +4098,7 @@ function createVfsController(vscode, context) {
         }
         state.hasAuditProblems = source.length > 0;
         flushDiagnostics();
+        auditDiagnosticsChangeEmitter.fire();
         syncAuditProblemsContext();
         updateStatusBar();
         return { fileCount: byKey.size, diagCount: visible.length };
@@ -4046,6 +4134,7 @@ function createVfsController(vscode, context) {
         state.problemsScope = null;
         state.hasAuditProblems = false;
         state.modValidationStale = false;
+        auditDiagnosticsChangeEmitter.fire();
         syncAuditProblemsContext();
         updateStatusBar();
         pushFreshnessToOpenAuditPanel();
@@ -4055,8 +4144,12 @@ function createVfsController(vscode, context) {
     function clearProblemsScopeCommand() {
         if (!state.problemsScope) return;
         state.problemsScope = null;
-        const res = renderAuditCollectionFromState();
-        vscode.window.showInformationMessage(`BF1942 Problems: Filter cleared — showing all ${res.diagCount} finding(s) across ${res.fileCount} file(s).`);
+        renderAuditCollectionFromState();
+        const defMode = getConfiguredProblemsPanelScope();
+        const label = defMode === "visibleEditors"
+            ? "visible editor file(s) only"
+            : (defMode === "activeLevel" ? "active level" : "all mod findings");
+        vscode.window.showInformationMessage(`BF1942 Problems: Scope reset to default (${label}).`);
     }
 
     async function filterProblemsToTargetCommand(target = null) {
@@ -4526,16 +4619,31 @@ function createVfsController(vscode, context) {
             rec.total++;
         }
 
+        const defaultScope = getConfiguredProblemsPanelScope();
+        const isVisActive = (!state.problemsScope && defaultScope === "visibleEditors")
+            || (state.problemsScope && state.problemsScope.kind === "visibleEditors");
+        const isAllActive = (!state.problemsScope && defaultScope === "all")
+            || (state.problemsScope && state.problemsScope.kind === "all");
+
         const items = [
+            { label: "Problems Panel Scope", kind: vscode.QuickPickItemKind.Separator },
             {
-                label: `${!state.problemsScope ? "$(check) " : "$(list-flat) "}All Mod Problems`,
-                description: `${totalErr} error(s), ${totalWarn} warning(s)`,
-                clearScope: true
+                label: `${isVisActive ? "$(check) " : "$(eye) "}Visible Editors Only`,
+                description: "Show only active & side-by-side split files (cleanest, avoids VS Code overflow)",
+                modeAction: "visibleEditors"
+            },
+            {
+                label: `${isAllActive ? "$(check) " : "$(layers) "}Entire Mod (All Findings)`,
+                description: `${totalErr} error(s), ${totalWarn} warning(s) across entire mod`,
+                modeAction: "all"
             }
         ];
         const sortedLevels = Array.from(byLevel.values()).sort((a, b) =>
             (b.errors - a.errors) || (b.warnings - a.warnings) || a.levelName.localeCompare(b.levelName)
         );
+        if (sortedLevels.length > 0) {
+            items.push({ label: "Filter to a Specific Level", kind: vscode.QuickPickItemKind.Separator });
+        }
         for (const r of sortedLevels) {
             const active = state.problemsScope && String(state.problemsScope.levelName || "").toLowerCase() === r.levelName.toLowerCase();
             items.push({
@@ -4546,13 +4654,17 @@ function createVfsController(vscode, context) {
         }
 
         const picked = await vscode.window.showQuickPick(items, {
-            title: "BF1942: Filter Problems Panel by Level",
-            placeHolder: "Select a level to isolate its diagnostics in the Problems panel (0ms)"
+            title: "BF1942: Problems Panel Scope",
+            placeHolder: "Choose which findings appear in VS Code's bottom Problems panel (0ms)"
         });
         if (!picked) return;
-        if (picked.clearScope) {
-            state.problemsScope = null;
+        if (picked.modeAction === "visibleEditors") {
+            state.problemsScope = defaultScope === "visibleEditors" ? null : { kind: "visibleEditors", label: "Visible Files" };
             renderAuditCollectionFromState();
+        } else if (picked.modeAction === "all") {
+            state.problemsScope = defaultScope === "all" ? null : { kind: "all", label: "All Mod" };
+            renderAuditCollectionFromState();
+            await vscode.commands.executeCommand("workbench.actions.view.problems");
         } else if (picked.levelName) {
             state.problemsScope = { levelName: picked.levelName, levelDir: null, modName: state.activeMod || "bf1942" };
             renderAuditCollectionFromState();
@@ -6793,7 +6905,8 @@ function createVfsController(vscode, context) {
                     backupTargetCount: st.backupTargetCount,
                     operationLogMode: st.operationLogMode,
                     logFilePath: st.logFilePath,
-                    openTargetColumn: String(rawCfg.get("openTargetColumn", "auto") || "auto")
+                    openTargetColumn: String(rawCfg.get("openTargetColumn", "auto") || "auto"),
+                    problemsPanelScope: getConfiguredProblemsPanelScope()
                 };
             },
             async browseGame() {
@@ -6866,6 +6979,15 @@ function createVfsController(vscode, context) {
                 const allowed = new Set(["auto", "active", "beside"]);
                 if (!allowed.has(mode)) return;
                 await vscode.workspace.getConfiguration("bf1942").update("openTargetColumn", mode, vscode.ConfigurationTarget.Global);
+            },
+            async setProblemsPanelScope(mode) {
+                const allowed = new Set(["visibleEditors", "activeLevel", "all"]);
+                if (!allowed.has(mode)) return;
+                state.problemsScope = null;
+                await vscode.workspace.getConfiguration("bf1942").update("problemsPanelScope", mode, vscode.ConfigurationTarget.Global);
+                flushDiagnostics();
+                syncAuditProblemsContext();
+                updateStatusBar();
             },
             async browseBackupCustom() {
                 const dlg = await vscode.window.showOpenDialog({
@@ -9269,7 +9391,11 @@ function createVfsController(vscode, context) {
     );
 
     const subActiveEditor = vscode.window.onDidChangeActiveTextEditor((ed) => {
+        flushDiagnostics();
         handleActiveDocument(ed ? ed.document : null);
+    });
+    const subVisibleEditors = vscode.window.onDidChangeVisibleTextEditors(() => {
+        flushDiagnostics();
     });
 
     // Option A (1): Automatically re-check on save in the background (debounced)
@@ -9289,6 +9415,11 @@ function createVfsController(vscode, context) {
     const subCfgChange = vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration("bf1942.showFileCallerCodeLens")) {
             codeLensChangeEmitter.fire();
+        }
+        if (e.affectsConfiguration("bf1942.problemsPanelScope")) {
+            flushDiagnostics();
+            syncAuditProblemsContext();
+            updateStatusBar();
         }
         if (e.affectsConfiguration("bf1942")) {
             state.symbolsMemoryCache.clear();
@@ -10408,13 +10539,13 @@ function createVfsController(vscode, context) {
     }
 
     context.subscriptions.push(
-        diagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter, modFilesChangeEmitter,
+        diagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter, modFilesChangeEmitter, auditDiagnosticsChangeEmitter,
         { dispose: disposeModFileWatcher },
         { dispose: () => { if (rfaDecoTimer) { clearTimeout(rfaDecoTimer); rfaDecoTimer = null; } } },
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdFindTemplateUsages, subCmdDiffAgainstBase, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdShowSymbolRefs, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subMdRfaLinks,
-        subActiveEditor, subSave, subCfgChange, subWorkspaceFolders
+        subActiveEditor, subVisibleEditors, subSave, subCfgChange, subWorkspaceFolders
     );
 
     function initializeWorkspaceContext() {
@@ -10521,6 +10652,7 @@ function createVfsController(vscode, context) {
     return {
         onDidChangeContext: contextChangeEmitter.event,
         onDidChangeModFiles: modFilesChangeEmitter.event,
+        onDidChangeAuditDiagnostics: auditDiagnosticsChangeEmitter.event,
         getToolbarState,
         isModValidationStale: () => Boolean(state.modValidationStale),
         getCurrentLevelName: () => state.currentLevelName,
@@ -11794,6 +11926,7 @@ module.exports = {
     shouldRfaTabSwitchContext,
     computeMemoryCacheLimits,
     putByteBudgetedLru,
+    filterPublishedDiagnostics,
     resolveOpenViewColumn,
     buildSymbolHoverMarkdown,
     inferArchiveFamilyFromVfsPath,

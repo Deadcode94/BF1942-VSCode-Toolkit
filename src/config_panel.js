@@ -435,11 +435,11 @@ function buildConfigPanelHtml(nonce) {
         </div>
     </section>
 
-    <!-- Section 4: Editor Tabs & Split Behavior -->
+    <!-- Section 4: Editor Tabs & Problems Panel -->
     <section class="card">
         <div class="card-header">
-            <span>Editor Tabs &amp; Split Behavior</span>
-            <span class="meta-note">Controls where clicked references, inspector links, and inline previews open</span>
+            <span>Editor Tabs &amp; Problems Panel</span>
+            <span class="meta-note">Controls split behavior and what appears in VS Code's bottom Problems panel</span>
         </div>
 
         <div class="row">
@@ -456,6 +456,26 @@ function buildConfigPanelHtml(nonce) {
                         <option value="auto">Auto — reuse split if open, else Active (Recommended)</option>
                         <option value="active">Active — always open in current editor group</option>
                         <option value="beside">Beside — always split beside current editor</option>
+                    </select>
+                </div>
+            </div>
+            <div class="actions-col"></div>
+        </div>
+
+        <div class="row">
+            <div class="label-col">
+                <div class="label-title">
+                    <span>Problems Panel Scope</span>
+                    <span id="badgeProblemsScope" class="badge badge-ok"><span class="dot"></span><span>Visible Files</span></span>
+                </div>
+                <div class="label-desc"><code>Visible Editors Only</code> keeps the bottom Problems panel fast and clean across side-by-side splits, while Mod Browser badges and the Audit Report always show full-mod findings.</div>
+            </div>
+            <div class="value-col">
+                <div class="inline-controls">
+                    <select id="selProblemsPanelScope" aria-label="Problems Panel Scope">
+                        <option value="visibleEditors">Visible Editors Only — active &amp; side-by-side files (Recommended)</option>
+                        <option value="activeLevel">Active Level — all files in current level</option>
+                        <option value="all">Entire Mod — publish all audit findings</option>
                     </select>
                 </div>
             </div>
@@ -584,6 +604,17 @@ function buildConfigPanelHtml(nonce) {
             setBadge(document.getElementById("badgeOpenCol"), "info", "Active");
         }
 
+        // Problems Panel Scope
+        const probScope = s.problemsPanelScope || "visibleEditors";
+        document.getElementById("selProblemsPanelScope").value = probScope;
+        if (probScope === "visibleEditors") {
+            setBadge(document.getElementById("badgeProblemsScope"), "ok", "Visible Files");
+        } else if (probScope === "activeLevel") {
+            setBadge(document.getElementById("badgeProblemsScope"), "info", "Active Level");
+        } else {
+            setBadge(document.getElementById("badgeProblemsScope"), "warn", "Entire Mod");
+        }
+
         // Probe status banner
         const banner = document.getElementById("probeBanner");
         if (s.probeState && s.probeState.text) {
@@ -614,6 +645,9 @@ function buildConfigPanelHtml(nonce) {
     });
     document.getElementById("selOpenTargetColumn").addEventListener("change", (e) => {
         vscode.postMessage({ type: "setOpenTargetColumn", value: e.target.value });
+    });
+    document.getElementById("selProblemsPanelScope").addEventListener("change", (e) => {
+        vscode.postMessage({ type: "setProblemsPanelScope", value: e.target.value });
     });
 
     window.addEventListener("message", (event) => {
@@ -707,6 +741,10 @@ function createConfigPanelController(vscode, context, handlers) {
                 } else if (msg.type === "setOpenTargetColumn") {
                     if (typeof handlers.setOpenTargetColumn === "function") {
                         await handlers.setOpenTargetColumn(msg.value);
+                    }
+                } else if (msg.type === "setProblemsPanelScope") {
+                    if (typeof handlers.setProblemsPanelScope === "function") {
+                        await handlers.setProblemsPanelScope(msg.value);
                     }
                 } else if (msg.type === "browseLogCustom") {
                     await handlers.browseLogCustom();

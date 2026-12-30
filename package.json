@@ -2,7 +2,7 @@
     "name": "bf1942-toolkit",
     "displayName": "Battlefield 1942 Toolkit",
     "description": "Syntax highlighting and workflow snippets for Battlefield 1942 (Refractor 1) scripts, sound scripts, and shaders.",
-    "version": "0.11.1",
+    "version": "0.11.2",
     "publisher": "local-dev",
     "license": "MIT",
     "engines": {
@@ -1014,6 +1014,21 @@
                     ],
                     "default": "auto",
                     "description": "Where BF1942 Toolkit opens referenced files, inspector jumps (Audit, Symbols, Usages, Material Matrix, 3D Studio), and inline script previews."
+                },
+                "bf1942.problemsPanelScope": {
+                    "type": "string",
+                    "enum": [
+                        "visibleEditors",
+                        "activeLevel",
+                        "all"
+                    ],
+                    "enumDescriptions": [
+                        "Show Problems and squigglies only for currently visible editor file(s), including side-by-side splits (Recommended — avoids VS Code's 'Showing X of Y' overflow while Mod Browser badges and Audit Report keep full-mod results).",
+                        "Show Problems for all files in the active level plus any currently visible editor file(s).",
+                        "Publish all mod audit findings into VS Code's bottom Problems panel."
+                    ],
+                    "default": "visibleEditors",
+                    "description": "Default scope published to VS Code's bottom Problems panel. Mod Browser badges and the Audit Report webview always keep full-mod findings."
                 },
                 "bf1942.debuggerExePath": {
                     "type": "string",
