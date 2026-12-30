@@ -4,7 +4,7 @@
 >
 > **Deterministic Authoring Workflow:**
 > 1. **Start here** — find your goal in the [Task-Oriented Pattern Matrix](#2-task-oriented-pattern--mechanic-matrix) below.
-> 2. **Ground syntax & engine rules** in [bf1942-basics.md](./bf1942-basics.md) and [`vanilla-bf1942/`](#1-document-directory) (`01`–`13`, including MP networking, engine limits, binary asset contracts, and effects/particles).
+> 2. **Ground syntax & engine rules** in [bf1942-basics.md](./bf1942-basics.md) and [`vanilla-bf1942/`](#1-document-directory) (`01`–`14`, including MP networking, engine limits, binary asset contracts, effects/particles, and Server-Side Modding).
 > 3. **Look up exact properties, types & constants** via the read-only CLI [bf42_doc.py](../../Scripts/tools/bf42_doc.py) (queries `data/mdt-docs.json` without loading the full 999 KB file):
 >    - `python Scripts/tools/bf42_doc.py doc <prop>` — signature, valid types, description, and arg ranges (`set`-prefix aware)
 >    - `python Scripts/tools/bf42_doc.py type <TypeName> [--filter <substr>]` — exact `BF1942_r.exe`-supported properties for a template type (`--list` for all 53 types)
@@ -55,6 +55,7 @@
 | [11-engine-limits-and-debugging.md](./vanilla-bf1942/11-engine-limits-and-debugging.md) | Empirical ceilings, crash triggers (cross-level leakage, `setRandomGeometries`, `Spring` sub-objects, Linux case sensitivity), `BF1942_r.exe` & debug console commands |
 | [12-binary-formats-and-asset-pipeline.md](./vanilla-bf1942/12-binary-formats-and-asset-pipeline.md) | `.con` vs. binary boundary, `.rfa` patch layering, `.sm` v10 collision `matId`s, `.raw` heightmap/materialmap/pathfinding, `.ske`/`.baf`/`.tm`/`.dds`/`.wav`/`.bik` |
 | [13-effects-and-particles.md](./vanilla-bf1942/13-effects-and-particles.md) | 100% vanilla census of `EffectBundle`, `Emitter`, `SpriteParticle`, `Particle`, `CRD_*` distributions, `*OverTime` curves, blend modes, `addWorkOnMaterial` & `IntensityAtSpeed` |
+| [14-server-side-modding.md](./vanilla-bf1942/14-server-side-modding.md) | Server-Side Modding (SSM): `_001.rfa` vs base `.rfa` rules, `ObjectSpawnTemplates.con` hook, client-sync boundary (`Materialmap.raw`, non-networked `addTemplate`, `MaterialManager`), weapon/vehicle desync matrix, and dual-install dedicated-server testing |
 
 ### Analyzed Expansions & Community Mods (`17` Mods, `22` Docs)
 | Mod | File(s) | Primary Technical Highlights |
