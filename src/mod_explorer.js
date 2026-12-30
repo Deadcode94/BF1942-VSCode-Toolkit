@@ -114,6 +114,83 @@ function resolveSafeChildPath(baseDir, rawRelPath) {
 }
 
 /**
+ * Guard against deleting critical OS folders, drive roots, or vanilla Mods/bf1942 files.
+ */
+function isProtectedDeletePath(targetPath) {
+    if (!targetPath || typeof targetPath !== "string") {
+        return "Invalid target path.";
+    }
+    const resolved = path.resolve(targetPath);
+    const norm = resolved.replace(/\\/g, "/").toLowerCase();
+    if (/^[a-z]:\/?$/.test(norm) || norm === "/") {
+        return "Cannot delete a drive or filesystem root.";
+    }
+    if (/^[a-z]:\/(?:windows|program files(?: \(x86\))?)(?:\/|$)/i.test(norm)) {
+        return "Refusing to delete inside Windows or Program Files.";
+    }
+    if (/(?:^|\/)mods\/bf1942(?:\/|$)/i.test(norm)) {
+        return "Refusing to delete inside the vanilla Mods/bf1942 directory.";
+    }
+    return null;
+}
+
+/**
+ * Suggest a clean non-colliding duplicate name for a file or folder (e.g. Objects_copy.con, Willy_copy2).
+ */
+function suggestDuplicateName(dirPath, baseName, isDir = false) {
+    const ext = isDir ? "" : path.extname(baseName);
+    const stem = ext ? baseName.slice(0, -ext.length) : baseName;
+    for (let i = 1; i <= 999; i++) {
+        const suffix = i === 1 ? "_copy" : `_copy${i}`;
+        const candidate = `${stem}${suffix}${ext}`;
+        if (!dirPath || !fs.existsSync(path.join(dirPath, candidate))) {
+            return candidate;
+        }
+    }
+    return `${stem}_copy_${Date.now()}${ext}`;
+}
+
+/**
+ * Format a clean BF1942 engine-relative VFS path (forward slashes, no leading slash)
+ * from either an unpacked disk path or a packed .rfa member path.
+ */
+function formatBf1942VfsPath({ absPath = "", rfaMember = "", modRoot = "", levelDir = "" } = {}) {
+    if (rfaMember) {
+        return String(rfaMember).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    }
+    if (absPath) {
+        const resolved = path.resolve(absPath);
+        if (modRoot) {
+            const relMod = path.relative(path.resolve(modRoot), resolved).replace(/\\/g, "/");
+            if (relMod && !relMod.startsWith("..") && !path.isAbsolute(relMod)) {
+                return relMod.replace(/^\/+|\/+$/g, "");
+            }
+        }
+        if (levelDir) {
+            const relLvl = path.relative(path.resolve(levelDir), resolved).replace(/\\/g, "/");
+            if (relLvl && !relLvl.startsWith("..") && !path.isAbsolute(relLvl)) {
+                return relLvl.replace(/^\/+|\/+$/g, "");
+            }
+        }
+        return resolved.replace(/\\/g, "/");
+    }
+    return "";
+}
+
+/**
+ * Compute the safe relative extraction destination for a packed .rfa member inside
+ * an unpacked mod root or standalone unpacked level folder.
+ */
+function computeExtractRelativePath({ rfaMember = "", targetIsLevel = false } = {}) {
+    let norm = String(rfaMember || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!norm) return "";
+    if (targetIsLevel) {
+        norm = norm.replace(/^bf1942\/levels\/[^/]+\//i, "");
+    }
+    return norm;
+}
+
+/**
  * Generate clean, retail-verified Refractor 1 starter template content (zero BF2 constructs).
  */
 function buildStarterTemplateContent(kind, opts = {}) {
@@ -2525,6 +2602,278 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         }
     });
 
+    const subDelete = vscode.commands.registerCommand("bf1942.explorerDelete", async (node) => {
+        if (!node || !node.fsPath || !fs.existsSync(node.fsPath)) return;
+        const targetPath = path.resolve(node.fsPath);
+        const guardErr = isProtectedDeletePath(targetPath);
+        if (guardErr) {
+            vscode.window.showErrorMessage(`BF1942: ${guardErr}`);
+            return;
+        }
+        const modRoot = vfsCtrl.getCurrentModRoot();
+        if (modRoot && path.resolve(modRoot).toLowerCase() === targetPath.toLowerCase()) {
+            vscode.window.showErrorMessage("BF1942: Refusing to delete the active mod root directory.");
+            return;
+        }
+        let isDir = false;
+        try { isDir = fs.statSync(targetPath).isDirectory(); } catch (_e) { /* ignore */ }
+        const name = path.basename(targetPath);
+        const confirm = await vscode.window.showWarningMessage(
+            isDir
+                ? `Move folder '${name}' and all its contents to the Recycle Bin?`
+                : `Move file '${name}' to the Recycle Bin?`,
+            { modal: true },
+            "Move to Recycle Bin"
+        );
+        if (confirm !== "Move to Recycle Bin") return;
+        try {
+            await vscode.workspace.fs.delete(vscode.Uri.file(targetPath), { recursive: true, useTrash: true });
+            const tLow = targetPath.toLowerCase();
+            if (selectedTarget) {
+                const stPath = selectedTarget.levelDir || selectedTarget.fsPath || "";
+                if (stPath) {
+                    const stLow = path.resolve(stPath).toLowerCase();
+                    if (stLow === tLow || stLow.startsWith(tLow + path.sep)) {
+                        selectedTarget = null;
+                    }
+                }
+            }
+            refresh(false);
+        } catch (err) {
+            vscode.window.showErrorMessage(`BF1942: Delete failed: ${err && err.message ? err.message : err}`);
+        }
+    });
+
+    const subRename = vscode.commands.registerCommand("bf1942.explorerRename", async (node) => {
+        if (!node || !node.fsPath || !fs.existsSync(node.fsPath)) return;
+        const oldPath = path.resolve(node.fsPath);
+        const guardErr = isProtectedDeletePath(oldPath);
+        if (guardErr) {
+            vscode.window.showErrorMessage(`BF1942: ${guardErr}`);
+            return;
+        }
+        const parentDir = path.dirname(oldPath);
+        const oldName = path.basename(oldPath);
+        const ext = path.extname(oldName);
+        const newName = await vscode.window.showInputBox({
+            title: `BF1942: Rename '${oldName}'`,
+            prompt: "Enter the new name",
+            value: oldName,
+            valueSelection: ext && !fs.statSync(oldPath).isDirectory() ? [0, oldName.length - ext.length] : [0, oldName.length],
+            validateInput: (val) => {
+                if (String(val || "").includes("/") || String(val || "").includes("\\")) {
+                    return "Enter a name without path separators.";
+                }
+                const check = resolveSafeChildPath(parentDir, val);
+                if (!check.ok) return check.error;
+                const sameIgnoreCase = check.fullPath.toLowerCase() === oldPath.toLowerCase();
+                if (!sameIgnoreCase && fs.existsSync(check.fullPath)) {
+                    return `'${check.relPath}' already exists.`;
+                }
+                return null;
+            }
+        });
+        if (!newName || newName.trim() === oldName) return;
+        const resolved = resolveSafeChildPath(parentDir, newName.trim());
+        if (!resolved.ok) {
+            vscode.window.showErrorMessage(`BF1942: ${resolved.error}`);
+            return;
+        }
+        try {
+            await vscode.workspace.fs.rename(vscode.Uri.file(oldPath), vscode.Uri.file(resolved.fullPath), { overwrite: false });
+            if (selectedTarget) {
+                const oldLow = oldPath.toLowerCase();
+                if (selectedTarget.levelDir && path.resolve(selectedTarget.levelDir).toLowerCase() === oldLow) {
+                    selectedTarget.levelDir = resolved.fullPath;
+                    selectedTarget.levelName = path.basename(resolved.fullPath);
+                } else if (selectedTarget.fsPath && path.resolve(selectedTarget.fsPath).toLowerCase() === oldLow) {
+                    selectedTarget.fsPath = resolved.fullPath;
+                    selectedTarget.name = path.basename(resolved.fullPath);
+                }
+            }
+            refresh(false);
+        } catch (err) {
+            vscode.window.showErrorMessage(`BF1942: Rename failed: ${err && err.message ? err.message : err}`);
+        }
+    });
+
+    const subDuplicate = vscode.commands.registerCommand("bf1942.explorerDuplicate", async (node) => {
+        if (!node || !node.fsPath || !fs.existsSync(node.fsPath)) return;
+        const srcPath = path.resolve(node.fsPath);
+        const parentDir = path.dirname(srcPath);
+        const oldName = path.basename(srcPath);
+        let isDir = false;
+        try { isDir = fs.statSync(srcPath).isDirectory(); } catch (_e) { /* ignore */ }
+        const suggested = suggestDuplicateName(parentDir, oldName, isDir);
+        const newName = await vscode.window.showInputBox({
+            title: `BF1942: Duplicate '${oldName}'`,
+            prompt: isDir ? "Enter name for the duplicated folder" : "Enter name for the duplicated file",
+            value: suggested,
+            validateInput: (val) => {
+                const check = resolveSafeChildPath(parentDir, val);
+                if (!check.ok) return check.error;
+                if (fs.existsSync(check.fullPath)) return `'${check.relPath}' already exists.`;
+                return null;
+            }
+        });
+        if (!newName) return;
+        const resolved = resolveSafeChildPath(parentDir, newName.trim());
+        if (!resolved.ok) {
+            vscode.window.showErrorMessage(`BF1942: ${resolved.error}`);
+            return;
+        }
+        try {
+            await vscode.workspace.fs.copy(vscode.Uri.file(srcPath), vscode.Uri.file(resolved.fullPath), { overwrite: false });
+            refresh(false);
+            if (!isDir && isTextMemberPath(resolved.fullPath)) {
+                const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(resolved.fullPath));
+                await vscode.window.showTextDocument(doc, { preview: false });
+            }
+        } catch (err) {
+            vscode.window.showErrorMessage(`BF1942: Duplicate failed: ${err && err.message ? err.message : err}`);
+        }
+    });
+
+    const subOpenToSide = vscode.commands.registerCommand("bf1942.explorerOpenToSide", async (node) => {
+        if (!node || typeof node !== "object") return;
+        if (node.kind === "diskFile" && node.fsPath && fs.existsSync(node.fsPath)) {
+            if (!isMeshPath(node.fsPath) && isPreviewableMedia(node.fsPath)) {
+                await vscode.commands.executeCommand("bf1942.previewAsset", {
+                    kind: isAudioPath(node.fsPath) ? "audio" : "image",
+                    absPath: node.fsPath,
+                    rfaPath: "",
+                    rfaMember: "",
+                    relPath: node.label || path.basename(node.fsPath),
+                    layer: "DISK",
+                    isLevelFolder: Boolean(node.levelInfo),
+                    levelName: node.levelInfo ? node.levelInfo.levelName : "",
+                    modName: vfsCtrl.getActiveMod() || "bf1942",
+                    viewColumn: vscode.ViewColumn.Beside
+                });
+            } else {
+                await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(node.fsPath), {
+                    viewColumn: vscode.ViewColumn.Beside,
+                    preview: false
+                });
+            }
+            return;
+        }
+        if (node.kind === "rfaFile" && node.rfaPath && node.rawPath) {
+            const rfaLayer = (node.meta && node.meta.isLevel) ? "LEVEL" : ((node.meta && node.meta.layer) || "RFA");
+            if (isTextMemberPath(node.rawPath)) {
+                await vscode.commands.executeCommand("bf1942.openRfaLink", {
+                    rfaPath: node.rfaPath,
+                    rfaMember: node.rawPath,
+                    layer: rfaLayer,
+                    line: 1,
+                    viewColumn: vscode.ViewColumn.Beside
+                });
+            } else if (isPreviewableMedia(node.rawPath)) {
+                await vscode.commands.executeCommand("bf1942.previewAsset", {
+                    kind: isMeshPath(node.rawPath) ? "mesh" : (isAudioPath(node.rawPath) ? "audio" : "image"),
+                    rfaPath: node.rfaPath,
+                    rfaMember: node.rawPath,
+                    relPath: node.rawPath,
+                    layer: rfaLayer,
+                    isLevelFolder: Boolean(node.meta && node.meta.isLevel),
+                    levelName: (node.meta && node.meta.levelName) || "",
+                    modName: vfsCtrl.getActiveMod() || "bf1942",
+                    viewColumn: vscode.ViewColumn.Beside
+                });
+            }
+        }
+    });
+
+    const subCopyVfsPath = vscode.commands.registerCommand("bf1942.explorerCopyVfsPath", async (node) => {
+        if (!node || typeof node !== "object") return;
+        const { modRoot, levelDir } = getDisplayMeta();
+        let vfsPath = "";
+        if (node.kind === "rfaFile" && node.rawPath) {
+            vfsPath = formatBf1942VfsPath({ rfaMember: node.rawPath });
+        } else if (node.kind === "rfaFolder" && node.vNode && node.vNode.fullPath) {
+            vfsPath = formatBf1942VfsPath({ rfaMember: node.vNode.fullPath });
+        } else if (node.fsPath) {
+            vfsPath = formatBf1942VfsPath({ absPath: node.fsPath, modRoot, levelDir });
+        }
+        if (!vfsPath) return;
+        await vscode.env.clipboard.writeText(vfsPath);
+        vscode.window.setStatusBarMessage(`BF1942: Copied VFS path '${vfsPath}'`, 3500);
+    });
+
+    const subExtractToMod = vscode.commands.registerCommand("bf1942.explorerExtractToMod", async (node) => {
+        if (!node || node.kind !== "rfaFile" || !node.rfaPath || !node.rawPath) return;
+        if (typeof vfsCtrl.readAssetBytes !== "function") {
+            vscode.window.showErrorMessage("BF1942: RFA reader is not available.");
+            return;
+        }
+        const { modRoot, levelDir } = getDisplayMeta();
+        let destBase = "";
+        let targetIsLevel = false;
+        if (modRoot && fs.existsSync(modRoot)) {
+            destBase = modRoot;
+            targetIsLevel = false;
+        } else if (levelDir && fs.existsSync(levelDir)) {
+            destBase = levelDir;
+            targetIsLevel = true;
+        } else {
+            const picked = await vscode.window.showOpenDialog({
+                canSelectFiles: false,
+                canSelectFolders: true,
+                canSelectMany: false,
+                openLabel: "Select Destination Unpacked Mod / Level Folder"
+            });
+            if (!picked || picked.length === 0) return;
+            destBase = picked[0].fsPath;
+        }
+        const guardErr = isProtectedDeletePath(destBase);
+        if (guardErr) {
+            vscode.window.showErrorMessage(`BF1942: ${guardErr}`);
+            return;
+        }
+        const defaultRel = computeExtractRelativePath({ rfaMember: node.rawPath, targetIsLevel });
+        const relInput = await vscode.window.showInputBox({
+            title: `BF1942: Extract '${path.posix.basename(node.rawPath.replace(/\\/g, "/"))}' to ${path.basename(destBase)}`,
+            prompt: "Confirm relative destination path inside your unpacked folder",
+            value: defaultRel,
+            validateInput: (val) => {
+                const check = resolveSafeChildPath(destBase, val);
+                return check.ok ? null : check.error;
+            }
+        });
+        if (!relInput) return;
+        const resolved = resolveSafeChildPath(destBase, relInput);
+        if (!resolved.ok) {
+            vscode.window.showErrorMessage(`BF1942: ${resolved.error}`);
+            return;
+        }
+        if (fs.existsSync(resolved.fullPath)) {
+            const ow = await vscode.window.showWarningMessage(
+                `'${resolved.relPath}' already exists in '${path.basename(destBase)}'. Overwrite it?`,
+                { modal: true },
+                "Overwrite"
+            );
+            if (ow !== "Overwrite") return;
+        }
+        try {
+            const bytes = await vfsCtrl.readAssetBytes({ rfaPath: node.rfaPath, rfaMember: node.rawPath });
+            if (!bytes || !Buffer.isBuffer(bytes)) {
+                vscode.window.showErrorMessage("BF1942: Could not read file bytes from .rfa archive.");
+                return;
+            }
+            fs.mkdirSync(path.dirname(resolved.fullPath), { recursive: true });
+            fs.writeFileSync(resolved.fullPath, bytes);
+            refresh(false);
+            if (isTextMemberPath(resolved.fullPath)) {
+                const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(resolved.fullPath));
+                await vscode.window.showTextDocument(doc, { preview: false });
+            } else {
+                vscode.window.showInformationMessage(`BF1942: Extracted '${resolved.relPath}' (${formatByteSize(bytes.length)}).`);
+            }
+        } catch (err) {
+            vscode.window.showErrorMessage(`BF1942: Extraction failed: ${err && err.message ? err.message : err}`);
+        }
+    });
+
     const subActiveEd = vscode.window.onDidChangeActiveTextEditor(() => {
         syncHeaders();
         outlineEmitter.fire();
@@ -2577,7 +2926,8 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         subSelectTarget, subFilesToggleIssues, subFilesShowAll, subSelectLevel, subRefresh, subReveal, subJumpOutline,
         subActiveLevelCheck, subActiveLevelFilter, subActiveLevelOpenVfs, subActiveLevelRevealFolder, subActiveLevelOpenAudit,
         subExplorerFilterLevel, subExplorerFilterTarget, subExplorerOpenAudit, subOpenNodeVfs, subInspectArchiveLayer, subCheckNode, subRevealFolder,
-        subNewFile, subNewFolder, subNewTemplate
+        subNewFile, subNewFolder, subNewTemplate,
+        subDelete, subRename, subDuplicate, subOpenToSide, subCopyVfsPath, subExtractToMod
     );
 
     return { refresh, revealActiveFile: revealActiveFileCommand };
@@ -2585,6 +2935,10 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
 
 module.exports = {
     resolveSafeChildPath,
+    isProtectedDeletePath,
+    suggestDuplicateName,
+    formatBf1942VfsPath,
+    computeExtractRelativePath,
     buildStarterTemplateContent,
     buildVirtualFolderTree,
     listModRootArchives,

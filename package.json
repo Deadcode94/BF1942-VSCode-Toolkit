@@ -273,6 +273,42 @@
                 "icon": "$(file-code)"
             },
             {
+                "command": "bf1942.explorerRename",
+                "title": "Rename...",
+                "category": "BF1942",
+                "icon": "$(edit)"
+            },
+            {
+                "command": "bf1942.explorerDuplicate",
+                "title": "Duplicate...",
+                "category": "BF1942",
+                "icon": "$(copy)"
+            },
+            {
+                "command": "bf1942.explorerDelete",
+                "title": "Delete...",
+                "category": "BF1942",
+                "icon": "$(trash)"
+            },
+            {
+                "command": "bf1942.explorerOpenToSide",
+                "title": "Open to the Side",
+                "category": "BF1942",
+                "icon": "$(split-horizontal)"
+            },
+            {
+                "command": "bf1942.explorerCopyVfsPath",
+                "title": "Copy BF1942 VFS Path",
+                "category": "BF1942",
+                "icon": "$(clippy)"
+            },
+            {
+                "command": "bf1942.explorerExtractToMod",
+                "title": "Extract to Unpacked Mod / Level...",
+                "category": "BF1942",
+                "icon": "$(export)"
+            },
+            {
                 "command": "bf1942.openMaterialMatrix",
                 "title": "Explore: Material & Damage Matrix (Game.rfa)...",
                 "category": "BF1942",
@@ -789,9 +825,39 @@
                     "group": "1_actions@1e"
                 },
                 {
+                    "command": "bf1942.explorerOpenToSide",
+                    "when": "view == bf1942.modExplorer && (viewItem == diskFile || viewItem == rfaFile)",
+                    "group": "1_actions@1f"
+                },
+                {
+                    "command": "bf1942.explorerCopyVfsPath",
+                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile || viewItem == rfaFolder || viewItem == rfaFile)",
+                    "group": "2_copy@1"
+                },
+                {
+                    "command": "bf1942.explorerExtractToMod",
+                    "when": "view == bf1942.modExplorer && viewItem == rfaFile",
+                    "group": "2_copy@2"
+                },
+                {
                     "command": "bf1942.explorerRevealFolder",
                     "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile || viewItem == packedArchive || viewItem == packedArchiveStack || viewItem == packedLevel)",
-                    "group": "1_actions@2"
+                    "group": "2_copy@3"
+                },
+                {
+                    "command": "bf1942.explorerRename",
+                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "3_fileops@1"
+                },
+                {
+                    "command": "bf1942.explorerDuplicate",
+                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "3_fileops@2"
+                },
+                {
+                    "command": "bf1942.explorerDelete",
+                    "when": "view == bf1942.modExplorer && (viewItem == unpackedLevel || viewItem == unpackedModFolder || viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "3_fileops@3"
                 },
                 {
                     "command": "bf1942.explorerNewFile",
@@ -834,9 +900,39 @@
                     "group": "1_actions@0c"
                 },
                 {
+                    "command": "bf1942.explorerOpenToSide",
+                    "when": "view == bf1942.activeLevel && (viewItem == diskFile || viewItem == rfaFile)",
+                    "group": "1_actions@0d"
+                },
+                {
+                    "command": "bf1942.explorerCopyVfsPath",
+                    "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile || viewItem == rfaFolder || viewItem == rfaFile)",
+                    "group": "2_copy@1"
+                },
+                {
+                    "command": "bf1942.explorerExtractToMod",
+                    "when": "view == bf1942.activeLevel && viewItem == rfaFile",
+                    "group": "2_copy@2"
+                },
+                {
                     "command": "bf1942.explorerRevealFolder",
                     "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile || viewItem == rfaFile)",
-                    "group": "1_actions@1"
+                    "group": "2_copy@3"
+                },
+                {
+                    "command": "bf1942.explorerRename",
+                    "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "3_fileops@1"
+                },
+                {
+                    "command": "bf1942.explorerDuplicate",
+                    "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "3_fileops@2"
+                },
+                {
+                    "command": "bf1942.explorerDelete",
+                    "when": "view == bf1942.activeLevel && (viewItem == diskFolder || viewItem == diskFile)",
+                    "group": "3_fileops@3"
                 }
             ],
             "editor/context": [

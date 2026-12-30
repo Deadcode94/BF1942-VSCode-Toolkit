@@ -9293,7 +9293,9 @@ function createVfsController(vscode, context) {
     const subCmdOpenEnclosingVfs = vscode.commands.registerCommand("bf1942.openEnclosingVfs", openEnclosingVfsCommand);
     const subCmdOpenRfaLink = vscode.commands.registerCommand("bf1942.openRfaLink", async (arg) => {
         if (arg && typeof arg === "object") {
-            const col = arg.fromSidebar ? vscode.ViewColumn.Active : getSmartOpenViewColumn();
+            const col = (typeof arg.viewColumn === "number")
+                ? arg.viewColumn
+                : (arg.fromSidebar ? vscode.ViewColumn.Active : getSmartOpenViewColumn());
             await openAuditLocation(arg, col);
         }
     });
@@ -10336,7 +10338,10 @@ function createVfsController(vscode, context) {
     }
 
     const mediaPreview = createMediaPreviewController(vscode, readAssetBinaryBytes, {
-        resolveViewColumn: (payload) => (payload && payload.fromSidebar ? vscode.ViewColumn.Active : getSmartOpenViewColumn()),
+        resolveViewColumn: (payload) => {
+            if (payload && typeof payload.viewColumn === "number") return payload.viewColumn;
+            return (payload && payload.fromSidebar) ? vscode.ViewColumn.Active : getSmartOpenViewColumn();
+        },
         resolveRsForMesh,
         resolveTextureForRs,
         resolveCollisionMaterials,
@@ -10653,6 +10658,7 @@ function createVfsController(vscode, context) {
         onDidChangeContext: contextChangeEmitter.event,
         onDidChangeModFiles: modFilesChangeEmitter.event,
         onDidChangeAuditDiagnostics: auditDiagnosticsChangeEmitter.event,
+        readAssetBytes: readAssetBinaryBytes,
         getToolbarState,
         isModValidationStale: () => Boolean(state.modValidationStale),
         getCurrentLevelName: () => state.currentLevelName,

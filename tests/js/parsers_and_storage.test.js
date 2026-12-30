@@ -1392,4 +1392,66 @@ describe("UX Polish — Texture Pan/Zoom, Diff VFS Helpers & Mod Browser Create 
         const allEntries = vfs.filterPublishedDiagnostics(sampleEntries, { mode: "all" });
         assert.equal(allEntries.length, 3);
     });
+
+    it("guards protected delete paths and formats duplicate names, VFS paths, and extract paths", () => {
+        assert.ok(modExplorer.isProtectedDeletePath("C:\\Program Files\\EA Games\\BF1942"));
+        assert.ok(modExplorer.isProtectedDeletePath("C:\\Games\\BF1942\\Mods\\bf1942\\Archives\\Objects.rfa"));
+        assert.ok(modExplorer.isProtectedDeletePath("C:\\"));
+        assert.equal(modExplorer.isProtectedDeletePath("C:\\Git\\GC\\src\\objects\\Vehicles\\Tank"), null);
+
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bf42-dup-"));
+        try {
+            fs.writeFileSync(path.join(tmpDir, "Objects.con"), "");
+            assert.equal(modExplorer.suggestDuplicateName(tmpDir, "Objects.con", false), "Objects_copy.con");
+            fs.writeFileSync(path.join(tmpDir, "Objects_copy.con"), "");
+            assert.equal(modExplorer.suggestDuplicateName(tmpDir, "Objects.con", false), "Objects_copy2.con");
+            assert.equal(modExplorer.suggestDuplicateName(tmpDir, "Willy", true), "Willy_copy");
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+
+        assert.equal(
+            modExplorer.formatBf1942VfsPath({ rfaMember: "\\objects\\Vehicles\\Land\\Willy\\Objects.con" }),
+            "objects/Vehicles/Land/Willy/Objects.con"
+        );
+        assert.equal(
+            modExplorer.formatBf1942VfsPath({
+                absPath: "C:\\Git\\GC\\src\\objects\\Vehicles\\Land\\bactatank\\Objects.con",
+                modRoot: "C:\\Git\\GC\\src"
+            }),
+            "objects/Vehicles/Land/bactatank/Objects.con"
+        );
+        assert.equal(
+            modExplorer.formatBf1942VfsPath({
+                absPath: "C:\\Maps\\El_Alamein\\Conquest\\ControlPoints.con",
+                levelDir: "C:\\Maps\\El_Alamein"
+            }),
+            "Conquest/ControlPoints.con"
+        );
+
+        assert.equal(
+            modExplorer.computeExtractRelativePath({ rfaMember: "bf1942/levels/El_Alamein/Init.con", targetIsLevel: true }),
+            "Init.con"
+        );
+        assert.equal(
+            modExplorer.computeExtractRelativePath({ rfaMember: "bf1942/levels/El_Alamein/Init.con", targetIsLevel: false }),
+            "bf1942/levels/El_Alamein/Init.con"
+        );
+        assert.equal(
+            modExplorer.computeExtractRelativePath({ rfaMember: "objects/vehicles/land/willy/objects.con", targetIsLevel: true }),
+            "objects/vehicles/land/willy/objects.con"
+        );
+
+        const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "..", "package.json"), "utf8"));
+        for (const cmd of [
+            "bf1942.explorerRename",
+            "bf1942.explorerDuplicate",
+            "bf1942.explorerDelete",
+            "bf1942.explorerOpenToSide",
+            "bf1942.explorerCopyVfsPath",
+            "bf1942.explorerExtractToMod"
+        ]) {
+            assert.ok(pkg.contributes.commands.some((c) => c.command === cmd), `Missing command: ${cmd}`);
+        }
+    });
 });
