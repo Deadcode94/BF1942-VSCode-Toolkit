@@ -6118,6 +6118,34 @@ def _scan_text_cross_level_deps(text: str, current_level_name: str) -> List[Tupl
     return hits
 
 
+_PARTIAL_LEVEL_DIRS = frozenset({
+    "conquest", "ctf", "tdm", "coop", "singleplayer", "objectivemode", "gamemodes",
+})
+_PARTIAL_LEVEL_FILES = frozenset({
+    "init.con", "staticobjects.con", "heightmap.raw", "materialmap.raw",
+    "conquest.con", "ctf.con", "tdm.con", "coop.con", "singleplayer.con", "objectivemode.con",
+})
+
+
+def _is_unpacked_level_dir(child: Path) -> bool:
+    """True for full unpacked levels (Init.con) and partial/SSM patch folders (Conquest/, Materialmap.raw, etc.)."""
+    if not child.is_dir():
+        return False
+    try:
+        entries = list(child.iterdir())
+    except OSError:
+        return False
+    if any(p.is_dir() and p.name.lower() == "archives" for p in entries):
+        return False
+    for p in entries:
+        low = p.name.lower()
+        if p.is_file() and low in _PARTIAL_LEVEL_FILES:
+            return True
+        if p.is_dir() and low in _PARTIAL_LEVEL_DIRS:
+            return True
+    return False
+
+
 def run_audit_levels(
     bridge: RfaBridge,
     cache_mgr: LayerCacheManager,
@@ -6166,10 +6194,7 @@ def run_audit_levels(
             _, installed_levels = discover_mod_levels(game_dir, active_mod)
         if ldir.is_dir():
             for child in sorted(ldir.iterdir(), key=lambda p: p.name.lower()):
-                if not child.is_dir():
-                    continue
-                has_init = any(p.is_file() and p.name.lower() == "init.con" for p in child.iterdir())
-                if has_init:
+                if _is_unpacked_level_dir(child):
                     installed_levels.add(child.name.lower())
                     if not only_set or child.name.lower() in only_set:
                         targets.append((child.name, [], child.resolve()))
@@ -6695,9 +6720,7 @@ def run_audit_mod(
             lvls_sub = next((p for p in bf_sub.iterdir() if p.is_dir() and p.name.lower() == "levels"), None) if bf_sub else None
             if lvls_sub and lvls_sub.is_dir():
                 for child in sorted(lvls_sub.iterdir(), key=lambda p: p.name.lower()):
-                    if not child.is_dir():
-                        continue
-                    if any(p.is_file() and p.name.lower() == "init.con" for p in child.iterdir()):
+                    if _is_unpacked_level_dir(child):
                         key = child.name.lower()
                         seen_level_keys.add(key)
                         installed_levels.add(key)
@@ -6990,7 +7013,7 @@ def run_find_template_usages(
         lvls_sub = next((p for p in bf_sub.iterdir() if p.is_dir() and p.name.lower() == "levels"), None) if bf_sub else None
         if lvls_sub and lvls_sub.is_dir():
             for child in sorted(lvls_sub.iterdir(), key=lambda p: p.name.lower()):
-                if child.is_dir() and any(p.is_file() and p.name.lower() == "init.con" for p in child.iterdir()):
+                if _is_unpacked_level_dir(child):
                     seen_levels.add(child.name.lower())
                     level_targets.append((child.name, [], child.resolve()))
         if manifest_mods_dir is not None:

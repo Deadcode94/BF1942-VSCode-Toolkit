@@ -275,6 +275,43 @@ function listLevelsInModFast(gameDir, modFolder) {
 /**
  * Instantly list unpacked level subfolders (each containing Init.con) inside a directory.
  */
+const PARTIAL_LEVEL_DIRS = ["Conquest", "CTF", "TDM", "Coop", "SinglePlayer", "ObjectiveMode", "GameModes"];
+const PARTIAL_LEVEL_FILES = [
+    "StaticObjects.con",
+    "Heightmap.raw",
+    "Materialmap.raw",
+    "Conquest.con",
+    "CTF.con",
+    "TDM.con",
+    "Coop.con",
+    "SinglePlayer.con",
+    "ObjectiveMode.con"
+];
+
+/**
+ * True when `dirPath` looks like an unpacked BF1942 level folder — either a full level
+ * (Init.con) or a partial/SSM _001.rfa patch folder (e.g. only Conquest/ObjectSpawnTemplates.con,
+ * StaticObjects.con, or Materialmap.raw without Init.con).
+ */
+function hasPartialLevelMarker(dirPath) {
+    for (const d of PARTIAL_LEVEL_DIRS) {
+        if (findEntryCaseInsensitive(dirPath, d, true)) return true;
+    }
+    for (const f of PARTIAL_LEVEL_FILES) {
+        if (findEntryCaseInsensitive(dirPath, f, false)) return true;
+    }
+    return false;
+}
+
+function isUnpackedLevelDirFast(dirPath) {
+    if (!dirPath || !fs.existsSync(dirPath)) return false;
+    if (findEntryCaseInsensitive(dirPath, "Archives", true)) return false;
+    if (findEntryCaseInsensitive(dirPath, "materialManagerSettings.con", false) ||
+        findEntryCaseInsensitive(dirPath, "damage_system", true)) return false;
+    if (findEntryCaseInsensitive(dirPath, "Init.con", false)) return true;
+    return hasPartialLevelMarker(dirPath);
+}
+
 function listUnpackedLevelsFast(levelsDir) {
     if (!levelsDir || !fs.existsSync(levelsDir)) return [];
     const out = [];
@@ -282,7 +319,7 @@ function listUnpackedLevelsFast(levelsDir) {
         for (const e of fs.readdirSync(levelsDir, { withFileTypes: true })) {
             if (!e.isDirectory()) continue;
             const full = path.join(levelsDir, e.name);
-            if (findEntryCaseInsensitive(full, "Init.con", false)) {
+            if (isUnpackedLevelDirFast(full)) {
                 out.push({ name: e.name, dir: full });
             }
         }
@@ -321,17 +358,18 @@ function detectLevelRoot(filePath) {
         }
         const hasInitCon = Boolean(findEntryCaseInsensitive(cur, "Init.con", false));
         const hasArchives = Boolean(findEntryCaseInsensitive(cur, "Archives", true));
-        if (hasInitCon && !hasArchives) {
-            const hasLevelMarker = Boolean(
-                findEntryCaseInsensitive(cur, "Init", true) ||
-                findEntryCaseInsensitive(cur, "GameModes", true) ||
-                findEntryCaseInsensitive(cur, "Objects", true) ||
-                findEntryCaseInsensitive(cur, "Conquest", true) ||
-                findEntryCaseInsensitive(cur, "SinglePlayer", true) ||
-                findEntryCaseInsensitive(cur, "Coop", true) ||
-                findEntryCaseInsensitive(cur, "StaticObjects.con", false)
-            );
-            if (hasLevelMarker) {
+        if (!hasArchives) {
+            if (hasInitCon) {
+                const hasLevelMarker = Boolean(
+                    findEntryCaseInsensitive(cur, "Init", true) ||
+                    findEntryCaseInsensitive(cur, "Objects", true) ||
+                    hasPartialLevelMarker(cur)
+                );
+                if (hasLevelMarker) {
+                    return { levelDir: cur, levelName: path.basename(cur) };
+                }
+            } else if (hasPartialLevelMarker(cur)) {
+                // Partial / SSM level patch folder (e.g. only Conquest/ObjectSpawnTemplates.con or Materialmap.raw)
                 return { levelDir: cur, levelName: path.basename(cur) };
             }
         }

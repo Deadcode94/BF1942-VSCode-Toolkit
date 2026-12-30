@@ -1537,4 +1537,33 @@ describe("level_map_viewer.js — Terrain .raw Decoders, Gamemode Parsers & 2D T
         assert.ok(scriptMatch && scriptMatch[1], "Expected inline script in Level Map Viewer HTML");
         assert.doesNotThrow(() => new Function(scriptMatch[1]));
     });
+
+    it("detects partial/SSM unpacked level patch folders without Init.con while rejecting unrelated folders", () => {
+        const vfs = require("../../src/vfs_integration");
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "bf42-ssm-lvl-"));
+        try {
+            const ssmLvl = path.join(tmpRoot, "levels", "El_Alamein");
+            fs.mkdirSync(path.join(ssmLvl, "Conquest"), { recursive: true });
+            const ost = path.join(ssmLvl, "Conquest", "ObjectSpawnTemplates.con");
+            fs.writeFileSync(ost, "ObjectTemplate.active Willy\n");
+
+            const matLvl = path.join(tmpRoot, "levels", "Berlin");
+            fs.mkdirSync(matLvl, { recursive: true });
+            fs.writeFileSync(path.join(matLvl, "Materialmap.raw"), Buffer.alloc(16));
+
+            const noiseDir = path.join(tmpRoot, "levels", "notes_backup");
+            fs.mkdirSync(noiseDir, { recursive: true });
+            fs.writeFileSync(path.join(noiseDir, "readme.txt"), "hi");
+
+            const det = vfs.detectLevelRoot(ost);
+            assert.ok(det);
+            assert.equal(det.levelName, "El_Alamein");
+            assert.equal(path.resolve(det.levelDir), path.resolve(ssmLvl));
+
+            const listed = vfs.listUnpackedLevelsFast(path.join(tmpRoot, "levels"));
+            assert.deepEqual(listed.map((x) => x.name), ["Berlin", "El_Alamein"]);
+        } finally {
+            fs.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+    });
 });
