@@ -39,7 +39,7 @@
                 "command": "bf1942.checkLevel",
                 "title": "Check Active Level / Script",
                 "category": "BF1942",
-                "icon": "$(check)"
+                "icon": "$(verified)"
             },
             {
                 "command": "bf1942.validateMod",
@@ -68,7 +68,7 @@
                 "command": "bf1942.activeLevelCheck",
                 "title": "Check Level",
                 "category": "BF1942",
-                "icon": "$(check)"
+                "icon": "$(verified)"
             },
             {
                 "command": "bf1942.activeLevelFilterProblems",
@@ -241,7 +241,7 @@
                 "command": "bf1942.explorerCheckLevel",
                 "title": "Check Level",
                 "category": "BF1942",
-                "icon": "$(check)"
+                "icon": "$(verified)"
             },
             {
                 "command": "bf1942.explorerRevealFolder",
@@ -1007,7 +1007,7 @@
                 },
                 {
                     "command": "bf1942.checkLevel",
-                    "when": "editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs",
+                    "when": "(editorLangId == bf1942 || editorLangId == bf1942-ssc || editorLangId == bf1942-rs) && !isInDiffEditor",
                     "group": "navigation@1"
                 },
                 {
