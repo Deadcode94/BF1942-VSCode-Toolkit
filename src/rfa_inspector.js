@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { buildRfaUriComponents } = require("./vfs_integration");
+const rfaArchive = require("./rfa_archive");
 
 const RFA_INSPECTOR_VIEW_TYPE = "bf1942.rfaInspector";
 
@@ -107,7 +108,7 @@ function buildInspectorHtml(webview, rfaPath, payload, errorMessage, initialFilt
     ).replace(/</g, "\\u003c");
 
     const errorBlock = errorMessage
-        ? `<div class="err-box"><strong>Could not read archive:</strong> ${escapeHtml(errorMessage)}<div class="hint">Run <code>BF1942: Configure Paths &amp; RFA Engine...</code> to point to your Python environment with <code>python-lzo</code> and <code>BF1942-Extraction-Readout-Scripts</code>.</div></div>`
+        ? `<div class="err-box"><strong>Could not read archive:</strong> ${escapeHtml(errorMessage)}<div class="hint">Verify that the <code>.rfa</code> file exists on disk and is a valid Refractor FlatArchive v1.0 / v1.1 file.</div></div>`
         : "";
 
     const stackBtn = (payload && Number(payload.siblingStackCount) > 1)
@@ -1733,23 +1734,22 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
     const activeMergedPanels = new Map();
 
     async function listRfaEntries(rfaPath) {
-        const cfg = vfsCtrl.getEffectiveConfig();
-        const args = [];
-        if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-        if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-        args.push("rfa-list", rfaPath, "--json");
-
-        const res = await vfsCtrl.execTool(args);
-        let payload = null;
         try {
-            payload = JSON.parse(res.stdout);
-        } catch (_err) {
-            return { ok: false, error: (res.stderr || res.stdout || "Failed to list .rfa archive").trim() };
+            const entries = rfaArchive.listRfaEntries(rfaPath);
+            return {
+                ok: true,
+                payload: {
+                    archive: path.resolve(rfaPath),
+                    count: entries.length,
+                    entries
+                }
+            };
+        } catch (err) {
+            return {
+                ok: false,
+                error: (err && err.message) ? err.message : "Failed to list .rfa archive"
+            };
         }
-        if (payload && payload.ok === false) {
-            return { ok: false, error: payload.error || payload.code || "RFA engine error" };
-        }
-        return { ok: true, payload };
     }
 
     // 1. Custom Readonly Editor for *.rfa files (handles File -> Open File and Explorer click!)
@@ -1954,30 +1954,31 @@ function registerRfaInspector(vscode, context, vfsCtrl) {
     }
 
     async function listMergedStackEntries({ levelName, modName, explicitRfas }) {
-        const cfg = vfsCtrl.getEffectiveConfig();
-        const args = [];
-        if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-        if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-        if (Array.isArray(explicitRfas) && explicitRfas.length > 0) {
-            for (const p of explicitRfas) args.push("--rfa", p);
-        } else {
-            if (cfg.gameInstallPath) args.push("--game-dir", cfg.gameInstallPath);
-            if (modName) args.push("--mod", modName);
-            if (levelName) args.push("--level-name", levelName);
-        }
-        args.push("rfa-stack", "--json");
-
-        const res = await vfsCtrl.execTool(args);
-        let payload = null;
         try {
-            payload = JSON.parse(res.stdout);
-        } catch (_err) {
-            return { ok: false, error: (res.stderr || res.stdout || "Failed to merge .rfa stack").trim() };
+            const cfg = vfsCtrl.getEffectiveConfig();
+            let stackRfas = [];
+            if (Array.isArray(explicitRfas) && explicitRfas.length > 0) {
+                stackRfas = rfaArchive.sortRfaPaths(explicitRfas.map((p) => path.resolve(p)));
+            } else {
+                if (!cfg.gameInstallPath || !levelName) {
+                    return { ok: false, error: "Configure your BF1942 Game Install folder or select an explicit .rfa stack." };
+                }
+                stackRfas = rfaArchive.discoverLevelRfas(cfg.gameInstallPath, levelName, modName);
+            }
+            if (!stackRfas || stackRfas.length === 0) {
+                return { ok: false, error: `No .rfa archives found for level '${levelName || ""}'.` };
+            }
+            const merged = rfaArchive.mergeRfaStackEntries(stackRfas);
+            merged.ok = true;
+            merged.level_name = levelName || rfaArchive.parseRfaPatchKey(stackRfas[0]).baseStemLower;
+            merged.mod = modName || "bf1942";
+            return { ok: true, payload: merged };
+        } catch (err) {
+            return {
+                ok: false,
+                error: (err && err.message) ? err.message : "Failed to merge .rfa stack"
+            };
         }
-        if (!payload || payload.ok === false) {
-            return { ok: false, error: (payload && (payload.error || payload.code)) || "RFA stack error" };
-        }
-        return { ok: true, payload };
     }
 
     async function populateMergedStackPanel(panel, { levelName, modName, explicitRfas, initialFilter, isArchiveStack }) {

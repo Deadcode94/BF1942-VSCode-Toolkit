@@ -885,15 +885,34 @@ def normalize_rfa_member(path_str: str) -> str:
 
 
 class RfaBridge:
-    """Isolated subprocess client for reading BF1942 .rfa archives via external Readout Scripts."""
+    """
+    RFA & binary asset client backed by the toolkit's built-in pure-JS LZO1X-1 + RFA engine
+    (src/rfa_archive.js + src/bf42_xml_compiler.js) — requires zero python-lzo, zero Conda,
+    and zero external Readout Scripts.
+
+    Pass `use_legacy_readout=True` only in differential oracle tests comparing against
+    external BF1942-Extraction-Readout-Scripts + python-lzo.
+    """
 
     def __init__(
         self,
         readout_dir: Optional[Path] = None,
         python_exe: Optional[str] = None,
         repo_root: Optional[Path] = None,
+        node_exe: Optional[str] = None,
+        use_legacy_readout: bool = False,
     ) -> None:
-        cfg = load_local_paths_config(repo_root)
+        self.repo_root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+        self.js_worker = self.repo_root / "src" / "rfa_archive.js"
+        self.node_exe = (
+            node_exe
+            or os.environ.get("BF1942_NODE_EXE")
+            or shutil.which("node")
+            or "node"
+        )
+        self.use_legacy_readout = bool(use_legacy_readout)
+
+        cfg = load_local_paths_config(self.repo_root)
         if readout_dir is None and cfg.get("BF1942-Extraction-Readout-Scripts"):
             readout_dir = Path(cfg["BF1942-Extraction-Readout-Scripts"])
         if python_exe is None:
@@ -902,7 +921,7 @@ class RfaBridge:
         self.readout_dir = readout_dir.resolve() if readout_dir else None
         self.python_exe = str(python_exe)
 
-    def _ensure_ready(self) -> Path:
+    def _ensure_legacy_ready(self) -> Path:
         if not self.readout_dir or not (self.readout_dir / "refractor_flat_archive.py").is_file():
             raise RfaBridgeError(
                 "RFA_BACKEND_UNAVAILABLE",
@@ -912,22 +931,39 @@ class RfaBridge:
         return self.readout_dir
 
     def _invoke(self, payload: Dict[str, Any]) -> Any:
-        rdir = self._ensure_ready()
-        req = dict(payload)
-        req["readout_dir"] = str(rdir)
+        if self.use_legacy_readout:
+            rdir = self._ensure_legacy_ready()
+            req = dict(payload)
+            req["readout_dir"] = str(rdir)
+            cmd = [self.python_exe, "-c", _SUBPROCESS_WORKER]
+            run_env = None
+            launcher_label = f"Python interpreter '{self.python_exe}'"
+        else:
+            if not self.js_worker.is_file():
+                raise RfaBridgeError(
+                    "RFA_BACKEND_UNAVAILABLE",
+                    f"Built-in pure-JS RFA engine not found at '{self.js_worker}'.",
+                )
+            req = dict(payload)
+            cmd = [str(self.node_exe), str(self.js_worker)]
+            run_env = dict(os.environ)
+            run_env["ELECTRON_RUN_AS_NODE"] = "1"
+            launcher_label = f"Node.js runtime '{self.node_exe}'"
+
         try:
             proc = subprocess.run(
-                [self.python_exe, "-c", _SUBPROCESS_WORKER],
+                cmd,
                 input=json.dumps(req),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                env=run_env,
             )
         except OSError as exc:
             raise RfaBridgeError(
                 "RFA_BACKEND_UNAVAILABLE",
-                f"Could not launch Python interpreter '{self.python_exe}': {exc}",
+                f"Could not launch {launcher_label}: {exc}",
             ) from exc
 
         if proc.returncode != 0 and not proc.stdout.strip():

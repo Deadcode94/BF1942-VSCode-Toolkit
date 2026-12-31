@@ -14,6 +14,7 @@ const {
     listUnpackedLevelsFast
 } = require("./vfs_integration");
 const { isTextMemberPath, formatByteSize, findSiblingRfaStack } = require("./rfa_inspector");
+const rfaArchive = require("./rfa_archive");
 
 const EXPLORER_DIAG_SCHEME = "bf1942-explorer-diag";
 const SKIP_DISK_DIRS = new Set([".git", ".vscode", ".cache", "node_modules", "__pycache__", "builds"]);
@@ -890,21 +891,24 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         if (rfaInFlight.has(key)) return await rfaInFlight.get(key);
 
         const p = (async () => {
-            const cfg = vfsCtrl.getEffectiveConfig();
-            const args = [];
-            if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-            if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-            args.push("rfa-list", rfaPath, "--json");
-            const res = await vfsCtrl.execTool(args);
-            let payload = null;
-            try { payload = JSON.parse(res.stdout); } catch (_e) { return null; }
-            if (!payload || payload.ok === false || !Array.isArray(payload.entries)) return null;
-            const entries = payload.entries.map((e) => ({
+            let rawEntries = null;
+            try {
+                rawEntries = rfaArchive.listRfaEntries(rfaPath);
+            } catch (_e) {
+                return null;
+            }
+            if (!Array.isArray(rawEntries)) return null;
+            const winName = path.basename(rfaPath);
+            const winFull = path.resolve(rfaPath);
+            const entries = rawEntries.map((e) => ({
                 path: e.path,
                 size: Number(e.size) || 0,
-                winning_rfa: path.basename(rfaPath),
-                winning_rfa_path: path.resolve(rfaPath),
+                winner_rfa: winName,
+                winner_rfa_path: winFull,
+                winning_rfa: winName,
+                winning_rfa_path: winFull,
                 is_patched: false,
+                overrides: false,
                 is_override: false
             }));
             const tree = buildVirtualFolderTree(entries, false);
@@ -923,24 +927,20 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         const cleanPaths = (rfaPaths || []).filter((p) => p && fs.existsSync(p));
         if (cleanPaths.length === 0) return null;
         if (cleanPaths.length === 1) return await loadSingleRfaTree(cleanPaths[0]);
-        const key = `archStack::${cleanPaths.map((p) => path.resolve(p).toLowerCase()).join("|")}`;
+        const sortedPaths = rfaArchive.sortRfaPaths(cleanPaths);
+        const key = `archStack::${sortedPaths.map((p) => path.resolve(p).toLowerCase()).join("|")}`;
         if (rfaTreeCache.has(key)) return rfaTreeCache.get(key);
         if (rfaInFlight.has(key)) return await rfaInFlight.get(key);
 
         const p = (async () => {
-            const cfg = vfsCtrl.getEffectiveConfig();
-            const args = [];
-            if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-            if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-            for (const rp of cleanPaths) {
-                args.push("--rfa", rp);
-            }
-            args.push("rfa-stack", "--json");
-            const res = await vfsCtrl.execTool(args);
             let payload = null;
-            try { payload = JSON.parse(res.stdout); } catch (_e) { payload = null; }
-            if (!payload || payload.ok === false || !Array.isArray(payload.entries)) {
-                return await loadSingleRfaTree(cleanPaths[cleanPaths.length - 1]);
+            try {
+                payload = rfaArchive.mergeRfaStackEntries(sortedPaths);
+            } catch (_e) {
+                payload = null;
+            }
+            if (!payload || !Array.isArray(payload.entries)) {
+                return await loadSingleRfaTree(sortedPaths[sortedPaths.length - 1]);
             }
             const tree = buildVirtualFolderTree(payload.entries, false);
             rfaTreeCache.set(key, tree);
@@ -961,16 +961,18 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
 
         const p = (async () => {
             const cfg = vfsCtrl.getEffectiveConfig();
-            const args = [];
-            if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-            if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-            if (cfg.gameInstallPath) args.push("--game-dir", cfg.gameInstallPath);
-            if (modName) args.push("--mod", modName);
-            args.push("--level-name", levelName, "rfa-stack", "--json");
-            const res = await vfsCtrl.execTool(args);
             let payload = null;
-            try { payload = JSON.parse(res.stdout); } catch (_e) { payload = null; }
-            if (!payload || payload.ok === false || !Array.isArray(payload.entries)) {
+            try {
+                const stackRfas = cfg.gameInstallPath
+                    ? rfaArchive.discoverLevelRfas(cfg.gameInstallPath, levelName, modName)
+                    : [];
+                if (stackRfas.length > 0) {
+                    payload = rfaArchive.mergeRfaStackEntries(stackRfas);
+                }
+            } catch (_e) {
+                payload = null;
+            }
+            if (!payload || !Array.isArray(payload.entries)) {
                 if (fallbackRfaPath && fs.existsSync(fallbackRfaPath)) {
                     return await loadSingleRfaTree(fallbackRfaPath);
                 }
@@ -1044,9 +1046,10 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
         }
         for (const f of (vNode.files || [])) {
             const e = f.entry;
-            const winRfa = e.winning_rfa || path.basename(meta.defaultRfaPath || "");
-            const winRfaPath = e.winning_rfa_path || meta.defaultRfaPath || "";
-            const patTag = e.is_override ? `${winRfa} (override)` : (e.is_patched ? `${winRfa} (new)` : "");
+            const winRfa = e.winner_rfa || e.winning_rfa || path.basename(meta.defaultRfaPath || "");
+            const winRfaPath = e.winner_rfa_path || e.winning_rfa_path || meta.defaultRfaPath || "";
+            const isOverride = Boolean(e.overrides || e.is_override);
+            const patTag = isOverride ? `${winRfa} (override)` : (e.is_patched ? `${winRfa} (new)` : "");
             out.push({
                 id: `${idPrefix}::${meta.scopeId}::file::${f.rawPath.toLowerCase()}`,
                 kind: "rfaFile",

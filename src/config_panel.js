@@ -315,28 +315,25 @@ function buildConfigPanelHtml(nonce) {
         <div class="row">
             <div class="label-col">
                 <div class="label-title">
-                    <span>Extraction Readout Scripts</span>
-                    <span id="badgeReadout" class="badge badge-warn"><span class="dot"></span><span>Missing</span></span>
+                    <span>RFA &amp; LZO1X-1 Archive Engine</span>
+                    <span id="badgeReadout" class="badge badge-ok"><span class="dot"></span><span>Built-in</span></span>
                 </div>
-                <div class="label-desc">External <code>BF1942-Extraction-Readout-Scripts</code> folder with <code>refractor_flat_archive.py</code></div>
+                <div class="label-desc">Pure-JS clean-room <code>.rfa</code> reader/packer, LZO1X-1 codec &amp; XML compilers</div>
             </div>
             <div class="value-col">
-                <div id="valReadout" class="path-box empty">Not configured</div>
-                <div id="noteReadout" class="meta-note"></div>
+                <div id="valReadout" class="path-box">Built-in Pure-JS Runtime (Zero External Dependencies)</div>
+                <div id="noteReadout" class="meta-note">No <code>python-lzo</code>, Conda, or external Readout Scripts required</div>
             </div>
-            <div class="actions-col">
-                <button class="primary" data-action="browseReadout">Browse...</button>
-                <button data-action="clearReadout" id="btnClearReadout">Clear</button>
-            </div>
+            <div class="actions-col"></div>
         </div>
 
         <div class="row">
             <div class="label-col">
                 <div class="label-title">
-                    <span>Python Executable (python-lzo)</span>
+                    <span>Python Executable (Validator)</span>
                     <span id="badgePython" class="badge badge-info"><span class="dot"></span><span>System PATH</span></span>
                 </div>
-                <div class="label-desc">Python interpreter from an env with <code>python-lzo</code> installed</div>
+                <div class="label-desc">Standard Python 3 interpreter for script validation &amp; auditing (no extra packages required)</div>
             </div>
             <div class="value-col">
                 <div id="valPython" class="path-box">python</div>
@@ -526,19 +523,10 @@ function buildConfigPanelHtml(nonce) {
         setPathBox(document.getElementById("valGame"), s.gameInstallPath, "Not configured — click Browse...");
         document.getElementById("btnClearGame").disabled = !s.gameSettingExplicit;
 
-        // Readout Scripts
-        if (s.readoutOk) {
-            setBadge(document.getElementById("badgeReadout"), "ok", "Configured");
-            document.getElementById("noteReadout").textContent = s.readoutSource === "local-paths" ? "Loaded from local-paths.json" : "refractor_flat_archive.py verified";
-        } else if (s.readoutScriptsPath) {
-            setBadge(document.getElementById("badgeReadout"), "err", "Invalid Folder");
-            document.getElementById("noteReadout").textContent = "refractor_flat_archive.py not found in this folder";
-        } else {
-            setBadge(document.getElementById("badgeReadout"), "warn", "Missing");
-            document.getElementById("noteReadout").textContent = "Required to read/pack .rfa archives and compile XMLs";
-        }
-        setPathBox(document.getElementById("valReadout"), s.readoutScriptsPath, "Not configured — click Browse...");
-        document.getElementById("btnClearReadout").disabled = !s.readoutSettingExplicit;
+        // Built-in RFA & LZO1X-1 Engine
+        setBadge(document.getElementById("badgeReadout"), "ok", "Built-in");
+        setPathBox(document.getElementById("valReadout"), "Built-in Pure-JS Runtime (.rfa v1.0/v1.1 + LZO1X-1 + Lexicon/Meme XML)", "");
+        document.getElementById("noteReadout").textContent = "Zero external dependencies — no python-lzo, Conda, or external scripts needed";
 
         // Python
         if (s.pythonExplicit && s.pythonExists) {
@@ -549,7 +537,7 @@ function buildConfigPanelHtml(nonce) {
             document.getElementById("notePython").textContent = "Configured python executable was not found on disk";
         } else {
             setBadge(document.getElementById("badgePython"), "info", "System PATH");
-            document.getElementById("notePython").textContent = "Using default 'python' from PATH (click Test RFA Engine to verify python-lzo)";
+            document.getElementById("notePython").textContent = "Using default 'python' from PATH (standard library only — no python-lzo needed)";
         }
         setPathBox(document.getElementById("valPython"), s.pythonPath || "python", "python (system PATH)");
         document.getElementById("btnClearPython").disabled = !s.pythonSettingExplicit;
@@ -719,7 +707,7 @@ function createConfigPanelController(vscode, context, handlers) {
                 } else if (msg.type === "clearPython") {
                     await handlers.clearSetting("pythonPath");
                 } else if (msg.type === "testEngine") {
-                    lastProbeState = { tone: "busy", text: "Testing Python, python-lzo, Readout Scripts, and game install path..." };
+                    lastProbeState = { tone: "busy", text: "Testing built-in RFA/LZO1X-1 engine, Python validator, and game install path..." };
                     pushState();
                     const res = await handlers.testEngine();
                     lastProbeState = {

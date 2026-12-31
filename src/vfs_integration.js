@@ -34,6 +34,7 @@ const {
     buildLevelMapHtml
 } = require("./level_map_viewer");
 const { decodeImageToPng } = require("./asset_decoder");
+const rfaArchive = require("./rfa_archive");
 const {
     mat4IdentityBf,
     mat4LocalBf,
@@ -3752,10 +3753,11 @@ function createVfsController(vscode, context) {
                 resolve(result);
             };
 
+            const childEnv = Object.assign({}, process.env, { BF1942_NODE_EXE: process.execPath });
             child = cp.execFile(
                 cfg.pythonPath,
                 fullArgs,
-                { maxBuffer: MAX_BUFFER_BYTES, windowsHide: true },
+                { maxBuffer: MAX_BUFFER_BYTES, windowsHide: true, env: childEnv },
                 (err, stdout, stderr) => {
                     // bf42_tool.py returns exit code 1 when diagnostics include ERRORs (valid JSON on stdout)
                     const exitCode = err && typeof err.code === "number" ? err.code : (err ? -1 : 0);
@@ -3818,12 +3820,6 @@ function createVfsController(vscode, context) {
         }
         if (modRootPath && modName && modName.toLowerCase() !== "bf1942") {
             args.push("--mod", modName);
-        }
-        if (cfg.readoutScriptsPath) {
-            args.push("--readout-dir", cfg.readoutScriptsPath);
-        }
-        if (cfg.pythonPath) {
-            args.push("--rfa-python", cfg.pythonPath);
         }
         args.push("--cache-dir", cacheDir);
         return args;
@@ -6859,38 +6855,35 @@ function createVfsController(vscode, context) {
         return chosen;
     }
 
-    async function probeRfaEngine(showResult = true) {
-        const cfg = getEffectiveConfig();
-        const args = [];
-        if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-        if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-        args.push("probe-rfa", "--json");
+    function verifyBuiltInRfaCodec() {
+        const probeInput = Buffer.from("BF1942 Pure-JS LZO1X-1 Self-Test ".repeat(8), "utf8");
+        const comp = rfaArchive.lzo1xCompress(probeInput);
+        const decomp = rfaArchive.lzo1xDecompress(comp, probeInput.length);
+        if (!decomp.equals(probeInput)) {
+            throw new Error("Built-in LZO1X-1 self-test round-trip mismatch.");
+        }
+        return true;
+    }
 
-        const res = await execTool(args);
-        let data = null;
+    async function probeRfaEngine(showResult = true) {
         try {
-            data = JSON.parse(res.stdout);
-        } catch (_e) {
+            verifyBuiltInRfaCodec();
+        } catch (err) {
             if (showResult) {
-                vscode.window.showErrorMessage(`Could not launch Python ('${cfg.pythonPath}'): ${(res.stderr || "unknown error").trim().slice(0, 180)}`);
+                vscode.window.showErrorMessage(`Built-in RFA Engine check failed: ${err && err.message ? err.message : String(err)}`);
             }
             return false;
         }
-
-        if (data && data.ok && data.ready) {
-            if (showResult) {
-                const modCount = cfg.gameInstallPath ? listInstalledModsFast(cfg.gameInstallPath).length : 0;
-                vscode.window.showInformationMessage(
-                    `BF1942 RFA Engine is ready! (${modCount} mod(s) detected, python-lzo OK)`
-                );
-            }
-            return true;
-        }
-
+        const cfg = getEffectiveConfig();
         if (showResult) {
-            vscode.window.showWarningMessage(`BF1942 RFA Engine check failed: ${(data && data.error) || "Unknown error"}`);
+            const modCount = cfg.gameInstallPath && fs.existsSync(cfg.gameInstallPath)
+                ? listInstalledModsFast(cfg.gameInstallPath).length
+                : 0;
+            vscode.window.showInformationMessage(
+                `BF1942 Built-in Pure-JS RFA & LZO1X-1 Engine is ready! (${modCount} mod(s) detected, zero external dependencies)`
+            );
         }
-        return false;
+        return true;
     }
 
     let configPanelCtrl = null;
@@ -6975,33 +6968,35 @@ function createVfsController(vscode, context) {
                 updateStatusBar();
             },
             async testEngine() {
-                const cfg = getEffectiveConfig();
-                const args = [];
-                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-                args.push("probe-rfa", "--json");
-                const res = await execTool(args);
-                let data = null;
                 try {
-                    data = JSON.parse(res.stdout);
-                } catch (_e) {
+                    verifyBuiltInRfaCodec();
+                } catch (err) {
                     return {
                         ok: false,
-                        message: `Could not launch Python ('${cfg.pythonPath}'): ${(res.stderr || "unknown error").trim().slice(0, 220)}`
+                        message: `Built-in RFA Engine self-test failed: ${err && err.message ? err.message : String(err)}`
                     };
                 }
-                if (data && data.ok && data.ready) {
-                    const modCount = cfg.gameInstallPath && fs.existsSync(cfg.gameInstallPath)
-                        ? listInstalledModsFast(cfg.gameInstallPath).length
-                        : 0;
+                const cfg = getEffectiveConfig();
+                const modCount = cfg.gameInstallPath && fs.existsSync(cfg.gameInstallPath)
+                    ? listInstalledModsFast(cfg.gameInstallPath).length
+                    : 0;
+                const res = await execTool(["probe-rfa", "--json"]);
+                let pyOk = false;
+                try {
+                    const data = JSON.parse(res.stdout);
+                    pyOk = Boolean(data && data.ok && data.ready);
+                } catch (_e) {
+                    pyOk = false;
+                }
+                if (pyOk) {
                     return {
                         ok: true,
-                        message: `RFA Engine ready — Python + python-lzo + Readout Scripts OK (${modCount} mod(s) detected in game folder).`
+                        message: `Built-in Pure-JS RFA & LZO1X-1 Engine OK · Python Validator OK (${modCount} mod(s) detected in game folder).`
                     };
                 }
                 return {
-                    ok: false,
-                    message: `RFA Engine check failed: ${(data && data.error) || "Unknown error"}`
+                    ok: true,
+                    message: `Built-in Pure-JS RFA & LZO1X-1 Engine OK (${modCount} mod(s) detected) · Note: Python ('${cfg.pythonPath}') not found for script validation.`
                 };
             },
             async setBackupsMode(mode) {
@@ -7120,6 +7115,7 @@ function createVfsController(vscode, context) {
     }
 
     async function clearCacheCommand() {
+        rfaArchive.invalidateRfaCache();
         state.rfaContentCache.clear();
         state.symbolsMemoryCache.clear();
         state.auditSnapshotMemoryCache.clear();
@@ -7464,7 +7460,8 @@ function createVfsController(vscode, context) {
         function spawnAuditWithProgress(spawnArgs, progress, token) {
             const isMultiPhase = spawnArgs.includes("audit-mod") && spawnArgs.includes("--include-levels");
             return new Promise((resolve) => {
-                const child = cp.spawn(cfg.pythonPath, spawnArgs, { windowsHide: true });
+                const childEnv = Object.assign({}, process.env, { BF1942_NODE_EXE: process.execPath });
+                const child = cp.spawn(cfg.pythonPath, spawnArgs, { windowsHide: true, env: childEnv });
                 let stdoutBuf = "";
                 let stderrBuf = "";
                 let errTail = "";
@@ -7636,7 +7633,8 @@ function createVfsController(vscode, context) {
             async (progress, token) => {
                 fs.mkdirSync(cacheDir, { recursive: true });
                 const result = await new Promise((resolve) => {
-                    const child = cp.spawn(cfg.pythonPath, args, { windowsHide: true });
+                    const childEnv = Object.assign({}, process.env, { BF1942_NODE_EXE: process.execPath });
+                    const child = cp.spawn(cfg.pythonPath, args, { windowsHide: true, env: childEnv });
                     let stdoutBuf = "";
                     let stderrBuf = "";
                     let errTail = "";
@@ -8290,21 +8288,18 @@ function createVfsController(vscode, context) {
         }
 
         const p = (async () => {
-            const cfg = getEffectiveConfig();
-            const args = [];
-            if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-            if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-            args.push("rfa-read", parsed.rfaPath, parsed.rfaMember);
-
-            const res = await execTool(args);
-            const text = (res.exitCode !== 0 && !res.stdout)
-                ? `rem Could not read '${parsed.rfaMember}' from '${parsed.rfaPath}'\nrem ${(res.stderr || "RFA engine unavailable").trim()}\n`
-                : res.stdout;
-            const bytes = Buffer.from(text, "utf8");
-            if (res.exitCode === 0 || res.stdout) {
+            try {
+                const rawText = rfaArchive.readRfaFileText(parsed.rfaPath, parsed.rfaMember);
+                const bytes = Buffer.from(rawText.replace(/\r\n/g, "\n"), "utf8");
                 state.rfaContentCache.set(cacheKey, bytes);
+                return bytes;
+            } catch (err) {
+                const errMsg = (err && err.message) ? err.message : "RFA read error";
+                return Buffer.from(
+                    `rem Could not read '${parsed.rfaMember}' from '${parsed.rfaPath}'\nrem ${errMsg.trim()}\n`,
+                    "utf8"
+                );
             }
-            return bytes;
         })();
 
         rfaInFlightReads.set(cacheKey, p);
@@ -9510,18 +9505,15 @@ function createVfsController(vscode, context) {
             return await rfaMemberIndexInFlight.get(flightKey);
         }
         const p = (async () => {
-            const cfg = getEffectiveConfig();
-            const args = [];
-            if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-            if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-            args.push("rfa-list", rfaPath, "--json");
-            const res = await execTool(args);
-            if (res.exitCode !== 0 || !res.stdout) return null;
-            let payload = null;
-            try { payload = JSON.parse(res.stdout); } catch (_e) { return null; }
-            if (!payload || payload.ok === false || !Array.isArray(payload.entries)) return null;
+            let entries = null;
+            try {
+                entries = rfaArchive.listRfaEntries(rfaPath);
+            } catch (_e) {
+                return null;
+            }
+            if (!Array.isArray(entries)) return null;
             const members = new Map();
-            for (const e of payload.entries) {
+            for (const e of entries) {
                 const raw = typeof e === "string" ? e : (e && (e.path || e.norm));
                 if (!raw) continue;
                 const norm = String(raw).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
@@ -9571,15 +9563,13 @@ function createVfsController(vscode, context) {
                 return await rfaBinaryInFlight.get(flightKey);
             }
             const p = (async () => {
-                const cfg = getEffectiveConfig();
-                const args = [];
-                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-                args.push("rfa-read", payload.rfaPath, payload.rfaMember, "--base64");
-                const res = await execTool(args);
-                if (res.exitCode !== 0 || !res.stdout) return null;
-                const buf = Buffer.from(res.stdout.trim(), "base64");
-                if (buf.length > 0) {
+                let buf = null;
+                try {
+                    buf = rfaArchive.readRfaFileBytes(payload.rfaPath, payload.rfaMember);
+                } catch (_e) {
+                    return null;
+                }
+                if (buf && buf.length > 0) {
                     rfaBinaryCache.set(key, { stamp, buf });
                     if (rfaBinaryCache.size > MAX_BINARY_CACHE) {
                         const oldest = rfaBinaryCache.keys().next().value;
@@ -9909,16 +9899,18 @@ function createVfsController(vscode, context) {
                 } catch (_e) { /* ignore */ }
 
                 for (const rfaPath of gameRfas) {
-                    const args = [];
-                    if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-                    if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-                    args.push("rfa-read-batch", rfaPath, "--prefix", "bf1942/game/", "--ext", ".con");
-                    const res = await execTool(args);
-                    let payload = null;
-                    try { payload = JSON.parse(res.stdout); } catch (_e) { payload = null; }
-                    if (!payload || payload.ok === false || !payload.files) continue;
+                    let filesMap = null;
+                    try {
+                        filesMap = rfaArchive.readRfaFilesFiltered(rfaPath, {
+                            prefix: "bf1942/game/",
+                            extensions: [".con"]
+                        });
+                    } catch (_e) {
+                        filesMap = null;
+                    }
+                    if (!filesMap) continue;
                     const layer = m.toLowerCase() === "bf1942" ? "BF1942" : `MOD:${m}`;
-                    for (const [relPath, text] of Object.entries(payload.files)) {
+                    for (const [relPath, text] of Object.entries(filesMap)) {
                         const cleanRel = String(relPath).replace(/\\/g, "/").replace(/^\/+/, "");
                         fileMap.set(cleanRel.toLowerCase(), {
                             relPath: cleanRel,
@@ -11151,6 +11143,7 @@ function createVfsController(vscode, context) {
             return cfg.gameInstallPath ? listLevelsInModFast(cfg.gameInstallPath, modFolder) : [];
         },
         invalidateAfterPack: () => {
+            rfaArchive.invalidateRfaCache();
             state.rfaContentCache.clear();
             state.symbolsMemoryCache.clear();
             state.symbolsKey = "";

@@ -225,8 +225,8 @@ class TestBf42DocUnit(unittest.TestCase):
 class TestBf42DocVanillaCorpus(unittest.TestCase):
     """Optional cross-check against real vanilla BF1942 `.rfa` scripts.
 
-    Uses `local-paths.json` (gitignored). Skips cleanly when local game files
-    or `refractor_flat_archive` are not configured on this machine.
+    Uses `local-paths.json` (gitignored) and the built-in pure-JS RFA engine via `RfaBridge`.
+    Skips cleanly when local game files are not configured on this machine.
     """
 
     # Audited vanilla DICE script leftovers in shipped `bf1942/Archives/objects*.rfa`
@@ -300,22 +300,22 @@ class TestBf42DocVanillaCorpus(unittest.TestCase):
         if not paths:
             self.skipTest("local-paths.json not present; skipping local RFA corpus check")
 
-        extract_dir = paths.get("BF1942-Extraction-Readout-Scripts")
         game_dir = paths.get("BF1942-Game-Install")
-        if not extract_dir or not game_dir:
-            self.skipTest("Local RFA extractor or game install path not configured")
+        if not game_dir:
+            self.skipTest("Local game install path not configured")
 
-        if extract_dir not in sys.path:
-            sys.path.insert(0, extract_dir)
+        from Scripts.tools import rfa_bridge
+
+        bridge = rfa_bridge.RfaBridge()
         try:
-            from refractor_flat_archive import RefractorFlatArchive  # type: ignore
-        except Exception as exc:
-            self.skipTest(f"refractor_flat_archive unavailable ({exc}); skipping RFA check")
+            bridge.probe()
+        except rfa_bridge.RfaBridgeError as exc:
+            self.skipTest(f"RFA bridge unavailable ({exc.message}); skipping RFA check")
 
         archives_dir = Path(game_dir) / "Mods" / "bf1942" / "Archives"
-        rfa_files = sorted(
-            p for p in archives_dir.glob("objects*.rfa") if p.is_file()
-        )
+        rfa_files = rfa_bridge.sort_rfa_paths(
+            [p for p in archives_dir.iterdir() if p.is_file() and p.name.lower().startswith("objects") and p.suffix.lower() == ".rfa"]
+        ) if archives_dir.is_dir() else []
         if not rfa_files:
             self.skipTest(f"No vanilla objects*.rfa found in {archives_dir}")
 
@@ -349,12 +349,14 @@ class TestBf42DocVanillaCorpus(unittest.TestCase):
         )
 
         for rfa_path in rfa_files:
-            rfa = RefractorFlatArchive(str(rfa_path))
-            for entry in rfa.file_list:
-                entry_path = entry.path
-                if not entry_path.lower().endswith(".con"):
+            entries = bridge.list_entries(rfa_path)
+            con_paths = [e["path"] for e in entries if e["path"].lower().endswith(".con")]
+            batch_texts = bridge.read_files_batch(rfa_path, con_paths)
+            for entry_path in con_paths:
+                norm_key = entry_path.replace("\\", "/").lstrip("/").lower()
+                text = batch_texts.get(norm_key, "")
+                if not text:
                     continue
-                text = rfa.extract_file(entry_path, as_string=True)
                 con_texts.append((f"{rfa_path.name}:{entry_path}", text))
                 in_rem = False
                 for raw in text.splitlines():

@@ -5,6 +5,8 @@ const path = require("path");
 const backupMgr = require("./backup_manager");
 const opLog = require("./operation_log");
 const levelDiffPanel = require("./level_diff_panel");
+const rfaArchive = require("./rfa_archive");
+const xmlCompiler = require("./bf42_xml_compiler");
 const { detectUnpackedModRoot, detectModFromRfaPath } = require("./vfs_integration");
 
 /**
@@ -609,15 +611,29 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         const packPayload = await vscode.window.withProgress(
             { location: vscode.ProgressLocation.Notification, title: `BF1942: Packing '${levelName}.rfa' (${vfsPrefix}/)...` },
             async () => {
-                const args = [];
-                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-                args.push("rfa-pack", levelDir, "--output", destChoice.destPath, "--prefix", vfsPrefix, "--json");
-                const res = await vfsCtrl.execTool(args);
                 try {
-                    return JSON.parse(res.stdout);
-                } catch (_err) {
-                    return { ok: false, error: (res.stderr || res.stdout || "Pack failed").trim() };
+                    const { packed: filePairs, skipped: skippedJunk } = rfaArchive.collectPackableFiles(levelDir, vfsPrefix);
+                    if (filePairs.length === 0) {
+                        return {
+                            ok: false,
+                            code: "NOTHING_TO_PACK",
+                            error: "No packable files found in level directory."
+                        };
+                    }
+                    const packRes = rfaArchive.packRfaFiles(destChoice.destPath, filePairs, { compressed: true });
+                    return {
+                        ok: true,
+                        dest_path: packRes.dest_path,
+                        vfs_prefix: vfsPrefix.replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""),
+                        file_count: packRes.file_count,
+                        size: packRes.size,
+                        compressed: true,
+                        skipped_junk_count: skippedJunk.length,
+                        skipped_junk: skippedJunk.slice(0, 30),
+                        files: filePairs.map((p) => p[0])
+                    };
+                } catch (err) {
+                    return { ok: false, error: (err && err.message) ? err.message : "Pack failed" };
                 }
             }
         );
@@ -898,26 +914,20 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         });
     }
 
-    async function runRfaDiff(cfg, sourceDir, vfsPrefix, baseRfas) {
+    async function runRfaDiff(_cfg, sourceDir, vfsPrefix, baseRfas) {
         return vscode.window.withProgress(
             { location: vscode.ProgressLocation.Notification, title: `BF1942: Computing SHA-256 diff against ${baseRfas.length} archive(s)...` },
             async () => {
-                const args = [];
-                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-                args.push("rfa-diff", sourceDir, "--prefix", vfsPrefix, "--json");
-                for (const b of baseRfas) args.push("--base-rfa", b);
-                const res = await vfsCtrl.execTool(args);
                 try {
-                    return JSON.parse(res.stdout);
-                } catch (_err) {
-                    return { ok: false, error: (res.stderr || res.stdout || "Diff failed").trim() };
+                    return rfaArchive.diffDirAgainstRfas(sourceDir, vfsPrefix, baseRfas);
+                } catch (err) {
+                    return { ok: false, error: (err && err.message) ? err.message : "Diff failed" };
                 }
             }
         );
     }
 
-    async function executeDeltaPatchPack({ cfg, sourceDir, modName, vfsPrefix, baseRfas, gameSubdirParts, suggestedName, curModRoot }) {
+    async function executeDeltaPatchPack({ sourceDir, modName, vfsPrefix, baseRfas, gameSubdirParts, suggestedName, curModRoot }) {
         const projectRoot = resolveProjectRoot(vscode, sourceDir, curModRoot);
         const destChoice = await pickPackDestination({
             suggestedFilename: suggestedName,
@@ -936,16 +946,38 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         const packPayload = await vscode.window.withProgress(
             { location: vscode.ProgressLocation.Notification, title: `BF1942: Packing delta patch '${path.basename(destChoice.destPath)}'...` },
             async () => {
-                const args = [];
-                if (cfg.readoutScriptsPath) args.push("--readout-dir", cfg.readoutScriptsPath);
-                if (cfg.pythonPath) args.push("--rfa-python", cfg.pythonPath);
-                args.push("rfa-pack", sourceDir, "--output", destChoice.destPath, "--prefix", vfsPrefix, "--json");
-                for (const b of baseRfas) args.push("--base-rfa", b);
-                const res = await vfsCtrl.execTool(args);
                 try {
-                    return JSON.parse(res.stdout);
-                } catch (_err) {
-                    return { ok: false, error: (res.stderr || res.stdout || "Pack failed").trim() };
+                    const diffSummary = rfaArchive.diffDirAgainstRfas(sourceDir, vfsPrefix, baseRfas);
+                    const filePairs = [...diffSummary.added, ...diffSummary.modified]
+                        .map((item) => [item.internal_path, item.disk_path]);
+                    if (filePairs.length === 0) {
+                        return {
+                            ok: false,
+                            code: "NOTHING_TO_PACK",
+                            error: "No changed or added files found to write into delta patch .rfa.",
+                            diff: diffSummary
+                        };
+                    }
+                    const packRes = rfaArchive.packRfaFiles(destChoice.destPath, filePairs, { compressed: true });
+                    return {
+                        ok: true,
+                        dest_path: packRes.dest_path,
+                        vfs_prefix: String(vfsPrefix || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""),
+                        file_count: packRes.file_count,
+                        size: packRes.size,
+                        compressed: true,
+                        skipped_junk_count: diffSummary.skipped_junk.length,
+                        skipped_junk: diffSummary.skipped_junk.slice(0, 30),
+                        files: filePairs.map((p) => p[0]),
+                        diff: {
+                            added: diffSummary.added.length,
+                            modified: diffSummary.modified.length,
+                            unchanged: diffSummary.unchanged_count,
+                            missing_from_disk: diffSummary.missing_from_disk_count
+                        }
+                    };
+                } catch (err) {
+                    return { ok: false, error: (err && err.message) ? err.message : "Pack failed" };
                 }
             }
         );
@@ -1549,30 +1581,26 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         if (!modePick) return;
 
         const logFilePath = await ensureLogPathForOp(modRoot);
-        const args = vfsCtrl.buildCliArgs(cfg, null, null);
-        args.push("mod-compile-xml", modRoot);
-        if (modePick.compileAll) args.push("--all");
-        args.push("--json");
 
-        const result = await vscode.window.withProgress(
+        const payload = await vscode.window.withProgress(
             {
                 location: vscode.ProgressLocation.Notification,
                 title: "BF1942: Compiling Lexicon & Menu XMLs...",
                 cancellable: false
             },
-            async () => vfsCtrl.execTool(args)
+            async () => {
+                try {
+                    return xmlCompiler.compileModXmls(modRoot, {
+                        onlyChanged: !modePick.compileAll
+                    });
+                } catch (err) {
+                    return { ok: false, error: (err && err.message) ? err.message : "XML compilation failed." };
+                }
+            }
         );
 
-        let payload = null;
-        try {
-            payload = JSON.parse(result.stdout);
-        } catch (_err) {
-            payload = null;
-        }
-
         if (!payload) {
-            const errMsg = (result.stderr || result.stdout || "XML compilation failed.").trim();
-            vscode.window.showErrorMessage(`BF1942 Compile XML failed: ${errMsg}`);
+            vscode.window.showErrorMessage("BF1942 Compile XML failed: Unknown error.");
             return;
         }
 
@@ -1630,26 +1658,24 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         if (!modRoot) return;
 
         // Dry-run plan to discover archives, levels, hybrid RFAs, and XMLs
-        const planArgs = vfsCtrl.buildCliArgs(cfg, null, null);
-        planArgs.push("mod-pack", modRoot, "--plan", "--json");
-        const planRes = await vscode.window.withProgress(
+        const plan = await vscode.window.withProgress(
             {
                 location: vscode.ProgressLocation.Notification,
                 title: "BF1942: Scanning unpacked mod structure...",
                 cancellable: false
             },
-            async () => vfsCtrl.execTool(planArgs)
+            async () => {
+                try {
+                    return rfaArchive.planModPack(modRoot);
+                } catch (err) {
+                    return { ok: false, error: (err && err.message) ? err.message : "Unknown error" };
+                }
+            }
         );
 
-        let plan = null;
-        try {
-            plan = JSON.parse(planRes.stdout);
-        } catch (_err) {
-            plan = null;
-        }
         if (!plan || !plan.ok) {
             vscode.window.showErrorMessage(
-                `BF1942 Pack Mod failed to scan '${modRoot}': ${(plan && plan.error) || (planRes.stderr || planRes.stdout || "Unknown error").trim()}`
+                `BF1942 Pack Mod failed to scan '${modRoot}': ${(plan && plan.error) || "Unknown error"}`
             );
             return;
         }
@@ -1846,37 +1872,36 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
 
         const logFilePath = await ensureLogPathForOp(modRoot);
 
-        // Step 6: Execute mod-pack
-        const packArgs = vfsCtrl.buildCliArgs(cfg, null, null);
-        packArgs.push("mod-pack", modRoot, "-o", destModDir, "--mod-name", modName);
-        if (!includeLevels) packArgs.push("--no-levels");
-        if (!copyManifest) packArgs.push("--no-manifest");
-        if (!copyHybridRfas) packArgs.push("--no-hybrid-rfas");
-        if (skipXml) packArgs.push("--skip-xml");
-        if (forceXml) packArgs.push("--force-xml");
-        for (const k of onlyKeys) {
-            packArgs.push("--only", k);
-        }
-        packArgs.push("--json");
-
-        const packRes = await vscode.window.withProgress(
+        // Step 6: Execute mod-pack in-process via pure-JS RFA & XML engine
+        const payload = await vscode.window.withProgress(
             {
                 location: vscode.ProgressLocation.Notification,
                 title: `BF1942: Packing mod '${modName}' (${selectedArchives.length} archive(s))...`,
                 cancellable: false
             },
-            async () => vfsCtrl.execTool(packArgs)
+            async () => {
+                try {
+                    return rfaArchive.packModRelease({
+                        modRoot,
+                        destModDir,
+                        modName,
+                        onlyKeys: onlyKeys.length > 0 ? onlyKeys : null,
+                        includeLevels,
+                        copyManifest,
+                        copyHybridRfas,
+                        compileXml: !skipXml,
+                        onlyChangedXml: !forceXml,
+                        compressed: true,
+                        compileModXmlFn: xmlCompiler.compileModXmls
+                    });
+                } catch (err) {
+                    return { ok: false, error: (err && err.message) ? err.message : "Mod packing failed." };
+                }
+            }
         );
 
-        let payload = null;
-        try {
-            payload = JSON.parse(packRes.stdout);
-        } catch (_err) {
-            payload = null;
-        }
-
         if (!payload || !payload.ok) {
-            const errMsg = (payload && payload.error) || (packRes.stderr || packRes.stdout || "Mod packing failed.").trim();
+            const errMsg = (payload && payload.error) || "Mod packing failed.";
             opLog.appendOperationEntry(logFilePath, {
                 op: "Pack Mod",
                 mod: modName,
