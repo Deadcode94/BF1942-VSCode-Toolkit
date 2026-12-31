@@ -2,8 +2,8 @@
 
 Clean-room, MIT-licensed VS Code extension and deterministic modding toolkit for **Battlefield 1942 (Refractor 1)**.
 
-- **Tier 1 (Zero Dependencies):** Works immediately with no Python or external tools — syntax highlighting, offline retail-verified docs, strict per-type autocomplete, `Ctrl+.` quick fixes, color pickers, scaffolding wizards, and loose media/3D previews.
-- **Tier 2/3 (Optional `.rfa` VFS & Tooling):** Adds layered `.rfa` + `_00x.rfa` VFS browsing, Mod Browser sidebar, full 3D Vehicle/Entity Assembly Studio, Material & Damage Matrix, LZO packing & SHA-256 delta patching, `BF1942_r.exe` debug runner, and mod/level auditing.
+- **100% Self-Contained (Zero External Dependencies):** No Python, no `python-lzo` / Conda, and no external repositories or npm packages required — `.rfa` v1.0/v1.1 + LZO1X-1 reading/packing, `lexiconAll.dat` + `MemeFile 2.0` XML compilation, 5-layer VFS indexing, and deterministic script/mod validation all run natively inside VS Code's built-in Node.js runtime (`worker_threads`).
+- **Full Modding Studio & `.rfa` VFS:** Layered `.rfa` + `_00x.rfa` VFS browsing, Mod Browser sidebar, Unified 3D Vehicle/Entity Assembly Studio, 2D Level Tactical Map & `.raw` Terrain Viewer, Material & Damage Matrix, SHA-256 delta patching, `BF1942_r.exe` debug runner, and full mod/level auditing.
 
 ---
 
@@ -44,7 +44,7 @@ Clean-room, MIT-licensed VS Code extension and deterministic modding toolkit for
 
 ## Diagnostics & Error Detection
 
-All checks run deterministically via `Scripts/tools/bf42_tool.py` (on save, on demand, or mod-wide audit). Codes marked **⚡** include `Ctrl+.` Quick Fixes.
+All checks run deterministically in a background Node.js `worker_threads` worker (`src/validator/`, CLI: `Scripts/tools/bf42_tool.js`) on save, on demand, or during mod-wide audits. Codes marked **⚡** include `Ctrl+.` Quick Fixes.
 
 ### `.con` Syntax, Engine & Anti-Poisoning
 | Code | Sev | Detects |
@@ -111,32 +111,27 @@ All checks run deterministically via `Scripts/tools/bf42_tool.py` (on save, on d
 
 ## Requirements & Setup
 
-### Tier 1 (Default)
-- **VS Code `^1.85.0`** — no external dependencies required.
-
-### Tier 2/3 (Optional `.rfa` VFS, Diagnostics, Packing & Auditing)
-1. **Battlefield 1942 install directory** (`Mods/bf1942/Archives/*.rfa`).
-2. **External `BF1942-Extraction-Readout-Scripts`** (kept external so this repo remains clean-room MIT):
-   ```powershell
-   git clone https://github.com/ahrkylien/BF1942-Extraction-Readout-Scripts
-   ```
-3. **Python 3.10–3.12 with `python-lzo`** *(verified on Python 3.11 + `python-lzo 1.15`; on Windows use Conda/Miniforge)*:
-   ```powershell
-   conda create -n lzo_env python=3.11 -c conda-forge
-   conda activate lzo_env
-   conda install -c conda-forge python-lzo
-   ```
-4. Run `Ctrl+Shift+P` → **`BF1942: Settings: Configure Paths & RFA Engine...`** and click **Test RFA Engine**.
+- **VS Code `^1.85.0`** — **zero external dependencies required** (no Python, no `python-lzo`, no Conda, and no external repositories).
+- **Optional — Battlefield 1942 install directory** (`Mods/bf1942/Archives/*.rfa`) or an unpacked mod workspace:
+  1. Run `Ctrl+Shift+P` → **`BF1942: Settings: Configure Paths & RFA Engine...`** (or click **Settings** in the BF1942 sidebar Quick Actions bar).
+  2. Browse to your `Battlefield 1942` folder and click **Test Built-in Engine**.
 
 ---
 
 ## Development, Testing & Packaging
 
 ```powershell
-npm test           # Lint (JS/JSON/Python) + native Node tests + Python unittest suite
-npm run lint       # Fast syntax check across all JS, JSON, and Python files
-npm run test:js    # Fast native Node unit tests only
+npm test           # Pure-Node JS/JSON lint + full native node --test suite (zero Python required)
+npm run lint       # Fast syntax check across all JS and JSON files
+npm run test:smoke # Extension activation & package.json manifest parity smoke test
 npm run package    # Build local builds/bf1942-toolkit-*.vsix
+```
+
+Standalone pure-Node CLIs (zero external packages):
+
+```powershell
+node Scripts/tools/bf42_doc.js doc setTorque
+node Scripts/tools/bf42_tool.js --game-dir "C:/Games/EA Games/Battlefield 1942" audit-mod --mode all --json
 ```
 
 Install the `.vsix` via `Ctrl+Shift+P` → **Extensions: Install from VSIX...**, then run **Developer: Reload Window**.
@@ -145,11 +140,11 @@ Install the `.vsix` via `Ctrl+Shift+P` → **Extensions: Install from VSIX...**,
 
 ## Project Layout
 
-- `package.json`, `src/` — VS Code extension (`extension.js`, `vfs_integration.js`, `mod_explorer.js`, `viewer_3d.js`, `mesh_preview.js`, `entity_assembler_preview.js`, `material_matrix.js`, `symbols_browser.js`, `rfa_inspector.js`, `rfa_packer.js`, `media_preview.js`, `asset_decoder.js`, `sm_parser.js`, `scaffold.js`, `quick_fixes.js`, `debug_runner.js`, `config_panel.js`, `audit_report.js`, `level_diff_panel.js`, `backup_manager.js`, `operation_log.js`).
+- `package.json`, `src/` — VS Code extension (`extension.js`, `vfs_integration.js`, `rfa_archive.js`, `bf42_xml_compiler.js`, `validator/*.js`, `mod_explorer.js`, `sidebar_toolbar.js`, `viewer_3d.js`, `mesh_preview.js`, `entity_assembler_preview.js`, `level_map_viewer.js`, `material_matrix.js`, `symbols_browser.js`, `usages_panel.js`, `rfa_inspector.js`, `rfa_packer.js`, `media_preview.js`, `asset_decoder.js`, `sm_parser.js`, `scaffold.js`, `quick_fixes.js`, `debug_runner.js`, `config_panel.js`, `audit_report.js`, `audit_snapshot.js`, `level_diff_panel.js`, `backup_manager.js`, `operation_log.js`).
 - `syntaxes/`, `language-configs/`, `snippets/` — Clean-room TextMate grammars, folding/comment configs, and snippets.
-- `data/mdt-docs.json`, `reference/constants.txt` — Offline MDT + retail `BF1942.exe`/`BF1942_r.exe` command docs (`2,436` commands), type matrices, and engine constants.
-- `Scripts/tools/` — Deterministic Python CLI (`bf42_tool.py`, `rfa_bridge.py`, `bf42_doc.py`), binary command extractor, and doc builder.
-- `tests/` — Unified test runner (`tests/run_all.js`), native Node JS suites (`tests/js/`), and Python unit/integration/provenance suites (`tests/test_*.py`).
+- `data/mdt-docs.json`, `data/ssc-docs.json`, `reference/constants.txt` — Offline MDT + retail `BF1942.exe`/`BF1942_r.exe` command docs (`2,436` commands), type matrices, `.ssc` schema, and engine constants.
+- `Scripts/tools/` — Standalone pure-Node CLIs (`bf42_tool.js`, `bf42_doc.js`) plus offline build/reference utilities.
+- `tests/` — Zero-dependency pure-Node test runner (`tests/run_all.js`) and native `node:test` suites (`tests/js/*.test.js`).
 - `docs/` — Roadmap (`docs/PROJECT_CONTEXT.md`) and provenance-tagged BF1942 knowledge base (`docs/knowledge/`).
 
 ## License

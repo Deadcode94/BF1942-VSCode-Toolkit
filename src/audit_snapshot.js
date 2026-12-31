@@ -205,8 +205,12 @@ function diffModFingerprints(savedFp, currentFp, maxSamples = 20) {
 }
 
 const VALIDATOR_RULE_FILES = [
-    "Scripts/tools/bf42_tool.py",
-    "Scripts/tools/rfa_bridge.py",
+    "src/validator/reference_data.js",
+    "src/validator/con_ir.js",
+    "src/validator/vfs_index.js",
+    "src/validator/analyzer.js",
+    "src/validator/auditor.js",
+    "src/rfa_archive.js",
     "data/mdt-docs.json",
     "data/ssc-docs.json",
     "reference/constants.txt"

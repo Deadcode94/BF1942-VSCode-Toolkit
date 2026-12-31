@@ -279,7 +279,7 @@ function buildConfigPanelHtml(nonce) {
             <div class="subtitle" id="envSummary">Loading status...</div>
         </div>
         <div class="header-actions">
-            <button class="primary" data-action="testEngine">Test RFA Engine</button>
+            <button class="primary" data-action="testEngine">Test Built-in Engine</button>
             <button data-action="clearCache">Clear VFS Cache</button>
             <button data-action="openRawSettings">Open VS Code Settings</button>
         </div>
@@ -330,19 +330,16 @@ function buildConfigPanelHtml(nonce) {
         <div class="row">
             <div class="label-col">
                 <div class="label-title">
-                    <span>Python Executable (Validator)</span>
-                    <span id="badgePython" class="badge badge-info"><span class="dot"></span><span>System PATH</span></span>
+                    <span>Script Validator, Auditor &amp; Symbol Engine</span>
+                    <span id="badgePython" class="badge badge-ok"><span class="dot"></span><span>Built-in</span></span>
                 </div>
-                <div class="label-desc">Standard Python 3 interpreter for script validation &amp; auditing (no extra packages required)</div>
+                <div class="label-desc">Pure-JS background worker thread validating <code>.con</code>, <code>.inc</code>, <code>.ssc</code>, <code>.rs</code>, <code>.rcm</code>, <code>.sm</code> &amp; <code>.wav</code></div>
             </div>
             <div class="value-col">
-                <div id="valPython" class="path-box">python</div>
-                <div id="notePython" class="meta-note"></div>
+                <div id="valPython" class="path-box">Built-in Pure-JS Worker Thread (Zero External Dependencies)</div>
+                <div id="notePython" class="meta-note">No Python installation or external packages required</div>
             </div>
-            <div class="actions-col">
-                <button class="primary" data-action="browsePython">Browse...</button>
-                <button data-action="clearPython" id="btnClearPython">Reset</button>
-            </div>
+            <div class="actions-col"></div>
         </div>
     </section>
 
@@ -528,19 +525,10 @@ function buildConfigPanelHtml(nonce) {
         setPathBox(document.getElementById("valReadout"), "Built-in Pure-JS Runtime (.rfa v1.0/v1.1 + LZO1X-1 + Lexicon/Meme XML)", "");
         document.getElementById("noteReadout").textContent = "Zero external dependencies — no python-lzo, Conda, or external scripts needed";
 
-        // Python
-        if (s.pythonExplicit && s.pythonExists) {
-            setBadge(document.getElementById("badgePython"), "ok", "Configured");
-            document.getElementById("notePython").textContent = s.pythonSource === "local-paths" ? "Loaded from local-paths.json" : "Custom interpreter configured";
-        } else if (s.pythonExplicit && !s.pythonExists) {
-            setBadge(document.getElementById("badgePython"), "err", "Not Found");
-            document.getElementById("notePython").textContent = "Configured python executable was not found on disk";
-        } else {
-            setBadge(document.getElementById("badgePython"), "info", "System PATH");
-            document.getElementById("notePython").textContent = "Using default 'python' from PATH (standard library only — no python-lzo needed)";
-        }
-        setPathBox(document.getElementById("valPython"), s.pythonPath || "python", "python (system PATH)");
-        document.getElementById("btnClearPython").disabled = !s.pythonSettingExplicit;
+        // Built-in Pure-JS Validator Worker
+        setBadge(document.getElementById("badgePython"), "ok", "Built-in");
+        setPathBox(document.getElementById("valPython"), "Built-in Pure-JS Worker Thread (.con / .inc / .ssc / .rs / .rcm / .sm / .wav)", "");
+        document.getElementById("notePython").textContent = "Zero external dependencies — no Python installation or external packages needed";
 
         // Backups
         const bMode = s.backupsMode || "ask";
@@ -707,7 +695,7 @@ function createConfigPanelController(vscode, context, handlers) {
                 } else if (msg.type === "clearPython") {
                     await handlers.clearSetting("pythonPath");
                 } else if (msg.type === "testEngine") {
-                    lastProbeState = { tone: "busy", text: "Testing built-in RFA/LZO1X-1 engine, Python validator, and game install path..." };
+                    lastProbeState = { tone: "busy", text: "Testing built-in Pure-JS RFA/LZO1X-1 engine, validator worker, and game install path..." };
                     pushState();
                     const res = await handlers.testEngine();
                     lastProbeState = {

@@ -28,7 +28,7 @@
     "scripts": {
         "lint": "node tests/run_all.js --lint-only",
         "test:smoke": "node --test tests/js/activation_smoke.test.js",
-        "test:js": "node --test tests/js/*.test.js",
+        "test:js": "node tests/run_all.js --js-only",
         "test:py": "node tests/run_all.js --py-only",
         "test": "node tests/run_all.js",
         "package": "npm run lint && npm run test:smoke && node -e \"require('fs').mkdirSync('builds',{recursive:true})\" && npx --yes @vscode/vsce package --allow-missing-repository --no-dependencies --out builds/"
@@ -1075,7 +1075,7 @@
                 "bf1942.pythonPath": {
                     "type": "string",
                     "default": "",
-                    "description": "Python 3 executable path for script validation and mod auditing (standard library only — no python-lzo or external packages required). Leave blank to use 'python' from PATH."
+                    "description": "Legacy/Optional: No longer required. Script validation, symbol indexing, and mod/level auditing now run natively in a built-in pure-JS worker thread."
                 },
                 "bf1942.backupsMode": {
                     "type": "string",

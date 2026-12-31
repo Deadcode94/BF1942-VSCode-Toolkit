@@ -1,6 +1,6 @@
 "use strict";
 
-const cp = require("child_process");
+const { Worker } = require("worker_threads");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -2998,7 +2998,7 @@ function createVfsController(vscode, context) {
     const memCacheLimits = computeMemoryCacheLimits(os.totalmem());
     const modFilesChangeEmitter = new vscode.EventEmitter();
     const auditDiagnosticsChangeEmitter = new vscode.EventEmitter();
-    const toolPath = path.join(context.extensionPath, "Scripts", "tools", "bf42_tool.py");
+    const validatorWorkerPath = path.join(context.extensionPath, "src", "validator", "worker.js");
     const localFallback = loadLocalPathsFallback(context.extensionPath);
     let packerHooks = null;
     const referenceDumpRootNorm = localFallback["bf-dev"]
@@ -3707,31 +3707,95 @@ function createVfsController(vscode, context) {
         statusBarItem.show();
     }
 
-    function killProcessTree(child) {
-        if (!child) return;
-        const pid = child.pid;
-        if (process.platform === "win32" && pid) {
-            try {
-                cp.spawn("taskkill", ["/T", "/F", "/PID", String(pid)], { windowsHide: true, stdio: "ignore" }).unref();
-            } catch (_e) { /* ignore */ }
+    let warmValidatorWorker = null;
+    let warmWorkerBusy = false;
+    let workerReqSeq = 0;
+    const liveOneShotWorkers = new Set();
+
+    function terminateWarmValidatorWorker() {
+        const w = warmValidatorWorker;
+        warmValidatorWorker = null;
+        warmWorkerBusy = false;
+        if (w) {
+            w.on("error", () => {});
+            try { Promise.resolve(w.terminate()).catch(() => {}); } catch (_e) { /* ignore */ }
         }
-        try { child.kill(); } catch (_e) { /* ignore */ }
     }
 
-    function execTool(args, opts = {}) {
+    function disposeValidatorWorkers() {
+        if (typeof state.cancelActiveChild === "function") {
+            try { state.cancelActiveChild("Extension deactivated"); } catch (_e) { /* ignore */ }
+        }
+        terminateWarmValidatorWorker();
+        for (const w of Array.from(liveOneShotWorkers)) {
+            liveOneShotWorkers.delete(w);
+            w.on("error", () => {});
+            try { Promise.resolve(w.terminate()).catch(() => {}); } catch (_e) { /* ignore */ }
+        }
+    }
+
+    function runValidatorWorker(args, opts = {}) {
         return new Promise((resolve, reject) => {
-            if (!fs.existsSync(toolPath)) {
-                reject(new Error(`Bundled bf42_tool.py not found at ${toolPath}`));
+            if (!fs.existsSync(validatorWorkerPath)) {
+                reject(new Error(`Bundled pure-JS validator worker not found at ${validatorWorkerPath}`));
                 return;
             }
-            const cfg = getEffectiveConfig();
-            const fullArgs = [toolPath, ...args];
+
+            if (opts.trackChild && typeof state.cancelActiveChild === "function") {
+                try { state.cancelActiveChild("Superseded by newer check"); } catch (_e) { /* ignore */ }
+            }
+
+            const useDedicated = Boolean(opts.dedicated) || warmWorkerBusy;
+            let worker = null;
+            if (useDedicated) {
+                worker = new Worker(validatorWorkerPath);
+                liveOneShotWorkers.add(worker);
+            } else {
+                if (!warmValidatorWorker) {
+                    const w = new Worker(validatorWorkerPath);
+                    w.on("error", () => {
+                        if (warmValidatorWorker === w && !warmWorkerBusy) warmValidatorWorker = null;
+                    });
+                    w.on("exit", () => {
+                        if (warmValidatorWorker === w && !warmWorkerBusy) warmValidatorWorker = null;
+                    });
+                    w.unref();
+                    warmValidatorWorker = w;
+                }
+                worker = warmValidatorWorker;
+                warmWorkerBusy = true;
+                try { worker.ref(); } catch (_e) { /* ignore */ }
+            }
+
+            const reqId = ++workerReqSeq;
             let settled = false;
             let cancelDisp = null;
             let timeoutHandle = null;
-            let child = null;
 
-            const cleanup = () => {
+            const detachListeners = () => {
+                if (!worker) return;
+                worker.off("message", onMessage);
+                worker.off("error", onError);
+                worker.off("exit", onExit);
+            };
+
+            const releaseWorker = (terminateIt) => {
+                detachListeners();
+                if (useDedicated) {
+                    liveOneShotWorkers.delete(worker);
+                    worker.on("error", () => {});
+                    try { Promise.resolve(worker.terminate()).catch(() => {}); } catch (_e) { /* ignore */ }
+                } else if (worker === warmValidatorWorker) {
+                    if (terminateIt) {
+                        terminateWarmValidatorWorker();
+                    } else {
+                        warmWorkerBusy = false;
+                        try { worker.unref(); } catch (_e) { /* ignore */ }
+                    }
+                }
+            };
+
+            const cleanup = (terminateIt) => {
                 if (cancelDisp) {
                     try { cancelDisp.dispose(); } catch (_e) { /* ignore */ }
                     cancelDisp = null;
@@ -3740,46 +3804,84 @@ function createVfsController(vscode, context) {
                     clearTimeout(timeoutHandle);
                     timeoutHandle = null;
                 }
-                if (opts.trackChild && state.activeChild === child) {
+                if (opts.trackChild && state.activeChild === worker) {
                     state.activeChild = null;
                     state.cancelActiveChild = null;
                 }
+                releaseWorker(terminateIt);
             };
 
-            const finish = (result) => {
+            const finish = (result, terminateIt = false) => {
                 if (settled) return;
                 settled = true;
-                cleanup();
+                cleanup(terminateIt);
                 resolve(result);
             };
 
-            const childEnv = Object.assign({}, process.env, { BF1942_NODE_EXE: process.execPath });
-            child = cp.execFile(
-                cfg.pythonPath,
-                fullArgs,
-                { maxBuffer: MAX_BUFFER_BYTES, windowsHide: true, env: childEnv },
-                (err, stdout, stderr) => {
-                    // bf42_tool.py returns exit code 1 when diagnostics include ERRORs (valid JSON on stdout)
-                    const exitCode = err && typeof err.code === "number" ? err.code : (err ? -1 : 0);
-                    finish({
-                        exitCode,
-                        stdout: stdout || "",
-                        stderr: stderr || "",
-                        err,
-                        cancelled: Boolean(opts.token && opts.token.isCancellationRequested)
-                    });
+            const onMessage = (msg) => {
+                if (!msg || msg.id !== reqId) return;
+                if (msg.type === "progress") {
+                    if (typeof opts.onProgress === "function") {
+                        try { opts.onProgress(String(msg.line || "")); } catch (_e) { /* ignore */ }
+                    }
+                    return;
                 }
-            );
+                if (msg.type === "result") {
+                    finish({
+                        exitCode: typeof msg.exitCode === "number" ? msg.exitCode : 0,
+                        stdout: msg.stdout || "",
+                        stderr: msg.stderr || "",
+                        err: null,
+                        cancelled: Boolean(opts.token && opts.token.isCancellationRequested)
+                    }, false);
+                    return;
+                }
+                if (msg.type === "error") {
+                    const errObj = new Error(msg.error || "Validator worker error");
+                    finish({
+                        exitCode: -1,
+                        stdout: "",
+                        stderr: msg.stack || msg.error || "Validator worker error",
+                        err: errObj,
+                        cancelled: false
+                    }, false);
+                }
+            };
 
-            const abortThisChild = (reason) => {
-                killProcessTree(child);
+            const onError = (err) => {
+                finish({
+                    exitCode: -1,
+                    stdout: "",
+                    stderr: (err && err.message) || String(err),
+                    err,
+                    cancelled: false
+                }, true);
+            };
+
+            const onExit = (code) => {
+                if (!settled) {
+                    finish({
+                        exitCode: typeof code === "number" ? code : -1,
+                        stdout: "",
+                        stderr: `Validator worker exited unexpectedly (code ${code})`,
+                        err: new Error(`Validator worker exited unexpectedly (code ${code})`),
+                        cancelled: Boolean(opts.token && opts.token.isCancellationRequested)
+                    }, true);
+                }
+            };
+
+            worker.on("message", onMessage);
+            worker.on("error", onError);
+            worker.on("exit", onExit);
+
+            const abortThisJob = (reason) => {
                 finish({
                     exitCode: -1,
                     stdout: "",
                     stderr: reason || "",
                     err: null,
                     cancelled: true
-                });
+                }, true);
             };
 
             const timeoutMs = typeof opts.timeoutMs === "number" ? opts.timeoutMs : 90000;
@@ -3787,22 +3889,72 @@ function createVfsController(vscode, context) {
                 timeoutHandle = setTimeout(() => {
                     if (!settled) {
                         outputChannel.appendLine(`[BF1942] Command timed out after ${Math.round(timeoutMs / 1000)}s: ${args.join(" ")}`);
-                        abortThisChild(`Timed out after ${Math.round(timeoutMs / 1000)}s`);
+                        abortThisJob(`Timed out after ${Math.round(timeoutMs / 1000)}s`);
                     }
                 }, timeoutMs);
             }
 
-            if (opts.token && typeof opts.token.onCancellationRequested === "function") {
-                cancelDisp = opts.token.onCancellationRequested(() => abortThisChild("Cancelled by user"));
+            if (opts.token) {
+                if (opts.token.isCancellationRequested) {
+                    abortThisJob("Cancelled by user");
+                    return;
+                }
+                if (typeof opts.token.onCancellationRequested === "function") {
+                    cancelDisp = opts.token.onCancellationRequested(() => abortThisJob("Cancelled by user"));
+                }
             }
             if (opts.trackChild) {
-                if (typeof state.cancelActiveChild === "function") {
-                    try { state.cancelActiveChild("Superseded by newer check"); } catch (_e) { /* ignore */ }
-                } else if (state.activeChild) {
-                    killProcessTree(state.activeChild);
+                state.activeChild = worker;
+                state.cancelActiveChild = abortThisJob;
+            }
+
+            worker.postMessage({ id: reqId, args: Array.from(args, (a) => String(a)) });
+        });
+    }
+
+    function execTool(args, opts = {}) {
+        return runValidatorWorker(args, opts);
+    }
+
+    function runAuditWithProgress(auditArgs, progress, token) {
+        const isMultiPhase = auditArgs.includes("audit-mod") && auditArgs.includes("--include-levels");
+        let lastPct = 0;
+        let lastCur = 0;
+        let lastTot = 0;
+        let phase = 0;
+
+        return runValidatorWorker(auditArgs, {
+            dedicated: true,
+            timeoutMs: 0,
+            token,
+            onProgress: (ln) => {
+                const pm = /^PROGRESS\s+(\d+)\/(\d+)\s+(.*)$/.exec(String(ln || "").trim());
+                if (!pm) return;
+                const cur = parseInt(pm[1], 10);
+                const tot = Math.max(1, parseInt(pm[2], 10));
+                if (isMultiPhase && phase === 0 && lastTot > 0 && (tot !== lastTot || cur < lastCur)) {
+                    phase = 1;
                 }
-                state.activeChild = child;
-                state.cancelActiveChild = abortThisChild;
+                lastCur = cur;
+                lastTot = tot;
+                let pct;
+                let phaseLabel = "";
+                if (isMultiPhase) {
+                    if (phase === 0) {
+                        pct = Math.min(25, Math.round((cur / tot) * 25));
+                        phaseLabel = "Mod scripts ";
+                    } else {
+                        pct = Math.min(100, 25 + Math.round((cur / tot) * 75));
+                        phaseLabel = "Levels ";
+                    }
+                } else {
+                    pct = Math.min(100, Math.round((cur / tot) * 100));
+                }
+                const inc = Math.max(0, pct - lastPct);
+                lastPct = pct;
+                if (progress && typeof progress.report === "function") {
+                    progress.report({ increment: inc, message: `${phaseLabel}(${cur}/${tot}) ${pm[3]}` });
+                }
             }
         });
     }
@@ -4989,7 +5141,7 @@ function createVfsController(vscode, context) {
                 clearBusyIfCurrent();
                 if (!silent) {
                     const pick = await vscode.window.showWarningMessage(
-                        `BF1942 checker could not run (${res.stderr ? res.stderr.trim().slice(0, 140) : "check Python / RFA setup"}).`,
+                        `BF1942 checker could not run (${res.stderr ? res.stderr.trim().slice(0, 140) : "check game path / VFS setup"}).`,
                         "Configure Paths",
                         "Show Output"
                     );
@@ -6981,22 +7133,22 @@ function createVfsController(vscode, context) {
                     ? listInstalledModsFast(cfg.gameInstallPath).length
                     : 0;
                 const res = await execTool(["probe-rfa", "--json"]);
-                let pyOk = false;
+                let workerOk = false;
                 try {
                     const data = JSON.parse(res.stdout);
-                    pyOk = Boolean(data && data.ok && data.ready);
+                    workerOk = Boolean(data && data.ok && data.ready);
                 } catch (_e) {
-                    pyOk = false;
+                    workerOk = false;
                 }
-                if (pyOk) {
+                if (workerOk) {
                     return {
                         ok: true,
-                        message: `Built-in Pure-JS RFA & LZO1X-1 Engine OK · Python Validator OK (${modCount} mod(s) detected in game folder).`
+                        message: `Built-in Pure-JS RFA & LZO1X-1 Engine OK · Pure-JS Validator Worker OK (${modCount} mod(s) detected in game folder).`
                     };
                 }
                 return {
-                    ok: true,
-                    message: `Built-in Pure-JS RFA & LZO1X-1 Engine OK (${modCount} mod(s) detected) · Note: Python ('${cfg.pythonPath}') not found for script validation.`
+                    ok: false,
+                    message: `Built-in RFA codec OK, but Validator Worker probe failed: ${res.stderr || "invalid response"}`
                 };
             },
             async setBackupsMode(mode) {
@@ -7115,6 +7267,7 @@ function createVfsController(vscode, context) {
     }
 
     async function clearCacheCommand() {
+        terminateWarmValidatorWorker();
         rfaArchive.invalidateRfaCache();
         state.rfaContentCache.clear();
         state.symbolsMemoryCache.clear();
@@ -7166,8 +7319,8 @@ function createVfsController(vscode, context) {
         });
         if (!kindPick) return;
 
-        if (!fs.existsSync(toolPath)) {
-            vscode.window.showErrorMessage(`Bundled bf42_tool.py not found at ${toolPath}`);
+        if (!fs.existsSync(validatorWorkerPath)) {
+            vscode.window.showErrorMessage(`Bundled pure-JS validator worker not found at ${validatorWorkerPath}`);
             return;
         }
 
@@ -7252,7 +7405,7 @@ function createVfsController(vscode, context) {
             });
             if (!modePick) return;
 
-            args = [toolPath, ...buildCommonCliArgs(cfg, chosenMod, chosenModRoot), "audit-mod", "--mode", modePick.mode, "--json"];
+            args = [...buildCommonCliArgs(cfg, chosenMod, chosenModRoot), "audit-mod", "--mode", modePick.mode, "--json"];
             if (includeLevels) {
                 args.push("--include-levels");
             }
@@ -7359,7 +7512,7 @@ function createVfsController(vscode, context) {
             });
             if (!modePick) return;
 
-            args = [toolPath, ...buildCommonCliArgs(cfg, chosenMod, chosenModRoot), "audit-levels", "--mode", modePick.mode, "--json"];
+            args = [...buildCommonCliArgs(cfg, chosenMod, chosenModRoot), "audit-levels", "--mode", modePick.mode, "--json"];
             if (unpackedLevelsDir) {
                 args.push("--levels-dir", unpackedLevelsDir);
             }
@@ -7448,94 +7601,13 @@ function createVfsController(vscode, context) {
             });
             if (!modePick) return;
 
-            args = [toolPath, ...buildCommonCliArgs(cfg, chosenMod, chosenModRoot)];
+            args = [...buildCommonCliArgs(cfg, chosenMod, chosenModRoot)];
             if (singleRfa) args.push("--level-rfa", singleRfa);
             else if (singleDir) args.push("--level", singleDir);
             args.push("audit-levels", "--mode", modePick.mode, "--json");
             autoApplySingleLevelSquigglies = true;
             const singleName = path.basename(singleRfa || singleDir || "level");
             progressTitle = `BF1942: Auditing '${singleName}' (${chosenMod})`;
-        }
-
-        function spawnAuditWithProgress(spawnArgs, progress, token) {
-            const isMultiPhase = spawnArgs.includes("audit-mod") && spawnArgs.includes("--include-levels");
-            return new Promise((resolve) => {
-                const childEnv = Object.assign({}, process.env, { BF1942_NODE_EXE: process.execPath });
-                const child = cp.spawn(cfg.pythonPath, spawnArgs, { windowsHide: true, env: childEnv });
-                let stdoutBuf = "";
-                let stderrBuf = "";
-                let errTail = "";
-                let lastPct = 0;
-                let lastCur = 0;
-                let lastTot = 0;
-                let phase = 0;
-                let settled = false;
-                let cancelDisp = null;
-
-                const finish = (res) => {
-                    if (settled) return;
-                    settled = true;
-                    if (cancelDisp) {
-                        try { cancelDisp.dispose(); } catch (_e) { /* ignore */ }
-                        cancelDisp = null;
-                    }
-                    resolve(res);
-                };
-
-                cancelDisp = token.onCancellationRequested(() => {
-                    killProcessTree(child);
-                    finish({ cancelled: true, exitCode: -1, stdout: "", stderr: "" });
-                });
-
-                child.stdout.on("data", (chunk) => {
-                    stdoutBuf += chunk.toString("utf8");
-                });
-
-                child.stderr.on("data", (chunk) => {
-                    const text = chunk.toString("utf8");
-                    stderrBuf += text;
-                    const lines = stderrBuf.split(/\r?\n/);
-                    stderrBuf = lines.pop() || "";
-                    for (const ln of lines) {
-                        const pm = /^PROGRESS\s+(\d+)\/(\d+)\s+(.*)$/.exec(ln.trim());
-                        if (pm) {
-                            const cur = parseInt(pm[1], 10);
-                            const tot = Math.max(1, parseInt(pm[2], 10));
-                            if (isMultiPhase && phase === 0 && lastTot > 0 && (tot !== lastTot || cur < lastCur)) {
-                                phase = 1;
-                            }
-                            lastCur = cur;
-                            lastTot = tot;
-                            let pct;
-                            let phaseLabel = "";
-                            if (isMultiPhase) {
-                                if (phase === 0) {
-                                    pct = Math.min(25, Math.round((cur / tot) * 25));
-                                    phaseLabel = "Mod scripts ";
-                                } else {
-                                    pct = Math.min(100, 25 + Math.round((cur / tot) * 75));
-                                    phaseLabel = "Levels ";
-                                }
-                            } else {
-                                pct = Math.min(100, Math.round((cur / tot) * 100));
-                            }
-                            const inc = Math.max(0, pct - lastPct);
-                            lastPct = pct;
-                            progress.report({ increment: inc, message: `${phaseLabel}(${cur}/${tot}) ${pm[3]}` });
-                        } else if (ln.trim()) {
-                            errTail += ln + "\n";
-                        }
-                    }
-                });
-
-                child.on("error", (err) => {
-                    finish({ cancelled: false, exitCode: -1, stdout: "", stderr: err.message });
-                });
-
-                child.on("close", (code) => {
-                    finish({ cancelled: token.isCancellationRequested, exitCode: code, stdout: stdoutBuf, stderr: errTail + stderrBuf });
-                });
-            });
         }
 
         let auditPayload = null;
@@ -7547,7 +7619,7 @@ function createVfsController(vscode, context) {
             },
             async (progress, token) => {
                 fs.mkdirSync(cacheDir, { recursive: true });
-                const result = await spawnAuditWithProgress(args, progress, token);
+                const result = await runAuditWithProgress(args, progress, token);
 
                 if (result.cancelled) {
                     vscode.window.showInformationMessage("BF1942 level audit cancelled.");
@@ -7614,7 +7686,6 @@ function createVfsController(vscode, context) {
         }
 
         const args = [
-            toolPath,
             ...buildCommonCliArgs(cfg, chosenMod, chosenModRoot),
             "audit-mod",
             "--mode", "all",
@@ -7632,74 +7703,7 @@ function createVfsController(vscode, context) {
             },
             async (progress, token) => {
                 fs.mkdirSync(cacheDir, { recursive: true });
-                const result = await new Promise((resolve) => {
-                    const childEnv = Object.assign({}, process.env, { BF1942_NODE_EXE: process.execPath });
-                    const child = cp.spawn(cfg.pythonPath, args, { windowsHide: true, env: childEnv });
-                    let stdoutBuf = "";
-                    let stderrBuf = "";
-                    let errTail = "";
-                    let lastPct = 0;
-                    let lastCur = 0;
-                    let lastTot = 0;
-                    let phase = 0;
-                    let settled = false;
-                    let cancelDisp = null;
-
-                    const finish = (res) => {
-                        if (settled) return;
-                        settled = true;
-                        if (cancelDisp) {
-                            try { cancelDisp.dispose(); } catch (_e) { /* ignore */ }
-                            cancelDisp = null;
-                        }
-                        resolve(res);
-                    };
-
-                    cancelDisp = token.onCancellationRequested(() => {
-                        killProcessTree(child);
-                        finish({ cancelled: true, exitCode: -1, stdout: "", stderr: "" });
-                    });
-
-                    child.stdout.on("data", (chunk) => {
-                        stdoutBuf += chunk.toString("utf8");
-                    });
-
-                    child.stderr.on("data", (chunk) => {
-                        const text = chunk.toString("utf8");
-                        stderrBuf += text;
-                        const lines = stderrBuf.split(/\r?\n/);
-                        stderrBuf = lines.pop() || "";
-                        for (const ln of lines) {
-                            const pm = /^PROGRESS\s+(\d+)\/(\d+)\s+(.*)$/.exec(ln.trim());
-                            if (pm) {
-                                const cur = parseInt(pm[1], 10);
-                                const tot = Math.max(1, parseInt(pm[2], 10));
-                                if (phase === 0 && lastTot > 0 && (tot !== lastTot || cur < lastCur)) {
-                                    phase = 1;
-                                }
-                                lastCur = cur;
-                                lastTot = tot;
-                                const pct = phase === 0
-                                    ? Math.min(25, Math.round((cur / tot) * 25))
-                                    : Math.min(100, 25 + Math.round((cur / tot) * 75));
-                                const phaseLabel = phase === 0 ? "Mod scripts " : "Levels ";
-                                const inc = Math.max(0, pct - lastPct);
-                                lastPct = pct;
-                                progress.report({ increment: inc, message: `${phaseLabel}(${cur}/${tot}) ${pm[3]}` });
-                            } else if (ln.trim()) {
-                                errTail += ln + "\n";
-                            }
-                        }
-                    });
-
-                    child.on("error", (err) => {
-                        finish({ cancelled: false, exitCode: -1, stdout: "", stderr: err.message });
-                    });
-
-                    child.on("close", (code) => {
-                        finish({ cancelled: token.isCancellationRequested, exitCode: code, stdout: stdoutBuf, stderr: errTail + stderrBuf });
-                    });
-                });
+                const result = await runAuditWithProgress(args, progress, token);
 
                 if (result.cancelled) {
                     vscode.window.showInformationMessage("BF1942 mod validation cancelled.");
@@ -10877,6 +10881,7 @@ function createVfsController(vscode, context) {
     context.subscriptions.push(
         diagnosticCollection, outputChannel, statusBarItem, rfaChangeEmitter, rfaDecoEmitter, codeLensChangeEmitter, contextChangeEmitter, modFilesChangeEmitter, auditDiagnosticsChangeEmitter,
         { dispose: disposeModFileWatcher },
+        { dispose: disposeValidatorWorkers },
         { dispose: () => { if (rfaDecoTimer) { clearTimeout(rfaDecoTimer); rfaDecoTimer = null; } } },
         subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdFindTemplateUsages, subCmdDiffAgainstBase, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdLevelMap, subCmdShowCallers, subCmdOpenEnclosingVfs,

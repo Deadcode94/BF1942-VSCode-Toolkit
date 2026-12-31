@@ -2,13 +2,13 @@
 "use strict";
 
 /**
- * Unified zero-dependency lint & test runner for BF1942-VSCode-Toolkit.
+ * Unified zero-dependency pure-JS lint & test runner for BF1942-VSCode-Toolkit.
  *
  * Usage:
- *   node tests/run_all.js              # Run lint + Node JS tests + Python unittest
- *   node tests/run_all.js --lint-only  # Syntax & JSON manifest checks only
+ *   node tests/run_all.js              # Run JS/JSON lint + native Node JS tests (zero Python dependency)
+ *   node tests/run_all.js --lint-only  # JS syntax & JSON manifest checks only
  *   node tests/run_all.js --js-only    # Native node --test suite only
- *   node tests/run_all.js --py-only    # Python unittest suite only
+ *   node tests/run_all.js --py-only    # Optional legacy Python reference unittest suite
  */
 
 const fs = require("fs");
@@ -67,10 +67,11 @@ function runCommand(cmd, args, label) {
     return true;
 }
 
-function runLint(pyExe) {
-    console.log("=== [1/3] Lint: JS syntax, JSON files, and Python syntax ===");
+function runLint() {
+    console.log("=== [1/2] Lint: JS syntax and JSON manifests ===");
     const jsFiles = [
         ...collectFiles(path.join(REPO_ROOT, "src"), (n) => n.endsWith(".js")),
+        ...collectFiles(path.join(REPO_ROOT, "Scripts", "tools"), (n) => n.endsWith(".js")),
         ...collectFiles(path.join(REPO_ROOT, "tests", "js"), (n) => n.endsWith(".js")),
         path.join(REPO_ROOT, "tests", "run_all.js")
     ];
@@ -100,24 +101,11 @@ function runLint(pyExe) {
         }
     }
     console.log(`  OK: ${jsonFiles.length} JSON file(s) parsed cleanly`);
-
-    const pyFiles = [
-        ...collectFiles(path.join(REPO_ROOT, "Scripts", "tools"), (n) => n.endsWith(".py")),
-        ...collectFiles(path.join(REPO_ROOT, "tests"), (n) => n.endsWith(".py"))
-    ];
-    if (pyFiles.length > 0) {
-        const chk = spawnSync(pyExe, ["-m", "py_compile", ...pyFiles], { cwd: REPO_ROOT, encoding: "utf8" });
-        if (chk.status !== 0) {
-            console.error(`[FAIL] Python syntax error:\n${chk.stderr || chk.stdout}`);
-            return false;
-        }
-        console.log(`  OK: ${pyFiles.length} Python file(s) passed py_compile (${pyExe})`);
-    }
     return true;
 }
 
 function runJsTests() {
-    console.log("\n=== [2/3] Native Node Unit Tests (node --test) ===");
+    console.log("\n=== [2/2] Native Node Unit Tests (node --test) ===");
     const testFiles = collectFiles(path.join(REPO_ROOT, "tests", "js"), (n) => n.endsWith(".test.js"));
     if (testFiles.length === 0) {
         console.log("  (no tests/js/*.test.js files found)");
@@ -126,8 +114,9 @@ function runJsTests() {
     return runCommand(process.execPath, ["--test", ...testFiles], "node --test");
 }
 
-function runPyTests(pyExe) {
-    console.log(`\n=== [3/3] Python Unit Tests (${pyExe} -m unittest) ===`);
+function runPyTests() {
+    const pyExe = resolvePythonExecutable();
+    console.log(`\n=== Legacy Python Reference Unit Tests (${pyExe} -m unittest) ===`);
     return runCommand(pyExe, ["-m", "unittest", "discover", "-s", "tests", "-v"], "python unittest");
 }
 
@@ -136,19 +125,18 @@ function main() {
     const lintOnly = argv.has("--lint-only");
     const jsOnly = argv.has("--js-only");
     const pyOnly = argv.has("--py-only");
-    const pyExe = resolvePythonExecutable();
 
     const t0 = Date.now();
     let ok = true;
 
     if (lintOnly) {
-        ok = runLint(pyExe);
+        ok = runLint();
     } else if (jsOnly) {
         ok = runJsTests();
     } else if (pyOnly) {
-        ok = runPyTests(pyExe);
+        ok = runPyTests();
     } else {
-        ok = runLint(pyExe) && runJsTests() && runPyTests(pyExe);
+        ok = runLint() && runJsTests();
     }
 
     const sec = ((Date.now() - t0) / 1000).toFixed(2);

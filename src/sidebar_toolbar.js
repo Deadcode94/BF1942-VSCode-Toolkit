@@ -279,7 +279,7 @@ function buildSidebarToolbarHtml(initialState = {}) {
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
             <span>New...</span>
         </button>
-        <button id="btn-settings" class="act-btn" data-cmd="bf1942.configurePaths" title="Settings: BF1942 game path, Python/RFA engine, backups &amp; logs">
+        <button id="btn-settings" class="act-btn" data-cmd="bf1942.configurePaths" title="Settings: BF1942 game path, built-in RFA/validator engine, backups &amp; logs">
             <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>
             <span>Settings</span>
         </button>
