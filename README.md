@@ -147,6 +147,16 @@ Install the `.vsix` via `Ctrl+Shift+P` → **Extensions: Install from VSIX...**,
 - `tests/` — Zero-dependency pure-Node test runner (`tests/run_all.js`) and native `node:test` suites (`tests/js/*.test.js`).
 - `docs/` — Roadmap (`docs/PROJECT_CONTEXT.md`) and provenance-tagged BF1942 knowledge base (`docs/knowledge/`).
 
+## Credits & Acknowledgments
+
+All runtime code in this repository is clean-room MIT with zero external dependencies, made possible by the format documentation, reference datasets, and community knowledge created by the Battlefield 1942 modding community:
+
+- **[Ahrkylien — `BF1942-Extraction-Readout-Scripts`](https://github.com/Ahrkylien/BF1942-Extraction-Readout-Scripts)** — Format reference and parity verification for Refractor Flat Archives (`.rfa`), `lexiconAll.dat` ↔ XML, `MemeFile 2.0` (`.meme.xml`), and the engine `c_*` constants list (`reference/constants.txt`).
+- **[Ahrkylien — `BF1942-Blender-add-on`](https://github.com/Ahrkylien/BF1942-Blender-add-on)** — Format reference for Battlefield 1942 `StandardMesh` (`.sm`) / `.rs` shaders, collision meshes, and `.raw` terrain heightmaps.
+- **DICE / EA — Official BF1942 Mod Development Toolkit (MDT) Documentation** — Offline command descriptions, parameter docs, tutorials, and AI PDFs (`BasicAI`, `StrategyAI1`, `VehicleAI`), cross-checked against retail `BF1942.exe` and `BF1942_r.exe`.
+- **Eric Haines (`realtimerendering.com`)** — Mirroring the official MDT documentation and publishing the `conanalysis` (`bf1942conreport.txt`) empirical script report.
+- **BF1942 Modding Community & Archives** — Tutorials, format notes, and Server-Side Modding (SSM) documentation from **bfmods.com**, **is82.com**, **battlefieldsingleplayer.com**, **cajunwolf.com**, **Classic Battlefield Modding Wiki**, and the creators of the community mods studied in `docs/knowledge/` (including **Galactic Conquest**, **Interstate '82 / Epic**, **Pirates**, **ApacheThunder**'s mods, **Krenzo**'s *Empires*, **SOCCER MOD**, **GRIT**, **Ohanami**, **Throw**, **RCC**, and **GhibliMod**).
+
 ## License
 
 MIT — see `LICENSE`.
