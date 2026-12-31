@@ -8730,6 +8730,10 @@ function createVfsController(vscode, context) {
         }, 60);
     });
 
+    const subRfaAuditDecoSync = auditDiagnosticsChangeEmitter.event(() => {
+        rfaDecoEmitter.fire(undefined);
+    });
+
     const subRfaDecorationProvider = vscode.window.registerFileDecorationProvider({
         onDidChangeFileDecorations: rfaDecoEmitter.event,
         provideFileDecoration(uri) {
@@ -8737,14 +8741,37 @@ function createVfsController(vscode, context) {
             const parsed = parseRfaUri(uri);
             const archiveName = parsed && parsed.rfaPath ? path.basename(parsed.rfaPath) : "archive.rfa";
             const layerLabel = parsed && parsed.layer ? ` (${parsed.layer})` : "";
-            // Let VS Code's native red/yellow diagnostic colors take precedence when this packed file has errors/warnings
+            const baseTip = `Packed read-only file inside ${archiveName}${layerLabel}`;
+            // Let VS Code's native red/yellow diagnostic colors take precedence when published to Problems
             const diags = vscode.languages.getDiagnostics(uri) || [];
             const hasErrOrWarn = diags.some((d) =>
                 d.severity === vscode.DiagnosticSeverity.Error || d.severity === vscode.DiagnosticSeverity.Warning
             );
+            if (hasErrOrWarn) {
+                return { color: undefined, tooltip: baseTip };
+            }
+            // When closed under visibleEditors scope, still highlight packed files that have audit findings
+            const auditEntry = auditByKey.get(getCanonicalDiagnosticKey(uri));
+            if (auditEntry && Array.isArray(auditEntry.diags) && auditEntry.diags.length > 0) {
+                let errors = 0;
+                let warnings = 0;
+                for (const d of auditEntry.diags) {
+                    if (d.severity === vscode.DiagnosticSeverity.Error) errors++;
+                    else if (d.severity === vscode.DiagnosticSeverity.Warning) warnings++;
+                }
+                if (errors > 0 || warnings > 0) {
+                    const hasErr = errors > 0;
+                    const count = hasErr ? errors : warnings;
+                    return {
+                        badge: count > 9 ? "9+" : String(count),
+                        color: new vscode.ThemeColor(hasErr ? "list.errorForeground" : "list.warningForeground"),
+                        tooltip: `${errors} error(s), ${warnings} warning(s) · ${baseTip}`
+                    };
+                }
+            }
             return {
-                color: hasErrOrWarn ? undefined : new vscode.ThemeColor("charts.orange"),
-                tooltip: `Packed read-only file inside ${archiveName}${layerLabel}`
+                color: new vscode.ThemeColor("charts.orange"),
+                tooltip: baseTip
             };
         }
     });
@@ -10883,7 +10910,7 @@ function createVfsController(vscode, context) {
         { dispose: disposeModFileWatcher },
         { dispose: disposeValidatorWorkers },
         { dispose: () => { if (rfaDecoTimer) { clearTimeout(rfaDecoTimer); rfaDecoTimer = null; } } },
-        subRfaProvider, subRfaDiagWatcher, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
+        subRfaProvider, subRfaDiagWatcher, subRfaAuditDecoSync, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdFindTemplateUsages, subCmdDiffAgainstBase, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdLevelMap, subCmdShowCallers, subCmdOpenEnclosingVfs,
         subCmdOpenRfaLink, subCmdShowSymbolRefs, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subRawCustomEditor, subMdRfaLinks,
         subActiveEditor, subVisibleEditors, subSave, subCfgChange, subWorkspaceFolders

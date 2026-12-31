@@ -760,7 +760,33 @@ function registerModExplorer(vscode, context, vfsCtrl, outlineExtractors = {}) {
     const subExplorerDiagDeco = vscode.window.registerFileDecorationProvider({
         onDidChangeFileDecorations: diagDecoEmitter.event,
         provideFileDecoration(uri) {
-            if (!uri || uri.scheme !== EXPLORER_DIAG_SCHEME) return undefined;
+            if (!uri) return undefined;
+            if (uri.scheme === "file" && uri.fsPath) {
+                const list = diskFileDiags.get(path.resolve(uri.fsPath).toLowerCase());
+                if (!list || list.length === 0) return undefined;
+                let errors = 0;
+                let warnings = 0;
+                for (const d of list) {
+                    if (d.sev === "ERROR") errors++;
+                    else if (d.sev === "WARN") warnings++;
+                }
+                if (errors === 0 && warnings === 0) return undefined;
+                // When VS Code already has published diagnostics for this file (e.g. open tab),
+                // let VS Code's built-in Problems decoration handle the color/badge without duplicating.
+                const liveDiags = vscode.languages.getDiagnostics(uri) || [];
+                const hasLiveErrOrWarn = liveDiags.some((d) =>
+                    d.severity === vscode.DiagnosticSeverity.Error || d.severity === vscode.DiagnosticSeverity.Warning
+                );
+                if (hasLiveErrOrWarn) return undefined;
+                const hasErr = errors > 0;
+                const count = hasErr ? errors : warnings;
+                return {
+                    badge: count > 9 ? "9+" : String(count),
+                    color: new vscode.ThemeColor(hasErr ? "list.errorForeground" : "list.warningForeground"),
+                    tooltip: `${errors} error(s), ${warnings} warning(s)`
+                };
+            }
+            if (uri.scheme !== EXPLORER_DIAG_SCHEME) return undefined;
             const raw = String(uri.path || "").replace(/^\/+/, "");
             const slash = raw.indexOf("/");
             if (slash < 0) return undefined;
