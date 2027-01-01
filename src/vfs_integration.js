@@ -10489,9 +10489,31 @@ function createVfsController(vscode, context) {
             return { uri, dispose: () => {} };
         },
         async resolveCustomEditor(document, webviewPanel) {
-            const absPath = document.uri.fsPath;
-            const fileName = path.basename(absPath);
-            const detLvl = detectLevelRoot(absPath);
+            const isRfa = document.uri && document.uri.scheme === RFA_URI_SCHEME;
+            let absPath = "";
+            let fileName = "";
+            let detLvl = null;
+            let levelRfa = "";
+            let levelName = "";
+            let modName = state.activeMod || "bf1942";
+
+            if (isRfa) {
+                const parsed = parseRfaUri(document.uri);
+                if (!parsed || !parsed.rfaPath || !parsed.rfaMember) {
+                    webviewPanel.webview.html = `<!DOCTYPE html><html><body style="background:#1e1e1e;color:#f87171;font-family:sans-serif;padding:24px;">Could not resolve packed .raw archive URI.</body></html>`;
+                    return;
+                }
+                levelRfa = parsed.rfaPath;
+                fileName = path.posix.basename(String(parsed.rfaMember).replace(/\\/g, "/"));
+                const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                if (rfaInfo && rfaInfo.modName) modName = rfaInfo.modName;
+                levelName = stripRfaPatchSuffix(parsed.rfaPath);
+            } else {
+                absPath = document.uri.fsPath;
+                fileName = path.basename(absPath);
+                detLvl = detectLevelRoot(absPath);
+                levelName = detLvl ? detLvl.levelName : path.basename(path.dirname(absPath));
+            }
             const initialLayer = /material/i.test(fileName) ? "material" : "heightShaded";
             webviewPanel.webview.options = { enableScripts: true };
             webviewPanel.webview.html = `<!DOCTYPE html><html><body style="background:#1e1e1e;color:#ccc;font-family:sans-serif;padding:24px;">Loading ${fileName} &amp; level terrain...</body></html>`;
@@ -10504,8 +10526,9 @@ function createVfsController(vscode, context) {
             try {
                 const data = await loadLevelMapData({
                     levelDir: detLvl ? detLvl.levelDir : "",
-                    levelName: detLvl ? detLvl.levelName : path.basename(path.dirname(absPath)),
-                    modName: state.activeMod || "bf1942",
+                    levelRfa,
+                    levelName,
+                    modName,
                     initialLayer,
                     rawFilePath: absPath
                 });
@@ -10731,6 +10754,40 @@ function createVfsController(vscode, context) {
     }
 
     const mediaPreview = createMediaPreviewController(vscode, readAssetBinaryBytes, {
+        resolveUriToPayload: (uri, kind) => {
+            if (!uri) return null;
+            if (uri.scheme === RFA_URI_SCHEME) {
+                const parsed = parseRfaUri(uri);
+                if (!parsed || !parsed.rfaPath || !parsed.rfaMember) return null;
+                const rfaInfo = detectModFromRfaPath(parsed.rfaPath);
+                const isLvl = Boolean(rfaInfo && rfaInfo.isLevelRfa) || String(parsed.layer || "").toUpperCase() === "LEVEL";
+                const lvlName = isLvl ? stripRfaPatchSuffix(parsed.rfaPath) : "";
+                return {
+                    kind,
+                    absPath: "",
+                    rfaPath: parsed.rfaPath,
+                    rfaMember: parsed.rfaMember,
+                    relPath: parsed.rfaMember,
+                    layer: parsed.layer || (isLvl ? "LEVEL" : "RFA"),
+                    isLevelFolder: isLvl,
+                    levelName: lvlName,
+                    modName: (rfaInfo && rfaInfo.modName) || state.activeMod || "bf1942"
+                };
+            }
+            const absPath = uri.fsPath || "";
+            const detLvl = absPath ? detectLevelRoot(absPath) : null;
+            return {
+                kind,
+                absPath,
+                rfaPath: "",
+                rfaMember: "",
+                relPath: path.basename(absPath || "asset"),
+                layer: "DISK",
+                isLevelFolder: Boolean(detLvl),
+                levelName: detLvl ? detLvl.levelName : "",
+                modName: state.activeMod || "bf1942"
+            };
+        },
         resolveViewColumn: (payload) => {
             if (payload && typeof payload.viewColumn === "number") return payload.viewColumn;
             return (payload && payload.fromSidebar) ? vscode.ViewColumn.Active : getSmartOpenViewColumn();
@@ -10750,6 +10807,7 @@ function createVfsController(vscode, context) {
         loadEnvmapCubemap
     });
     const subSmCustomEditor = mediaPreview.registerSmCustomEditor();
+    const subTextureCustomEditor = mediaPreview.registerTextureCustomEditor();
     async function collectSscPlaylistForDocument(document, clickedHint = null) {
         if (!document || !state.symbols) return { playlist: [], activeIndex: 0, sscTitle: "" };
         let curPath = "";
@@ -10943,7 +11001,7 @@ function createVfsController(vscode, context) {
         { dispose: () => { if (rfaDecoTimer) { clearTimeout(rfaDecoTimer); rfaDecoTimer = null; } } },
         subRfaProvider, subRfaDiagWatcher, subRfaAuditDecoSync, subRfaDecorationProvider, subFileCallerCodeLens, subConfigSerializer, subAuditSerializer,
         subCmdConfig, subCmdMod, subCmdCheck, subCmdClear, subCmdAudit, subCmdValidateMod, subCmdFilterProblems, subCmdFilterProblemsFile, subCmdOpenAuditReport, subCmdOpenAuditActiveFile, subCmdClearProblemsScope, subCmdClearAudit, subCmdBrowse, subCmdInspectEntity, subCmdAssembleEntity, subCmdFindTemplateUsages, subCmdDiffAgainstBase, subCmdTraceTemplate, subCmdExportBundle, subCmdMaterialMatrix, subCmdLevelMap, subCmdShowCallers, subCmdOpenEnclosingVfs,
-        subCmdOpenRfaLink, subCmdShowSymbolRefs, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subRawCustomEditor, subMdRfaLinks,
+        subCmdOpenRfaLink, subCmdShowSymbolRefs, subCmdRevealAsset, subCmdPreviewAsset, subCmdPreviewSscSounds, subSmCustomEditor, subTextureCustomEditor, subRawCustomEditor, subMdRfaLinks,
         subActiveEditor, subVisibleEditors, subSave, subCfgChange, subWorkspaceFolders
     );
 

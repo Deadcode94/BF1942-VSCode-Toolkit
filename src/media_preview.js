@@ -1369,6 +1369,23 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         safeSetHtml(slot, panel, mySeq, buildImagePreviewHtml(decoded, payload));
     }
 
+    function buildPayloadFromUri(uri, kind) {
+        if (meshCompanionHooks && typeof meshCompanionHooks.resolveUriToPayload === "function") {
+            const resolved = meshCompanionHooks.resolveUriToPayload(uri, kind);
+            if (resolved) return resolved;
+        }
+        const absPath = uri && uri.fsPath ? uri.fsPath : "";
+        const fileName = path.basename(absPath || "asset");
+        return {
+            kind,
+            absPath,
+            rfaPath: "",
+            rfaMember: "",
+            relPath: fileName,
+            layer: "DISK"
+        };
+    }
+
     function registerSmCustomEditor() {
         const provider = {
             async openCustomDocument(uri) {
@@ -1377,16 +1394,9 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
             async resolveCustomEditor(document, webviewPanel) {
                 let alive = true;
                 let rsPayload = null;
-                const absPath = document.uri.fsPath;
-                const fileName = path.basename(absPath);
-                const payload = {
-                    kind: "mesh",
-                    absPath,
-                    rfaPath: "",
-                    rfaMember: "",
-                    relPath: fileName,
-                    layer: "DISK"
-                };
+                const payload = buildPayloadFromUri(document.uri, "mesh");
+                const absPath = payload.absPath || "";
+                const fileName = path.posix.basename(String(payload.rfaMember || payload.relPath || absPath || "mesh.sm").replace(/\\/g, "/"));
 
                 webviewPanel.webview.options = { enableScripts: true };
                 webviewPanel.onDidDispose(() => { alive = false; });
@@ -1471,7 +1481,7 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                         await vscode.commands.executeCommand("bf1942.revealAsset", {
                             action: "reveal",
                             absPath,
-                            rfaPath: ""
+                            rfaPath: payload.rfaPath || ""
                         });
                     }
                 });
@@ -1487,7 +1497,9 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                     }
                     let raw = null;
                     try {
-                        raw = await fs.promises.readFile(absPath);
+                        raw = payload.rfaPath
+                            ? await readAssetBytesFn(payload)
+                            : await fs.promises.readFile(absPath);
                     } catch (err) {
                         setHtml(buildErrorHtml(fileName, `Failed to read .sm file: ${err && err.message ? err.message : String(err)}`));
                         return;
@@ -1509,7 +1521,9 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
                     const savedLow = path.resolve(doc.uri.fsPath).toLowerCase();
                     if (!savedLow.endsWith(".rs")) return;
                     const matchedPairedRs = Boolean(rsPayload && rsPayload.absPath && path.resolve(rsPayload.absPath).toLowerCase() === savedLow);
-                    const matchedStem = path.basename(savedLow, ".rs") === path.basename(absPath, path.extname(absPath)).toLowerCase();
+                    const matchedStem = absPath
+                        ? path.basename(savedLow, ".rs") === path.basename(absPath, path.extname(absPath)).toLowerCase()
+                        : path.basename(savedLow, ".rs") === path.posix.basename(fileName, path.posix.extname(fileName)).toLowerCase();
                     if (matchedPairedRs || matchedStem) {
                         loadAndRenderMesh(false).catch(() => {});
                     }
@@ -1528,10 +1542,68 @@ function createMediaPreviewController(vscode, readAssetBytesFn, meshCompanionHoo
         });
     }
 
+    function registerTextureCustomEditor() {
+        const provider = {
+            async openCustomDocument(uri) {
+                return { uri, dispose: () => {} };
+            },
+            async resolveCustomEditor(document, webviewPanel) {
+                let alive = true;
+                const payload = buildPayloadFromUri(document.uri, "image");
+                const fileName = path.posix.basename(String(payload.rfaMember || payload.relPath || payload.absPath || "texture.dds").replace(/\\/g, "/"));
+
+                webviewPanel.webview.options = { enableScripts: true };
+                webviewPanel.onDidDispose(() => { alive = false; });
+                webviewPanel.webview.onDidReceiveMessage(async (msg) => {
+                    if (!msg) return;
+                    if (msg.type === "reveal" || msg.type === "openRfa") {
+                        await vscode.commands.executeCommand("bf1942.revealAsset", {
+                            action: msg.type,
+                            absPath: payload.absPath || "",
+                            rfaPath: payload.rfaPath || ""
+                        });
+                    }
+                });
+
+                const setHtml = (html) => {
+                    if (!alive) return;
+                    try { webviewPanel.webview.html = html; } catch (_e) { /* disposed */ }
+                };
+
+                setHtml(buildLoadingHtml(fileName, "Decoding BF1942 texture..."));
+                let raw = null;
+                try {
+                    raw = payload.rfaPath
+                        ? await readAssetBytesFn(payload)
+                        : await fs.promises.readFile(payload.absPath);
+                } catch (err) {
+                    setHtml(buildErrorHtml(fileName, `Failed to read texture: ${err && err.message ? err.message : String(err)}`));
+                    return;
+                }
+                if (!alive) return;
+                if (!raw || raw.length === 0) {
+                    setHtml(buildErrorHtml(fileName, "Empty texture file."));
+                    return;
+                }
+                const decoded = decodeImageBuffer(raw, fileName);
+                if (!decoded || !decoded.ok) {
+                    setHtml(buildErrorHtml(fileName, (decoded && decoded.error) || "Unsupported or corrupt texture format."));
+                    return;
+                }
+                setHtml(buildImagePreviewHtml(decoded, payload));
+            }
+        };
+        return vscode.window.registerCustomEditorProvider("bf1942.texturePreview", provider, {
+            webviewOptions: { retainContextWhenHidden: true },
+            supportsMultipleEditorsPerDocument: false
+        });
+    }
+
     return {
         openPreview,
         getImageHoverThumbnail,
-        registerSmCustomEditor
+        registerSmCustomEditor,
+        registerTextureCustomEditor
     };
 }
 

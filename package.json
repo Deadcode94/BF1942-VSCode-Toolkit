@@ -1061,6 +1061,19 @@
                 "priority": "default"
             },
             {
+                "viewType": "bf1942.texturePreview",
+                "displayName": "BF1942 Texture Preview (.dds / .tga)",
+                "selector": [
+                    {
+                        "filenamePattern": "*.dds"
+                    },
+                    {
+                        "filenamePattern": "*.tga"
+                    }
+                ],
+                "priority": "default"
+            },
+            {
                 "viewType": "bf1942.rawPreview",
                 "displayName": "BF1942 Terrain Heightmap / Materialmap Viewer",
                 "selector": [
