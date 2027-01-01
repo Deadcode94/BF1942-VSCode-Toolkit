@@ -897,8 +897,15 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         if (curLevel) pushLvl(curLevel, "Active level in workspace");
 
         if (modRoot) {
+            const bfSub = findChildCI(modRoot, "bf1942");
+            const unpackedLvlsDir = bfSub ? findChildCI(bfSub, "levels") : null;
+            if (unpackedLvlsDir) {
+                for (const lvl of listUnpackedLevelsFast(unpackedLvlsDir)) {
+                    pushLvl(lvl.name, "Unpacked mod level");
+                }
+            }
             for (const lvl of listUnpackedLevelsFast(modRoot)) {
-                pushLvl(lvl.name, "Unpacked mod level");
+                pushLvl(lvl.name, "Unpacked level");
             }
         }
         if (exeDir) {
@@ -1136,6 +1143,10 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
                 windowsHide: false,
                 detached: true,
                 stdio: "ignore"
+            });
+            child.on("error", (err) => {
+                logOut(`[BF1942 Run] Process error: ${err.message}`);
+                vscode.window.showErrorMessage(`BF1942.exe failed to start: ${err.message}`);
             });
             child.unref();
             vscode.window.showInformationMessage(

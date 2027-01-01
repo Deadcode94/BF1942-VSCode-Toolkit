@@ -484,7 +484,15 @@ function registerSidebarToolbar(vscode, context, vfsCtrl) {
             webviewView.webview.onDidReceiveMessage((msg) => {
                 if (!msg || msg.type !== "command" || typeof msg.command !== "string") return;
                 if (!ALLOWED_COMMANDS.has(msg.command)) return;
-                Promise.resolve(vscode.commands.executeCommand(msg.command)).catch(() => {});
+                Promise.resolve(vscode.commands.executeCommand(msg.command)).catch((err) => {
+                    const errMsg = (err && err.message) ? err.message : String(err);
+                    if (vfsCtrl && vfsCtrl.outputChannel && typeof vfsCtrl.outputChannel.appendLine === "function") {
+                        vfsCtrl.outputChannel.appendLine(`[BF1942 Toolbar] Command '${msg.command}' failed: ${errMsg}`);
+                    }
+                    if (vscode.window && typeof vscode.window.showErrorMessage === "function") {
+                        vscode.window.showErrorMessage(`BF1942: Action '${msg.command}' failed: ${errMsg}`);
+                    }
+                });
             });
 
             webviewView.onDidChangeVisibility(() => {
