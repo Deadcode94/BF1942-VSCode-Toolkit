@@ -1,9 +1,9 @@
 # Battlefield 1942 VS Code Toolkit
 
-Clean-room, MIT-licensed VS Code extension and deterministic modding toolkit for **Battlefield 1942 (Refractor 1)**.
+Clean-room, MIT-licensed VS Code extension and deterministic modding studio for **Battlefield 1942 (Refractor 1)**.
 
-- **100% Self-Contained (Zero External Dependencies):** No Python, no `python-lzo` / Conda, and no external repositories or npm packages required — `.rfa` v1.0/v1.1 + LZO1X-1 reading/packing, `lexiconAll.dat` + `MemeFile 2.0` XML compilation, 5-layer VFS indexing, and deterministic script/mod validation all run natively inside VS Code's built-in Node.js runtime (`worker_threads`).
-- **Full Modding Studio & `.rfa` VFS:** Layered `.rfa` + `_00x.rfa` VFS browsing, Mod Browser sidebar, Unified 3D Vehicle/Entity Assembly Studio, 2D Level Tactical Map & `.raw` Terrain Viewer, Material & Damage Matrix, SHA-256 delta patching, `BF1942_r.exe` debug runner, and full mod/level auditing.
+- **Self-Contained & Zero External Dependencies:** Everything—syntax intelligence, `.rfa` v1.0/v1.1 + LZO1X-1 reading/packing, `lexiconAll.dat` + `MemeFile 2.0` XML compilation, 5-layer VFS indexing, 3D/2D viewers, and background script/mod validation—runs natively inside VS Code.
+- **Full Modding Studio & `.rfa` VFS:** Layered `.rfa` + `_00x.rfa` VFS browsing, Mod Browser & Quick Actions sidebar, Unified 3D Vehicle/Entity Assembly Studio, 2D Level Tactical Map & `.raw` Terrain Viewer, Material & Damage Matrix, SHA-256 delta patching, retail `BF1942.exe` + `BF1942_r.exe` runners, and full mod/level auditing.
 
 ---
 
@@ -12,33 +12,36 @@ Clean-room, MIT-licensed VS Code extension and deterministic modding toolkit for
 | Format | Extensions | Support |
 | --- | --- | --- |
 | Scripts | `.con`, `.inc` | Highlighting, outline, folding, retail-verified hover/completions, signature help, color picker, live VFS validation |
-| Sound Scripts | `.ssc` | Highlighting, outline, folding, `#include` / `@ROOT` / `@RTD` / `@Language` links, multi-sound audio preview, full syntax/trigger validation |
+| Sound Scripts | `.ssc` | Highlighting, outline, folding, `#include` / `@ROOT` / `@RTD` / `@Language` links, multi-sound `.ssc` playlist & audio preview, full syntax/trigger validation |
 | Shaders | `.rs` | Safe BF1942 auto-detection (never hijacks Rust `.rs`), outline, color picker, live material editing, texture thumbnails, full shader validation |
-| 3D Meshes | `.sm` | Pure-JS binary parser, WebGL 3D Studio (LODs, COL0/1/2, textures, `.rs` & COL face editing with BSP write-back) |
-| CubeMaps & Media | `.rcm`, `.dds`, `.tga`, `.bmp`, `.wav`, `.bik` | Pure-JS `.dds` (`DXT1`/`DXT3`/`DXT5`/uncompressed), `.tga`, `.bmp` hover thumbnails & viewer; `.wav` player; loose `.bik` resolution |
+| 3D Meshes | `.sm` | Binary parser & WebGL 3D Studio (LODs, Shadow, COL0/1/2, textures, `.rcm` envmaps, `.rs` & COL face editing with BSP write-back, unpacked & `.rfa` breadcrumb support) |
+| Terrain & Maps | `.raw` | 2D Level Tactical Map & `Heightmap.raw` / `Materialmap.raw` viewer aligned to `IngameMap.dds` with gamemode switcher & clickable map objects |
+| Archives | `.rfa` | Native `.rfa` v1.0/v1.1 + LZO1X-1 Archive Inspector, read-only `bf1942-rfa://` tabs & breadcrumbs, SHA-256 diffing, full & `_00x.rfa` delta packing |
+| CubeMaps & Media | `.rcm`, `.dds`, `.tga`, `.bmp`, `.wav`, `.bik` | Built-in `.dds` (`DXT1`/`DXT3`/`DXT5`/uncompressed) & `.tga` custom editor + pan/zoom viewer & hover thumbnails; `.wav` waveform player; loose `.bik` resolution |
 
 ---
 
 ## Core Features
 
-### Editor Intelligence (Tier 1 — Zero Dependencies)
+### Editor Intelligence
 - **Retail-Verified Offline Docs:** Hover & signature help for **2,436 commands across 74 classes** (verified against retail `BF1942.exe` + `BF1942_r.exe` with provenance badges, one-way `set`/`get` rules, and type matrices), 81 template types, 254 constants/enums, and `.ssc`/`.rs` keywords.
 - **Strict Per-Type Autocomplete:** Fresh-line class completion + `bf-*` snippets; `ObjectTemplate.` / `GeometryTemplate.` strictly filter to properties valid for the active `create <Type>` or `active <Name>` (unsupported/BFV-only commands hidden).
 - **Deterministic `Ctrl+.` Quick Fixes:** Safe one-click fixes for syntax, `.ssc`, `.rs`, BF2 contamination, typo corrections (retail-only candidates), Vec3 shorthand, and path prefixes.
 - **Scaffolding Wizards:** `BF1942: New...` (Vehicles, Static Objects, HandWeapons, Effects, 3-tier `.ssc` Sound Sets) and `BF1942: New Mod Skeleton...`.
-- **Navigation, Snippets & Colors:** Outline (`Ctrl+Shift+O`), folding, `F12`/`Ctrl+Click` links, inline RGB/RGBA color pickers (`.con` & `.rs`), and 26 verified snippets.
+- **Navigation, Snippets & Colors:** Outline (`Ctrl+Shift+O`), folding, `F12`/`Ctrl+Click` cross-VFS links & clickable hover definitions/references, inline RGB/RGBA color pickers (`.con` & `.rs`), and 26 verified snippets.
 
-### Modding Studio & VFS Tooling (Tier 2/3)
-- **Mod Browser Activity Bar:** 3-pane sidebar (**Mod Browser**, **Files**, **File Outline**) with merged `_00x.rfa` VFS stacks, unpacked `bf1942/game` + levels, rolled-up error/warning badges, and active mod/level switching.
+### Modding Studio, Visualizers & Build Tools
+- **BF1942 Activity Bar & Quick Actions:** Always-visible **Quick Actions** bar (**Mod Switcher**, **Validate**, **Audit**, **Symbols**, **Materials**, **New...**, **Settings**, **Build**, **Run**, **Debug**) above 3 panes (**Mod Browser**, **Files**, **File Outline**) with merged `_00x.rfa` VFS stacks, unpacked `bf1942/game` + levels, *Show Only Issues* filtering, full file management (create, rename, duplicate, trash, diff vs. base/vanilla, extract from `.rfa`), and rolled-up error/warning badges.
 - **Unified 3D Studio (`.sm` & Full Entity Assembly):**
   - Inspect standalone `.sm` meshes or assemble complete `PlayerControlObject` hierarchies (with `↑ Assemble <PCO>` jump from any `.sm`).
-  - Unified collapsible hierarchy tree with subtree Dim/Solo, clickable 3D parts & helpers, directional gizmos (EntryPoint spheres, Camera frustums, Seat/Weapon/Engine arrows), and **double-click Camera POV**.
+  - Unified collapsible hierarchy tree with subtree Dim/Solo, clickable 3D parts & helpers, `.rcm` cubemap envmap reflections, directional gizmos (EntryPoint spheres, Camera frustums, Seat/Weapon/Engine arrows), and **double-click Camera POV**.
   - Live drag-scrubbers for Position/Rotation/EntryRadius (`.con` write-back), live `.rs` material editing with Reset, and **COL opaque/transparent/wireframe** modes with **face select/deselect, paint, bulk remap, and `.sm` + BSP write-back**.
+- **2D Level Tactical Map & `.raw` Terrain Viewer:** Interactive `Heightmap.raw` (hillshaded relief + meter elevation) and `Materialmap.raw` (colorized with `Game.rfa` MaterialManager names) aligned to `IngameMap.dds` with North-Up/Raw vertical flip, gamemode switcher, and clickable Control Points, Spawners, and Combat Areas jumping straight to `.con` lines.
 - **Material & Damage Matrix (`Game.rfa`):** 2-view **Material Explorer** + **Matchup Matrix** (`Damage Dealt (HP)` / `Damage Multiplier (×)`), collapsible Used By (`.con` templates, `.sm` COL meshes, `EffectBundle` impact FX/sounds), and `SoldierSound` footsteps.
-- **Symbols Browser, Template Tracer & Bundle Exporter:** Hierarchical mod/level symbol browser, Entity Inspector, `Trace Template Tree`, and `Export Resolved Template Bundle (.con)`.
-- **RFA Inspector, Diff & LZO Packing:** Browse/diff `.rfa` + `_00x.rfa` stacks, open packed files read-only (`bf1942-rfa://`), inspect unpacked-vs-RFA diffs, pack levels/mods (including XML compilation), and build minimal SHA-256 `_00x.rfa` delta patches with two-tier backups.
-- **`BF1942_r.exe` Debug Runner:** One-click client/dedicated launch on the active mod/level with live structured engine log capture.
-- **Mod & Level Auditor:** Full-mod and multi-level interactive audit reports with `Error`/`Warn`/`Info` filters, cross-level dependency matrix, and clickable `file:///` + `bf1942-rfa://` links.
+- **Symbols Browser, Find Usages, Tracer & Bundler:** Hierarchical mod/level symbol browser, cross-mod/level **Find Template Usages**, Entity Inspector, `Trace Template Tree`, and `Export Resolved Template Bundle (.con)`.
+- **RFA Inspector, Diff & LZO Packing:** Browse/diff `.rfa` + `_00x.rfa` stacks, open packed files read-only (`bf1942-rfa://` with full breadcrumb navigation), inspect unpacked-vs-RFA diffs, pack levels/mods (including `lexiconAll.xml` & `*.meme.xml` binary compilation), and build/update minimal SHA-256 `_00x.rfa` delta patches with two-tier off-game-dir backups and Operation Audit Log.
+- **Run (`BF1942.exe`) & Debug (`BF1942_r.exe`) Runners:** Context-aware launchers with automatic per-map gamemode detection, `maplist.con` sync for `+hostServer 1`, Windows UAC fallback, separate-debugger discovery for unpacked dev folders, preflight `.iso`/windowed/DLL warnings, and automatic `Debug_*.log` assert/script-error parsing.
+- **Mod & Level Auditor:** Full-mod and multi-level interactive audit reports with persistent cached snapshots, live `FileSystemWatcher` staleness tracking, `Error`/`Warn`/`Info` & file-type filters, Vanilla Overrides, Cross-Level Dependency Matrix, and clickable `file:///` + `bf1942-rfa://` links.
 
 ---
 
@@ -111,9 +114,9 @@ All checks run deterministically in a background Node.js `worker_threads` worker
 
 ## Requirements & Setup
 
-- **VS Code `^1.85.0`** — **zero external dependencies required** (no Python, no `python-lzo`, no Conda, and no external repositories).
+- **VS Code `^1.85.0`** (no external dependencies required).
 - **Optional — Battlefield 1942 install directory** (`Mods/bf1942/Archives/*.rfa`) or an unpacked mod workspace:
-  1. Run `Ctrl+Shift+P` → **`BF1942: Settings: Configure Paths & RFA Engine...`** (or click **Settings** in the BF1942 sidebar Quick Actions bar).
+  1. Open the **BF1942** sidebar → click **Settings** (or press `Ctrl+Shift+P` → **`BF1942: Settings: Configure Paths & RFA Engine...`**).
   2. Browse to your `Battlefield 1942` folder and click **Test Built-in Engine**.
 
 ---
@@ -121,13 +124,13 @@ All checks run deterministically in a background Node.js `worker_threads` worker
 ## Development, Testing & Packaging
 
 ```powershell
-npm test           # Pure-Node JS/JSON lint + full native node --test suite (zero Python required)
+npm test           # Lint JS/JSON + full native node --test suite
 npm run lint       # Fast syntax check across all JS and JSON files
 npm run test:smoke # Extension activation & package.json manifest parity smoke test
 npm run package    # Build local builds/bf1942-toolkit-*.vsix
 ```
 
-Standalone pure-Node CLIs (zero external packages):
+Standalone Node.js CLIs:
 
 ```powershell
 node Scripts/tools/bf42_doc.js doc setTorque
@@ -143,8 +146,8 @@ Install the `.vsix` via `Ctrl+Shift+P` → **Extensions: Install from VSIX...**,
 - `package.json`, `src/` — VS Code extension (`extension.js`, `vfs_integration.js`, `rfa_archive.js`, `bf42_xml_compiler.js`, `validator/*.js`, `mod_explorer.js`, `sidebar_toolbar.js`, `viewer_3d.js`, `mesh_preview.js`, `entity_assembler_preview.js`, `level_map_viewer.js`, `material_matrix.js`, `symbols_browser.js`, `usages_panel.js`, `rfa_inspector.js`, `rfa_packer.js`, `media_preview.js`, `asset_decoder.js`, `sm_parser.js`, `scaffold.js`, `quick_fixes.js`, `debug_runner.js`, `config_panel.js`, `audit_report.js`, `audit_snapshot.js`, `level_diff_panel.js`, `backup_manager.js`, `operation_log.js`).
 - `syntaxes/`, `language-configs/`, `snippets/` — Clean-room TextMate grammars, folding/comment configs, and snippets.
 - `data/mdt-docs.json`, `data/ssc-docs.json`, `reference/constants.txt` — Offline MDT + retail `BF1942.exe`/`BF1942_r.exe` command docs (`2,436` commands), type matrices, `.ssc` schema, and engine constants.
-- `Scripts/tools/` — Standalone pure-Node CLIs (`bf42_tool.js`, `bf42_doc.js`) plus offline build/reference utilities.
-- `tests/` — Zero-dependency pure-Node test runner (`tests/run_all.js`) and native `node:test` suites (`tests/js/*.test.js`).
+- `Scripts/tools/` — Standalone Node.js CLIs (`bf42_tool.js`, `bf42_doc.js`) plus offline build/reference utilities.
+- `tests/` — Test runner (`tests/run_all.js`) and native `node:test` suites (`tests/js/*.test.js`).
 - `docs/` — Roadmap (`docs/PROJECT_CONTEXT.md`) and provenance-tagged BF1942 knowledge base (`docs/knowledge/`).
 
 ## Credits & Acknowledgments
