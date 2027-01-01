@@ -375,6 +375,18 @@ describe("debug_runner.js — BF1942_r.exe Launch Args, Exe Discovery & Log Pars
             });
             assert.deepEqual(pkdGm.modes, ["GPM_COOP"]);
             assert.equal(pkdGm.source, "rfa");
+
+            // maplist.con sync for +hostServer 1
+            fs.mkdirSync(path.join(gameDir, "Mods", "bf1942", "Settings"), { recursive: true });
+            const syncRes = debugRunner.syncMapListForHost(gameDir, {
+                levelName: "GC_Lok",
+                gameMode: "GPM_CQ",
+                modName: "GCMOD"
+            });
+            assert.equal(syncRes.ok, true);
+            const mlTxt = fs.readFileSync(syncRes.path, "utf8");
+            assert.match(mlTxt, /game\.addLevel GC_Lok GPM_CQ GCMOD/);
+            assert.match(mlTxt, /game\.setCurrentLevel GC_Lok GPM_CQ GCMOD/);
         });
 
         const html = sidebarToolbar.buildSidebarToolbarHtml({

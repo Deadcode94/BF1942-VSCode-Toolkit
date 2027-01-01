@@ -372,6 +372,35 @@ function resolveDebuggerExe(options = {}) {
 }
 
 /**
+ * Update `<exeDir>/Mods/bf1942/Settings/maplist.con` before `+hostServer 1` launches.
+ *
+ * Binary-verified in `BF1942.exe` / `BF1942_r.exe`: `+hostServer 1` reads
+ * `Mods/bf1942/Settings/maplist.con` (`game.addLevel` / `game.setCurrentLevel`) to decide
+ * which map, gamemode, and mod to host, ignoring `+level` when a stale `maplist.con` exists.
+ */
+function syncMapListForHost(exeDir, { levelName = "", gameMode = "", modName = "bf1942" } = {}) {
+    const lvl = String(levelName || "").trim();
+    if (!exeDir || !lvl) return { ok: false, skipped: true };
+    const modsDir = findChildCI(exeDir, "Mods");
+    const bfDir = modsDir ? findChildCI(modsDir, "bf1942") : null;
+    if (!bfDir) return { ok: false, skipped: true };
+
+    const settingsDir = findChildCI(bfDir, "Settings") || path.join(bfDir, "Settings");
+    const mapListPath = findChildCI(settingsDir, "maplist.con") || path.join(settingsDir, "maplist.con");
+    const mode = String(gameMode || "").trim() || "GPM_CQ";
+    const mod = String(modName || "").trim() || "bf1942";
+    const content = `game.addLevel ${lvl} ${mode} ${mod}\r\ngame.setCurrentLevel ${lvl} ${mode} ${mod}\r\n`;
+
+    try {
+        fs.mkdirSync(settingsDir, { recursive: true });
+        fs.writeFileSync(mapListPath, content, "utf8");
+        return { ok: true, path: mapListPath, levelName: lvl, gameMode: mode, modName: mod };
+    } catch (err) {
+        return { ok: false, path: mapListPath, error: (err && err.message) || String(err) };
+    }
+}
+
+/**
  * Build deterministic BF1942_r.exe CLI arguments (all flags verified in BF1942_r.exe v1.61).
  *
  * @param {object} opts
@@ -1170,6 +1199,14 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         const extraWithWindowed = preflight.forceWindowed
             ? `${cfg.debuggerExtraArgs ? `${cfg.debuggerExtraArgs} ` : ""}+fullscreen 0`
             : cfg.debuggerExtraArgs;
+        if (levelName) {
+            const syncRes = syncMapListForHost(exeInfo.cwd, { levelName, gameMode, modName });
+            if (syncRes.ok) {
+                logOut(`[BF1942 Debugger] Synced ${syncRes.path} -> ${syncRes.levelName} ${syncRes.gameMode} ${syncRes.modName}`);
+            } else if (syncRes.error) {
+                logOut(`[BF1942 Debugger] Warning: could not update maplist.con (${syncRes.error})`);
+            }
+        }
         const args = buildLaunchArgs({
             mode,
             modName,
@@ -1388,6 +1425,12 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
                 gameMode: gmPick.value,
                 extraArgs: ""
             });
+            const syncRes = syncMapListForHost(exeInfo.cwd, { levelName, gameMode: gmPick.value, modName });
+            if (syncRes.ok) {
+                logOut(`[BF1942 Run] Synced ${syncRes.path} -> ${syncRes.levelName} ${syncRes.gameMode} ${syncRes.modName}`);
+            } else if (syncRes.error) {
+                logOut(`[BF1942 Run] Warning: could not update maplist.con (${syncRes.error})`);
+            }
         }
 
         const cmdPreview = `"${path.basename(exeInfo.exePath)}" ${args.join(" ")}`;
@@ -1507,6 +1550,7 @@ module.exports = {
     CONFLICTING_DEBUG_DLLS,
     parseExtraArgs,
     buildWindowsStartProcessCommand,
+    syncMapListForHost,
     detectLevelGameModes,
     resolveRetailExe,
     detectConflictingDlls,
