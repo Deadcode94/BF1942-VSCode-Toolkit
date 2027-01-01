@@ -785,7 +785,7 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
                 ? "Unpacked mod/level active: no separate BF1942_r.exe was found in your dev folder (e.g. GCMod / ApacheDevDump root). A separate debugger install is recommended over the main game directory."
                 : "No separate BF1942_r.exe was found in your unpacked dev folder or settings. Locate a separate BF1942_r.exe to debug unpacked mods/levels.";
 
-            const pick = await vscode.window.showWarningMessage(msg, ...buttons);
+            const pick = await vscode.window.showWarningMessage(msg, { modal: true }, ...buttons);
             if (pick === "Locate Separate BF1942_r.exe...") {
                 return promptForDebuggerExeFile();
             }
@@ -795,6 +795,7 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
             if (pick === "Configure Paths") {
                 await vscode.commands.executeCommand("bf1942.configurePaths");
             }
+            logOut("[BF1942 Debugger] Launch cancelled: no separate BF1942_r.exe selected.");
             return null;
         }
 
@@ -808,6 +809,7 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
 
         const pick = await vscode.window.showWarningMessage(
             "BF1942_r.exe was not found in your BF1942 install folder or active dev root.",
+            { modal: true },
             "Locate BF1942_r.exe...",
             "Configure Paths"
         );
@@ -817,6 +819,7 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         if (pick === "Configure Paths") {
             await vscode.commands.executeCommand("bf1942.configurePaths");
         }
+        logOut("[BF1942 Debugger] Launch cancelled: BF1942_r.exe not found.");
         return null;
     }
 
@@ -827,6 +830,7 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
 
         const pick = await vscode.window.showWarningMessage(
             "BF1942.exe was not found in your configured BF1942 game install folder.",
+            { modal: true },
             "Locate BF1942.exe...",
             "Configure Paths"
         );
@@ -888,10 +892,10 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         if (dlls.length === 0) {
             buttons.push("Don't Warn Again");
         }
-        buttons.push("Cancel");
 
-        const pick = await vscode.window.showWarningMessage(notes.join(" "), ...buttons);
-        if (!pick || pick === "Cancel") {
+        const pick = await vscode.window.showWarningMessage(notes.join("\n\n"), { modal: true }, ...buttons);
+        if (!pick) {
+            logOut("[BF1942 Debugger] Launch cancelled at preflight dialog.");
             return { proceed: false, forceWindowed: false };
         }
         if (pick === "Don't Warn Again" && context && context.globalState) {
@@ -978,6 +982,7 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
 
         const exeInfo = resolvedExe || await resolveOrPromptDebuggerExe();
         if (!exeInfo) return;
+        logOut(`[BF1942 Debugger] Resolved executable: ${exeInfo.exePath} (${exeInfo.source})`);
 
         const cfg = getRunnerConfig();
         const preflight = await confirmDebuggerPreflight(exeInfo, cfg.debuggerExtraArgs);

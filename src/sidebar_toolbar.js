@@ -419,10 +419,13 @@ function buildSidebarToolbarHtml(initialState = {}) {
         if (runBtnEl) {
             const hasRetail = Boolean(s.retailExeFound);
             runBtnEl.classList.toggle("warn-btn", !hasRetail);
-            runBtnEl.classList.toggle("ready-run", hasRetail);
-            runBtnEl.title = hasRetail
-                ? ("Run retail BF1942.exe for '" + modName + "'")
-                : "BF1942.exe not found in game install folder — click to locate BF1942.exe";
+            runBtnEl.classList.toggle("muted-btn", hasRetail && hasUnpacked);
+            runBtnEl.classList.toggle("ready-run", hasRetail && !hasUnpacked);
+            runBtnEl.title = !hasRetail
+                ? "BF1942.exe not found in game install folder — click to locate BF1942.exe"
+                : (hasUnpacked
+                    ? "Runs installed packed BF1942.exe (unpacked edits require Build & Deploy first; use Debug for live unpacked testing)"
+                    : ("Run retail BF1942.exe for '" + modName + "'"));
         }
         if (debugBtnEl) {
             const hasDbg = Boolean(s.debuggerExeFound);
