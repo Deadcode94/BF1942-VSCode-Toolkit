@@ -40,6 +40,29 @@ function findChildCI(dir, targetName) {
     return null;
 }
 
+function psQuote(s) {
+    return "'" + String(s || "").replace(/'/g, "''") + "'";
+}
+
+/**
+ * Build a Windows PowerShell `Start-Process` command line for ShellExecute fallback
+ * when direct `CreateProcessW` (`child_process.spawn`) fails with EACCES / ERROR_ELEVATION_REQUIRED
+ * (e.g. BF1942.exe or BF1942_r.exe configured with "Run as administrator" or XP compat shims).
+ */
+function buildWindowsStartProcessCommand(exePath, args, cwd, waitForExit = false) {
+    const parts = [
+        `Start-Process -FilePath ${psQuote(exePath)}`,
+        `-WorkingDirectory ${psQuote(cwd)}`
+    ];
+    if (Array.isArray(args) && args.length > 0) {
+        parts.push(`-ArgumentList @(${args.map(psQuote).join(",")})`);
+    }
+    if (waitForExit) {
+        parts.push("-Wait");
+    }
+    return parts.join(" ");
+}
+
 /**
  * Split a CLI extra-arguments string into argv tokens, honoring double/single quotes.
  */
@@ -977,41 +1000,7 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         const cmdPreview = `"${path.basename(exeInfo.exePath)}" ${args.join(" ")}`;
         logOut(`[BF1942 Debugger] Launching: ${cmdPreview} (cwd: ${exeInfo.cwd})`);
 
-        let child;
-        try {
-            child = spawn(exeInfo.exePath, args, {
-                cwd: exeInfo.cwd,
-                windowsHide: false,
-                stdio: "ignore"
-            });
-        } catch (err) {
-            vscode.window.showErrorMessage(`BF1942 Debugger failed to start: ${err.message}`);
-            return;
-        }
-
-        activeProc = child;
-        activeMeta = { mode, modName, levelName, gameMode, exePath: exeInfo.exePath, cwd: exeInfo.cwd };
-
-        const launchMsg = mode === "dedicated"
-            ? `BF1942_r.exe (+dedicated 1) running for ${modName}${levelName ? ` / ${levelName}` : ""}. Stop when ready to capture logs.`
-            : `BF1942_r.exe launched for ${modName}${levelName ? ` / ${levelName}` : ""}. Logs will be analyzed on exit.`;
-
-        vscode.window.showInformationMessage(launchMsg, "Stop Debugger", "Inspect Latest Log").then((btn) => {
-            if (btn === "Stop Debugger") {
-                vscode.commands.executeCommand("bf1942.stopDebugger");
-            } else if (btn === "Inspect Latest Log") {
-                vscode.commands.executeCommand("bf1942.inspectLatestDebugLog");
-            }
-        });
-
-        child.on("error", (err) => {
-            if (activeProc === child) activeProc = null;
-            logOut(`[BF1942 Debugger] Process error: ${err.message}`);
-            vscode.window.showErrorMessage(`BF1942_r.exe error: ${err.message}`);
-        });
-
-        child.on("close", async (exitCode) => {
-            if (activeProc === child) activeProc = null;
+        const handleDebugExit = async (exitCode) => {
             logOut(`[BF1942 Debugger] Process exited (code ${exitCode ?? "null"}). Scanning Logs/...`);
 
             // Re-discover log dirs in case Mods/<Mod>/Logs/ was created during this run
@@ -1044,6 +1033,83 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
                     ? `exit=${exitCode ?? 0}; ${parsed.asserts.length} unique assert(s), ${parsed.scriptErrors.length} script error(s), ${parsed.engineErrors.length} engine error(s)`
                     : `exit=${exitCode ?? 0}; args=${args.join(" ")}`
             });
+        };
+
+        const launchViaShellExecute = () => {
+            const psCmd = buildWindowsStartProcessCommand(exeInfo.exePath, args, exeInfo.cwd, true);
+            logOut(`[BF1942 Debugger] Retrying via Windows ShellExecute (UAC/compat shim): ${psCmd}`);
+            const psChild = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psCmd], {
+                cwd: exeInfo.cwd,
+                windowsHide: true,
+                stdio: ["ignore", "ignore", "pipe"]
+            });
+            let psErr = "";
+            if (psChild.stderr) {
+                psChild.stderr.on("data", (d) => { psErr += d.toString("utf8"); });
+            }
+            activeProc = psChild;
+            activeMeta = { mode, modName, levelName, gameMode, exePath: exeInfo.exePath, cwd: exeInfo.cwd };
+            psChild.on("error", (err) => {
+                if (activeProc === psChild) activeProc = null;
+                logOut(`[BF1942 Debugger] ShellExecute launch failed: ${err.message}`);
+                vscode.window.showErrorMessage(`BF1942_r.exe failed to start: ${err.message}`);
+            });
+            psChild.on("close", async (exitCode) => {
+                if (activeProc === psChild) activeProc = null;
+                if (psErr.trim()) {
+                    logOut(`[BF1942 Debugger] PowerShell stderr: ${psErr.trim()}`);
+                }
+                await handleDebugExit(exitCode);
+            });
+        };
+
+        let child;
+        try {
+            child = spawn(exeInfo.exePath, args, {
+                cwd: exeInfo.cwd,
+                windowsHide: false,
+                stdio: "ignore"
+            });
+        } catch (err) {
+            if (process.platform === "win32" && err && err.code === "EACCES") {
+                launchViaShellExecute();
+                return;
+            }
+            vscode.window.showErrorMessage(`BF1942 Debugger failed to start: ${err.message}`);
+            return;
+        }
+
+        let fellBackToShell = false;
+        activeProc = child;
+        activeMeta = { mode, modName, levelName, gameMode, exePath: exeInfo.exePath, cwd: exeInfo.cwd };
+
+        const launchMsg = mode === "dedicated"
+            ? `BF1942_r.exe (+dedicated 1) running for ${modName}${levelName ? ` / ${levelName}` : ""}. Stop when ready to capture logs.`
+            : `BF1942_r.exe launched for ${modName}${levelName ? ` / ${levelName}` : ""}. Logs will be analyzed on exit.`;
+
+        vscode.window.showInformationMessage(launchMsg, "Stop Debugger", "Inspect Latest Log").then((btn) => {
+            if (btn === "Stop Debugger") {
+                vscode.commands.executeCommand("bf1942.stopDebugger");
+            } else if (btn === "Inspect Latest Log") {
+                vscode.commands.executeCommand("bf1942.inspectLatestDebugLog");
+            }
+        });
+
+        child.on("error", (err) => {
+            if (activeProc === child) activeProc = null;
+            if (process.platform === "win32" && err && err.code === "EACCES") {
+                fellBackToShell = true;
+                launchViaShellExecute();
+                return;
+            }
+            logOut(`[BF1942 Debugger] Process error: ${err.message}`);
+            vscode.window.showErrorMessage(`BF1942_r.exe error: ${err.message}`);
+        });
+
+        child.on("close", async (exitCode) => {
+            if (fellBackToShell) return;
+            if (activeProc === child) activeProc = null;
+            await handleDebugExit(exitCode);
         });
     }
 
@@ -1137,6 +1203,30 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         const cmdPreview = `"${path.basename(exeInfo.exePath)}" ${args.join(" ")}`;
         logOut(`[BF1942 Run] Launching retail: ${cmdPreview} (cwd: ${exeInfo.cwd})`);
 
+        const launchRetailViaShellExecute = () => {
+            const psCmd = buildWindowsStartProcessCommand(exeInfo.exePath, args, exeInfo.cwd, false);
+            logOut(`[BF1942 Run] Retrying retail launch via Windows ShellExecute (UAC/compat shim): ${psCmd}`);
+            const psChild = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psCmd], {
+                cwd: exeInfo.cwd,
+                windowsHide: true,
+                stdio: ["ignore", "ignore", "pipe"]
+            });
+            let psErr = "";
+            if (psChild.stderr) {
+                psChild.stderr.on("data", (d) => { psErr += d.toString("utf8"); });
+            }
+            psChild.on("error", (err) => {
+                logOut(`[BF1942 Run] ShellExecute error: ${err.message}`);
+                vscode.window.showErrorMessage(`BF1942.exe failed to start: ${err.message}`);
+            });
+            psChild.on("close", (code) => {
+                if (code && code !== 0 && psErr.trim()) {
+                    logOut(`[BF1942 Run] PowerShell stderr (code ${code}): ${psErr.trim()}`);
+                    vscode.window.showErrorMessage(`BF1942.exe failed to start: ${psErr.trim().slice(0, 200)}`);
+                }
+            });
+        };
+
         try {
             const child = spawn(exeInfo.exePath, args, {
                 cwd: exeInfo.cwd,
@@ -1145,6 +1235,10 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
                 stdio: "ignore"
             });
             child.on("error", (err) => {
+                if (process.platform === "win32" && err && err.code === "EACCES") {
+                    launchRetailViaShellExecute();
+                    return;
+                }
                 logOut(`[BF1942 Run] Process error: ${err.message}`);
                 vscode.window.showErrorMessage(`BF1942.exe failed to start: ${err.message}`);
             });
@@ -1161,6 +1255,10 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
                 note: `args=${args.join(" ")}`
             });
         } catch (err) {
+            if (process.platform === "win32" && err && err.code === "EACCES") {
+                launchRetailViaShellExecute();
+                return;
+            }
             vscode.window.showErrorMessage(`BF1942.exe failed to start: ${err.message}`);
         }
     });
@@ -1218,6 +1316,7 @@ module.exports = {
     GAME_MODES,
     CONFLICTING_DEBUG_DLLS,
     parseExtraArgs,
+    buildWindowsStartProcessCommand,
     resolveRetailExe,
     detectConflictingDlls,
     resolveDebuggerExe,

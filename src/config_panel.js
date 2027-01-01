@@ -287,11 +287,11 @@ function buildConfigPanelHtml(nonce) {
 
     <div id="probeBanner" class="probe-banner"></div>
 
-    <!-- Section 1: Core Paths & RFA Engine -->
+    <!-- Section 1: Core Paths -->
     <section class="card">
         <div class="card-header">
-            <span>Core Paths &amp; RFA Engine</span>
-            <span class="meta-note">Tier 1 editing works without these; required for .rfa browsing, auditing &amp; packing</span>
+            <span>Core Paths</span>
+            <span class="meta-note">Required for .rfa browsing, cross-mod validation, running &amp; direct deploy</span>
         </div>
 
         <div class="row">
@@ -310,36 +310,6 @@ function buildConfigPanelHtml(nonce) {
                 <button class="primary" data-action="browseGame">Browse...</button>
                 <button data-action="clearGame" id="btnClearGame">Clear</button>
             </div>
-        </div>
-
-        <div class="row">
-            <div class="label-col">
-                <div class="label-title">
-                    <span>RFA &amp; LZO1X-1 Archive Engine</span>
-                    <span id="badgeReadout" class="badge badge-ok"><span class="dot"></span><span>Built-in</span></span>
-                </div>
-                <div class="label-desc">Pure-JS clean-room <code>.rfa</code> reader/packer, LZO1X-1 codec &amp; XML compilers</div>
-            </div>
-            <div class="value-col">
-                <div id="valReadout" class="path-box">Built-in Pure-JS Runtime (Zero External Dependencies)</div>
-                <div id="noteReadout" class="meta-note">No <code>python-lzo</code>, Conda, or external Readout Scripts required</div>
-            </div>
-            <div class="actions-col"></div>
-        </div>
-
-        <div class="row">
-            <div class="label-col">
-                <div class="label-title">
-                    <span>Script Validator, Auditor &amp; Symbol Engine</span>
-                    <span id="badgePython" class="badge badge-ok"><span class="dot"></span><span>Built-in</span></span>
-                </div>
-                <div class="label-desc">Pure-JS background worker thread validating <code>.con</code>, <code>.inc</code>, <code>.ssc</code>, <code>.rs</code>, <code>.rcm</code>, <code>.sm</code> &amp; <code>.wav</code></div>
-            </div>
-            <div class="value-col">
-                <div id="valPython" class="path-box">Built-in Pure-JS Worker Thread (Zero External Dependencies)</div>
-                <div id="notePython" class="meta-note">No Python installation or external packages required</div>
-            </div>
-            <div class="actions-col"></div>
         </div>
     </section>
 
@@ -519,16 +489,6 @@ function buildConfigPanelHtml(nonce) {
         }
         setPathBox(document.getElementById("valGame"), s.gameInstallPath, "Not configured — click Browse...");
         document.getElementById("btnClearGame").disabled = !s.gameSettingExplicit;
-
-        // Built-in RFA & LZO1X-1 Engine
-        setBadge(document.getElementById("badgeReadout"), "ok", "Built-in");
-        setPathBox(document.getElementById("valReadout"), "Built-in Pure-JS Runtime (.rfa v1.0/v1.1 + LZO1X-1 + Lexicon/Meme XML)", "");
-        document.getElementById("noteReadout").textContent = "Zero external dependencies — no python-lzo, Conda, or external scripts needed";
-
-        // Built-in Pure-JS Validator Worker
-        setBadge(document.getElementById("badgePython"), "ok", "Built-in");
-        setPathBox(document.getElementById("valPython"), "Built-in Pure-JS Worker Thread (.con / .inc / .ssc / .rs / .rcm / .sm / .wav)", "");
-        document.getElementById("notePython").textContent = "Zero external dependencies — no Python installation or external packages needed";
 
         // Backups
         const bMode = s.backupsMode || "ask";

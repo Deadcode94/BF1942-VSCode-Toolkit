@@ -675,11 +675,12 @@ describe("Whole-File Disk Parse Cache (V8) & Worker Thread Execution", () => {
         const rfaArchive = require("../../src/rfa_archive");
         const { buildConfigPanelHtml } = require("../../src/config_panel");
 
-        // Verify Config Panel HTML renders Built-in Pure-JS Worker Thread without Python browse buttons
+        // Verify Config Panel HTML no longer shows legacy RFA/Python engine rows
         const cfgHtml = buildConfigPanelHtml("testnonce");
-        assert.match(cfgHtml, /Script Validator, Auditor &amp; Symbol Engine/);
-        assert.match(cfgHtml, /Built-in Pure-JS Worker Thread/);
+        assert.match(cfgHtml, /BF1942 Game Install Folder/);
         assert.doesNotMatch(cfgHtml, /data-action="browsePython"/);
+        assert.doesNotMatch(cfgHtml, /id="badgeReadout"/);
+        assert.doesNotMatch(cfgHtml, /id="badgePython"/);
 
         withTempDir("bf42-packed-parity-", (td) => {
             const unpRoot = path.join(td, "UnpackedMod");

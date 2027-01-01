@@ -332,6 +332,16 @@ describe("debug_runner.js — BF1942_r.exe Launch Args, Exe Discovery & Log Pars
             fs.writeFileSync(path.join(tmp, "GCMod", "BF1942_r.exe"), "MZ");
             const sep = debugRunner.resolveDebuggerExe({ currentModRoot: modSrc, gameInstallPath: gameDir, preferSeparate: true });
             assert.ok(sep && sep.source === "mod-root-parent");
+
+            const psCmd = debugRunner.buildWindowsStartProcessCommand(
+                "C:\\Games\\EA Games\\BF1942\\BF1942_r.exe",
+                ["+game", "GCMOD", "+fullscreen", "0"],
+                "C:\\Games\\EA Games\\BF1942",
+                true
+            );
+            assert.match(psCmd, /Start-Process -FilePath 'C:\\Games\\EA Games\\BF1942\\BF1942_r\.exe'/);
+            assert.match(psCmd, /-ArgumentList @\('\+game','GCMOD','\+fullscreen','0'\)/);
+            assert.match(psCmd, /-Wait$/);
         });
 
         const html = sidebarToolbar.buildSidebarToolbarHtml({
