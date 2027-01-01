@@ -304,4 +304,49 @@ describe("debug_runner.js — BF1942_r.exe Launch Args, Exe Discovery & Log Pars
         assert.ok(md.includes("## Asserts (1 unique / 1 total)"));
         assert.ok(md.includes("objects/vehicles/land/myjeep/objects.con:42"));
     });
+
+    it("resolves retail BF1942.exe, prefers separate debugger for unpacked mods, detects conflicting DLLs, and renders Build/Run/Debug toolbar", () => {
+        const sidebarToolbar = require("../../src/sidebar_toolbar");
+
+        withTempDir("bf42-run-dbg-", (tmp) => {
+            const gameDir = path.join(tmp, "GameInstall");
+            const modSrc = path.join(tmp, "GCMod", "src");
+            fs.mkdirSync(gameDir, { recursive: true });
+            fs.mkdirSync(modSrc, { recursive: true });
+            fs.writeFileSync(path.join(gameDir, "BF1942.exe"), "MZ");
+            fs.writeFileSync(path.join(gameDir, "BF1942_r.exe"), "MZ");
+            fs.writeFileSync(path.join(gameDir, "dsound.dll"), "MZ");
+
+            const retail = debugRunner.resolveRetailExe(gameDir);
+            assert.ok(retail && retail.source === "game-install");
+            assert.equal(path.basename(retail.exePath), "BF1942.exe");
+
+            assert.deepEqual(debugRunner.detectConflictingDlls(gameDir), ["dsound.dll"]);
+
+            // Unpacked mod with ONLY game-install BF1942_r.exe -> preferSeparate returns null (prompts user)
+            assert.equal(
+                debugRunner.resolveDebuggerExe({ currentModRoot: modSrc, gameInstallPath: gameDir, preferSeparate: true }),
+                null
+            );
+            // Adding a separate BF1942_r.exe in GCMod/ (parent of src/) resolves immediately
+            fs.writeFileSync(path.join(tmp, "GCMod", "BF1942_r.exe"), "MZ");
+            const sep = debugRunner.resolveDebuggerExe({ currentModRoot: modSrc, gameInstallPath: gameDir, preferSeparate: true });
+            assert.ok(sep && sep.source === "mod-root-parent");
+        });
+
+        const html = sidebarToolbar.buildSidebarToolbarHtml({
+            modName: "bf1942",
+            isConfigured: true,
+            isUnpacked: false,
+            hasUnpackedTarget: false,
+            retailExeFound: false,
+            debuggerExeFound: false
+        });
+        assert.match(html, /id="btn-build"/);
+        assert.match(html, /id="btn-run"/);
+        assert.match(html, /id="btn-debug"/);
+        assert.ok(sidebarToolbar.ALLOWED_COMMANDS.has("bf1942.quickBuildPack"));
+        assert.ok(sidebarToolbar.ALLOWED_COMMANDS.has("bf1942.runGame"));
+        assert.ok(sidebarToolbar.ALLOWED_COMMANDS.has("bf1942.launchDebugger"));
+    });
 });

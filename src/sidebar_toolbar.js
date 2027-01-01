@@ -12,6 +12,9 @@ const ALLOWED_COMMANDS = new Set([
     "bf1942.openMaterialMatrix",
     "bf1942.scaffoldNew",
     "bf1942.configurePaths",
+    "bf1942.quickBuildPack",
+    "bf1942.runGame",
+    "bf1942.launchDebugger",
     "bf1942.checkLevel",
     "bf1942.refreshModExplorer",
     "bf1942.openWalkthrough"
@@ -200,6 +203,21 @@ function buildSidebarToolbarHtml(initialState = {}) {
         background: rgba(204, 167, 0, 0.16);
     }
     .act-btn.stale-hi:hover { background: rgba(204, 167, 0, 0.26); }
+    .act-btn.warn-btn {
+        border-color: rgba(204, 167, 0, 0.6);
+        background: rgba(204, 167, 0, 0.13);
+        color: var(--warn);
+    }
+    .act-btn.warn-btn:hover { background: rgba(204, 167, 0, 0.24); }
+    .act-btn.muted-btn {
+        opacity: 0.52;
+        color: var(--muted);
+        border-style: dashed;
+    }
+    .act-btn.muted-btn:hover { opacity: 0.85; }
+    .act-btn.ready-run {
+        border-color: rgba(63, 185, 80, 0.35);
+    }
 
     .foot-row {
         display: flex;
@@ -283,6 +301,18 @@ function buildSidebarToolbarHtml(initialState = {}) {
             <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>
             <span>Settings</span>
         </button>
+        <button id="btn-build" class="act-btn" data-cmd="bf1942.quickBuildPack" title="Build &amp; Pack unpacked level/mod (.rfa, delta _00x.rfa, XMLs)">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 14 5.2v5.6L8 14 2 10.8V5.2L8 2Z"/><path d="M2 5.2 8 8.4l6-3.2M8 8.4V14"/></svg>
+            <span>Build</span>
+        </button>
+        <button id="btn-run" class="act-btn" data-cmd="bf1942.runGame" title="Run retail BF1942.exe from your game install folder">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3v10l8.5-5-8.5-5Z"/></svg>
+            <span>Run</span>
+        </button>
+        <button id="btn-debug" class="act-btn" data-cmd="bf1942.launchDebugger" title="Debug with BF1942_r.exe and capture engine logs">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="6" height="7" rx="3"/><path d="M6.5 5V3.5a1.5 1.5 0 0 1 3 0V5M2.5 7.5H5M11 7.5h2.5M2.5 10.5H5M11 10.5h2.5M3.5 4.8 5.2 6M12.5 4.8 10.8 6"/></svg>
+            <span>Debug</span>
+        </button>
     </div>
 
     <div class="foot-row">
@@ -312,6 +342,9 @@ function buildSidebarToolbarHtml(initialState = {}) {
     const statusTxtEl = document.getElementById("status-txt");
     const validateBtnEl = document.getElementById("btn-validate");
     const auditBtnEl = document.getElementById("btn-audit");
+    const buildBtnEl = document.getElementById("btn-build");
+    const runBtnEl = document.getElementById("btn-run");
+    const debugBtnEl = document.getElementById("btn-debug");
 
     function applyState(st) {
         const s = st && typeof st === "object" ? st : {};
@@ -374,6 +407,32 @@ function buildSidebarToolbarHtml(initialState = {}) {
             auditBtnEl.title = s.hasAudit
                 ? ("Open Audit Report (" + (Number(s.auditErrors) || 0) + " errors, " + (Number(s.auditWarnings) || 0) + " warnings)")
                 : "Open Audit Report (runs full mod validation if not yet audited)";
+        }
+
+        const hasUnpacked = Boolean(s.hasUnpackedTarget || s.isUnpacked);
+        if (buildBtnEl) {
+            buildBtnEl.classList.toggle("muted-btn", !hasUnpacked);
+            buildBtnEl.title = hasUnpacked
+                ? ("Build & Pack unpacked " + modName + " (.rfa, delta _00x.rfa, diff, Lexicon/Menu XMLs)")
+                : "Build / Pack (not pertinent for read-only installed .rfa mods — click to browse an unpacked folder)";
+        }
+        if (runBtnEl) {
+            const hasRetail = Boolean(s.retailExeFound);
+            runBtnEl.classList.toggle("warn-btn", !hasRetail);
+            runBtnEl.classList.toggle("ready-run", hasRetail);
+            runBtnEl.title = hasRetail
+                ? ("Run retail BF1942.exe for '" + modName + "'")
+                : "BF1942.exe not found in game install folder — click to locate BF1942.exe";
+        }
+        if (debugBtnEl) {
+            const hasDbg = Boolean(s.debuggerExeFound);
+            const needsSep = Boolean(s.debuggerNeedsSeparate);
+            debugBtnEl.classList.toggle("warn-btn", !hasDbg);
+            debugBtnEl.title = hasDbg
+                ? ("Debug '" + modName + "' with BF1942_r.exe (log capture)")
+                : (needsSep
+                    ? "Unpacked mod active: separate BF1942_r.exe not found in dev folder — click to locate or use game folder debugger"
+                    : "BF1942_r.exe not found — click to locate BF1942_r.exe");
         }
     }
 
@@ -445,6 +504,13 @@ function registerSidebarToolbar(vscode, context, vfsCtrl) {
     const subs = [reg];
     if (vfsCtrl && typeof vfsCtrl.onDidChangeContext === "function") {
         subs.push(vfsCtrl.onDidChangeContext(() => pushState()));
+    }
+    if (vscode.workspace && typeof vscode.workspace.onDidChangeConfiguration === "function") {
+        subs.push(vscode.workspace.onDidChangeConfiguration((e) => {
+            if (e && typeof e.affectsConfiguration === "function" && e.affectsConfiguration("bf1942")) {
+                pushState();
+            }
+        }));
     }
     context.subscriptions.push(...subs);
 

@@ -3502,14 +3502,45 @@ function createVfsController(vscode, context) {
 
     function getToolbarState() {
         const cfg = getEffectiveConfig();
+        const rawCfg = vscode.workspace.getConfiguration("bf1942");
+        const debuggerExePath = String(rawCfg.get("debuggerExePath", "") || "").trim();
         const isUnpacked = Boolean(state.currentModRoot);
+        const hasUnpackedTarget = Boolean(state.currentModRoot || state.currentLevelDir);
         const isConfigured = Boolean(cfg.gameInstallPath || state.currentModRoot || state.currentLevelDir);
         const hasAudit = Boolean(state.lastModAuditPayload);
+        let retailExeFound = false;
+        let debuggerExeFound = false;
+        let debuggerNeedsSeparate = false;
+        try {
+            const dbgRunner = require("./debug_runner");
+            retailExeFound = Boolean(dbgRunner.resolveRetailExe(cfg.gameInstallPath));
+            const dbgHit = dbgRunner.resolveDebuggerExe({
+                debuggerExePath,
+                currentModRoot: state.currentModRoot || "",
+                gameInstallPath: cfg.gameInstallPath || "",
+                preferSeparate: hasUnpackedTarget
+            });
+            debuggerExeFound = Boolean(dbgHit);
+            if (hasUnpackedTarget && !debuggerExeFound) {
+                debuggerNeedsSeparate = Boolean(dbgRunner.resolveDebuggerExe({
+                    debuggerExePath,
+                    currentModRoot: state.currentModRoot || "",
+                    gameInstallPath: cfg.gameInstallPath || "",
+                    preferSeparate: false
+                }));
+            }
+        } catch (_err) {
+            // non-fatal
+        }
         return {
             modName: state.activeMod || "bf1942",
             modRoot: state.currentModRoot || "",
             levelName: state.currentLevelName || "",
             isUnpacked,
+            hasUnpackedTarget,
+            retailExeFound,
+            debuggerExeFound,
+            debuggerNeedsSeparate,
             modeLabel: !isConfigured ? "Setup" : (isUnpacked ? "Unpacked" : "Installed"),
             isConfigured,
             isBusy: Boolean(state.isBusy),

@@ -72,14 +72,85 @@ function parseExtraArgs(rawStr) {
     return args;
 }
 
+const CONFLICTING_DEBUG_DLLS = [
+    "dsound.dll",
+    "dinput8.dll",
+    "d3d8.dll",
+    "ddraw.dll",
+    "bf42plus.dll",
+    "bfplusplus.dll",
+    "dxwrapper.dll"
+];
+
+function isPathInsideDir(targetPath, parentDir) {
+    if (!targetPath || !parentDir) return false;
+    const normTarget = path.resolve(targetPath).toLowerCase();
+    const normParent = path.resolve(parentDir).toLowerCase();
+    return normTarget === normParent || normTarget.startsWith(normParent + path.sep);
+}
+
+/**
+ * Resolve retail BF1942.exe inside the configured BF1942 game install directory.
+ */
+function resolveRetailExe(gameInstallPath = "") {
+    if (!gameInstallPath) return null;
+    const resolved = path.resolve(gameInstallPath);
+    try {
+        if (!fs.existsSync(resolved)) return null;
+        const st = fs.statSync(resolved);
+        if (st.isFile() && path.basename(resolved).toLowerCase() === "bf1942.exe") {
+            return { exePath: resolved, cwd: path.dirname(resolved), source: "game-install" };
+        }
+        if (st.isDirectory()) {
+            const hit = findChildCI(resolved, "BF1942.exe");
+            if (hit && fs.statSync(hit).isFile()) {
+                return { exePath: hit, cwd: resolved, source: "game-install" };
+            }
+        }
+    } catch (_err) {
+        return null;
+    }
+    return null;
+}
+
+/**
+ * Detect common injected .dll mods/wrappers (e.g. dsound.dll, BF++) in an executable folder
+ * that are known to crash BF1942_r.exe on startup.
+ */
+function detectConflictingDlls(exeDir) {
+    if (!exeDir || !fs.existsSync(exeDir)) return [];
+    const found = [];
+    for (const dll of CONFLICTING_DEBUG_DLLS) {
+        const hit = findChildCI(exeDir, dll);
+        if (hit) {
+            try {
+                if (fs.statSync(hit).isFile()) found.push(path.basename(hit));
+            } catch (_err) {
+                // ignore
+            }
+        }
+    }
+    return found;
+}
+
 /**
  * Resolve BF1942_r.exe path with deterministic priority:
- *  1. Explicit `debuggerExePath` setting (file or directory containing BF1942_r.exe)
- *  2. Local `BF1942_r.exe` inside `currentModRoot` (or its parent if `currentModRoot` is `src/`)
- *  3. `<gameInstallPath>/BF1942_r.exe`
+ *  - When `preferSeparate` is true (unpacked mod / level dev workflow such as GCMod or ApacheDevDump):
+ *    1. Local `BF1942_r.exe` inside `currentModRoot` or its parent folder (e.g. `<mod>/src` -> `<mod>/BF1942_r.exe`)
+ *    2. Explicit `debuggerExePath` setting ONLY if it is outside `gameInstallPath`
+ *    (Returns `null` if only `<gameInstallPath>/BF1942_r.exe` exists, so the caller can prompt for a separate debugger.)
+ *  - When `preferSeparate` is false (installed packed mod or explicit fallback):
+ *    1. Explicit `debuggerExePath` setting (file or directory containing BF1942_r.exe)
+ *    2. Local `BF1942_r.exe` inside `currentModRoot` (or its parent if `currentModRoot` is `src/`)
+ *    3. `<gameInstallPath>/BF1942_r.exe`
  */
 function resolveDebuggerExe(options = {}) {
-    const { debuggerExePath = "", currentModRoot = "", gameInstallPath = "" } = options;
+    const {
+        debuggerExePath = "",
+        currentModRoot = "",
+        gameInstallPath = "",
+        preferSeparate = false
+    } = options;
 
     const probe = (candidate, source) => {
         if (!candidate) return null;
@@ -102,6 +173,23 @@ function resolveDebuggerExe(options = {}) {
         }
         return null;
     };
+
+    if (preferSeparate) {
+        if (currentModRoot) {
+            const pMod = probe(currentModRoot, "mod-root");
+            if (pMod && !isPathInsideDir(pMod.exePath, gameInstallPath)) return pMod;
+            const parentDir = path.dirname(path.resolve(currentModRoot));
+            if (parentDir && parentDir !== path.resolve(currentModRoot)) {
+                const pParent = probe(parentDir, "mod-root-parent");
+                if (pParent && !isPathInsideDir(pParent.exePath, gameInstallPath)) return pParent;
+            }
+        }
+        const pSet = probe(debuggerExePath, "setting");
+        if (pSet && !isPathInsideDir(pSet.exePath, gameInstallPath)) {
+            return pSet;
+        }
+        return null;
+    }
 
     const p1 = probe(debuggerExePath, "setting");
     if (p1) return p1;
@@ -626,13 +714,72 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         return parsed;
     }
 
+    async function promptForDebuggerExeFile() {
+        const picked = await vscode.window.showOpenDialog({
+            canSelectFiles: true,
+            canSelectFolders: false,
+            canSelectMany: false,
+            filters: { "BF1942 Debugger Executable": ["exe"] },
+            openLabel: "Select BF1942_r.exe"
+        });
+        if (!picked || picked.length === 0) return null;
+        const exePath = picked[0].fsPath;
+        await vscode.workspace.getConfiguration("bf1942").update(
+            "debuggerExePath",
+            exePath,
+            vscode.ConfigurationTarget.Global
+        );
+        return { exePath, cwd: path.dirname(exePath), source: "setting" };
+    }
+
     async function resolveOrPromptDebuggerExe() {
         const cfg = getRunnerConfig();
         const modRoot = typeof vfsCtrl.getCurrentModRoot === "function" ? vfsCtrl.getCurrentModRoot() : "";
+        const levelDir = typeof vfsCtrl.getCurrentLevelDir === "function" ? vfsCtrl.getCurrentLevelDir() : "";
+        const isUnpacked = Boolean(modRoot || levelDir);
+
+        if (isUnpacked) {
+            const separate = resolveDebuggerExe({
+                debuggerExePath: cfg.debuggerExePath,
+                currentModRoot: modRoot,
+                gameInstallPath: cfg.gameInstallPath,
+                preferSeparate: true
+            });
+            if (separate) return separate;
+
+            const gameFallback = resolveDebuggerExe({
+                debuggerExePath: cfg.debuggerExePath,
+                currentModRoot: modRoot,
+                gameInstallPath: cfg.gameInstallPath,
+                preferSeparate: false
+            });
+
+            const buttons = ["Locate Separate BF1942_r.exe..."];
+            if (gameFallback) buttons.push("Use Game Folder BF1942_r.exe");
+            buttons.push("Configure Paths");
+
+            const msg = gameFallback
+                ? "Unpacked mod/level active: no separate BF1942_r.exe was found in your dev folder (e.g. GCMod / ApacheDevDump root). A separate debugger install is recommended over the main game directory."
+                : "No separate BF1942_r.exe was found in your unpacked dev folder or settings. Locate a separate BF1942_r.exe to debug unpacked mods/levels.";
+
+            const pick = await vscode.window.showWarningMessage(msg, ...buttons);
+            if (pick === "Locate Separate BF1942_r.exe...") {
+                return promptForDebuggerExeFile();
+            }
+            if (pick === "Use Game Folder BF1942_r.exe" && gameFallback) {
+                return gameFallback;
+            }
+            if (pick === "Configure Paths") {
+                await vscode.commands.executeCommand("bf1942.configurePaths");
+            }
+            return null;
+        }
+
         const found = resolveDebuggerExe({
             debuggerExePath: cfg.debuggerExePath,
             currentModRoot: modRoot,
-            gameInstallPath: cfg.gameInstallPath
+            gameInstallPath: cfg.gameInstallPath,
+            preferSeparate: false
         });
         if (found) return found;
 
@@ -642,26 +789,95 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
             "Configure Paths"
         );
         if (pick === "Locate BF1942_r.exe...") {
+            return promptForDebuggerExeFile();
+        }
+        if (pick === "Configure Paths") {
+            await vscode.commands.executeCommand("bf1942.configurePaths");
+        }
+        return null;
+    }
+
+    async function resolveOrPromptRetailExe() {
+        const cfg = getRunnerConfig();
+        const found = resolveRetailExe(cfg.gameInstallPath);
+        if (found) return found;
+
+        const pick = await vscode.window.showWarningMessage(
+            "BF1942.exe was not found in your configured BF1942 game install folder.",
+            "Locate BF1942.exe...",
+            "Configure Paths"
+        );
+        if (pick === "Locate BF1942.exe...") {
             const picked = await vscode.window.showOpenDialog({
                 canSelectFiles: true,
                 canSelectFolders: false,
                 canSelectMany: false,
-                filters: { "BF1942 Debugger Executable": ["exe"] },
-                openLabel: "Select BF1942_r.exe"
+                filters: { "Battlefield 1942 Executable": ["exe"] },
+                openLabel: "Select BF1942.exe"
             });
             if (picked && picked.length > 0) {
                 const exePath = picked[0].fsPath;
+                const gameDir = path.dirname(exePath);
                 await vscode.workspace.getConfiguration("bf1942").update(
-                    "debuggerExePath",
-                    exePath,
+                    "gameInstallPath",
+                    gameDir,
                     vscode.ConfigurationTarget.Global
                 );
-                return { exePath, cwd: path.dirname(exePath), source: "setting" };
+                return { exePath, cwd: gameDir, source: "game-install" };
             }
         } else if (pick === "Configure Paths") {
             await vscode.commands.executeCommand("bf1942.configurePaths");
         }
         return null;
+    }
+
+    /**
+     * Warn users before launching BF1942_r.exe about ISO/CD requirements, windowed mode,
+     * and conflicting DLL mods (dsound.dll, BF++, etc.) — especially in the main game directory.
+     * Returns `{ proceed: boolean, forceWindowed: boolean }`.
+     */
+    async function confirmDebuggerPreflight(exeInfo, extraArgsStr) {
+        const cfg = getRunnerConfig();
+        const inGameDir = Boolean(cfg.gameInstallPath && isPathInsideDir(exeInfo.exePath, cfg.gameInstallPath));
+        const dlls = detectConflictingDlls(exeInfo.cwd);
+        const muted = Boolean(context && context.globalState && context.globalState.get("bf1942.debuggerPreflightMuted", false));
+
+        if (muted && dlls.length === 0) {
+            return { proceed: true, forceWindowed: false };
+        }
+
+        const notes = [
+            "BF1942_r.exe requires a mounted BF1942 .iso/CD (or a patched BF1942_r.exe)."
+        ];
+        if (inGameDir) {
+            notes.push("Running from the main game directory also requires windowed mode (+fullscreen 0) and disabling injected .dll mods (e.g. dsound.dll, BF++), or using a separate clean debug folder.");
+        }
+        if (dlls.length > 0) {
+            notes.push(`Detected potentially conflicting DLL(s) in '${exeInfo.cwd}': ${dlls.join(", ")}.`);
+        }
+
+        const hasFullscreenFlag = /\+fullscreen\b/i.test(String(extraArgsStr || ""));
+        const buttons = [];
+        if (inGameDir && !hasFullscreenFlag) {
+            buttons.push("Launch Windowed (+fullscreen 0)");
+        }
+        buttons.push("Launch Anyway");
+        if (dlls.length === 0) {
+            buttons.push("Don't Warn Again");
+        }
+        buttons.push("Cancel");
+
+        const pick = await vscode.window.showWarningMessage(notes.join(" "), ...buttons);
+        if (!pick || pick === "Cancel") {
+            return { proceed: false, forceWindowed: false };
+        }
+        if (pick === "Don't Warn Again" && context && context.globalState) {
+            await context.globalState.update("bf1942.debuggerPreflightMuted", true);
+        }
+        return {
+            proceed: true,
+            forceWindowed: pick === "Launch Windowed (+fullscreen 0)"
+        };
     }
 
     async function pickTargetLevel(modName, exeDir) {
@@ -714,7 +930,7 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         return picked.value;
     }
 
-    async function spawnAndMonitor({ mode, modName, levelName, gameMode }) {
+    async function spawnAndMonitor({ mode, modName, levelName, gameMode, resolvedExe = null }) {
         if (activeProc && !activeProc.killed && activeProc.exitCode === null) {
             const pick = await vscode.window.showWarningMessage(
                 `BF1942_r.exe is already running (${activeMeta ? `${activeMeta.modName} / ${activeMeta.levelName || "last map"}` : "active session"}).`,
@@ -730,16 +946,22 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
             activeProc = null;
         }
 
-        const exeInfo = await resolveOrPromptDebuggerExe();
+        const exeInfo = resolvedExe || await resolveOrPromptDebuggerExe();
         if (!exeInfo) return;
 
         const cfg = getRunnerConfig();
+        const preflight = await confirmDebuggerPreflight(exeInfo, cfg.debuggerExtraArgs);
+        if (!preflight.proceed) return;
+
+        const extraWithWindowed = preflight.forceWindowed
+            ? `${cfg.debuggerExtraArgs ? `${cfg.debuggerExtraArgs} ` : ""}+fullscreen 0`
+            : cfg.debuggerExtraArgs;
         const args = buildLaunchArgs({
             mode,
             modName,
             levelName,
             gameMode,
-            extraArgs: cfg.debuggerExtraArgs
+            extraArgs: extraWithWindowed
         });
         const overlayDir = extractOverlayPath(cfg.debuggerExtraArgs);
         const logDirs = discoverLogDirs(exeInfo.cwd, modName, overlayDir);
@@ -856,8 +1078,80 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
             mode: modePick.value,
             modName,
             levelName,
-            gameMode: gmPick.value
+            gameMode: gmPick.value,
+            resolvedExe: exeInfo
         });
+    });
+
+    const cmdRunGame = vscode.commands.registerCommand("bf1942.runGame", async (arg) => {
+        const modName = (arg && arg.modName) || (typeof vfsCtrl.getActiveMod === "function" ? vfsCtrl.getActiveMod() : "") || "bf1942";
+        const exeInfo = await resolveOrPromptRetailExe();
+        if (!exeInfo) return;
+
+        const launchPick = await vscode.window.showQuickPick(
+            [
+                {
+                    label: `$(play) Launch BF1942 (${modName}) — Main Menu`,
+                    description: `BF1942.exe +game ${modName} +restart 1`,
+                    value: "menu"
+                },
+                {
+                    label: `$(map) Launch Directly into Level (Local Host)...`,
+                    description: "Pick a level & gamemode to host locally in retail BF1942.exe",
+                    value: "level"
+                }
+            ],
+            {
+                title: `BF1942: Run Retail Game (${modName})`,
+                placeHolder: "Launch BF1942.exe to the main menu or directly into a level"
+            }
+        );
+        if (!launchPick) return;
+
+        let args = ["+game", modName, "+restart", "1"];
+        let levelName = "";
+        if (launchPick.value === "level") {
+            levelName = (arg && arg.levelName) || await pickTargetLevel(modName, exeInfo.cwd);
+            if (!levelName) return;
+            const gmPick = await vscode.window.showQuickPick(GAME_MODES, {
+                title: `BF1942 (${modName} / ${levelName}) — Game Mode`,
+                placeHolder: "Choose +gamePlayMode (Enter for Conquest)"
+            });
+            if (!gmPick) return;
+            args = buildLaunchArgs({
+                mode: "client",
+                modName,
+                levelName,
+                gameMode: gmPick.value,
+                extraArgs: ""
+            });
+        }
+
+        const cmdPreview = `"${path.basename(exeInfo.exePath)}" ${args.join(" ")}`;
+        logOut(`[BF1942 Run] Launching retail: ${cmdPreview} (cwd: ${exeInfo.cwd})`);
+
+        try {
+            const child = spawn(exeInfo.exePath, args, {
+                cwd: exeInfo.cwd,
+                windowsHide: false,
+                detached: true,
+                stdio: "ignore"
+            });
+            child.unref();
+            vscode.window.showInformationMessage(
+                `Launched retail BF1942.exe (${modName}${levelName ? ` / ${levelName}` : ""}).`
+            );
+            appendAudit({
+                op: "Run Retail Game (BF1942.exe)",
+                status: "ok",
+                mod: modName,
+                source: levelName || "(main menu)",
+                output: exeInfo.exePath,
+                note: `args=${args.join(" ")}`
+            });
+        } catch (err) {
+            vscode.window.showErrorMessage(`BF1942.exe failed to start: ${err.message}`);
+        }
     });
 
     const cmdLastMap = vscode.commands.registerCommand("bf1942.launchDebuggerLastMap", async () => {
@@ -906,12 +1200,15 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         }
     });
 
-    context.subscriptions.push(cmdLaunch, cmdLastMap, cmdInspectLog, cmdStop);
+    context.subscriptions.push(cmdLaunch, cmdRunGame, cmdLastMap, cmdInspectLog, cmdStop);
 }
 
 module.exports = {
     GAME_MODES,
+    CONFLICTING_DEBUG_DLLS,
     parseExtraArgs,
+    resolveRetailExe,
+    detectConflictingDlls,
     resolveDebuggerExe,
     buildLaunchArgs,
     extractOverlayPath,

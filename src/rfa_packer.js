@@ -2006,6 +2006,91 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
         }
     });
 
+    async function quickBuildPackCommand() {
+        const curModRoot = vfsCtrl.getCurrentModRoot();
+        const curLevelDir = vfsCtrl.getCurrentLevelDir();
+        const modName = vfsCtrl.getActiveMod() || "bf1942";
+        const isUnpacked = Boolean(curModRoot || curLevelDir);
+
+        const items = [];
+        if (curLevelDir) {
+            items.push({
+                label: `$(package) Pack Active Level: ${path.basename(curLevelDir)}.rfa`,
+                description: "Full LZO .rfa pack (with pre-pack validation & destination picker)",
+                detail: curLevelDir,
+                action: "packLevel"
+            });
+            items.push({
+                label: `$(diff) Pack Delta Patch (_00x.rfa) for ${path.basename(curLevelDir)}`,
+                description: "SHA-256 diff vs base .rfa stack (update existing _00k or create _00k+1)",
+                detail: "Smallest & fastest patch for iterating on an existing level",
+                action: "packPatch"
+            });
+            items.push({
+                label: `$(git-compare) Diff ${path.basename(curLevelDir)} vs Packed .rfa`,
+                description: "Inspect added, modified & unchanged files before packing",
+                action: "diffLevel"
+            });
+        }
+        if (curModRoot) {
+            items.push({
+                label: `$(archive) Pack Mod '${modName}' (Full Release / Core Only / Custom)`,
+                description: "Packs core archives, levels, manifest & compiles Lexicon/Menu XMLs",
+                detail: curModRoot,
+                action: "packMod"
+            });
+            items.push({
+                label: "$(file-code) Compile Lexicon & Menu XMLs Only",
+                description: "Compile lexiconAll.xml -> lexiconAll.dat & *.meme.xml -> MemeFile 2.0",
+                action: "compileXml"
+            });
+        }
+        if (!curLevelDir) {
+            items.push({
+                label: "$(package) Pack Level (.rfa)...",
+                description: isUnpacked ? "Choose an unpacked level folder to pack" : "Browse for an unpacked level folder",
+                action: "packLevel"
+            });
+            items.push({
+                label: "$(diff) Pack Delta Patch (_00x.rfa)...",
+                description: "Build or update a minimal _00x.rfa patch against a base .rfa stack",
+                action: "packPatch"
+            });
+            items.push({
+                label: "$(git-compare) Diff Unpacked Level vs Packed .rfa...",
+                description: "Compare an unpacked level folder against packed .rfa archive(s)",
+                action: "diffLevel"
+            });
+        }
+        if (!curModRoot) {
+            items.push({
+                label: "$(archive) Pack Mod (Full Release / Core Only)...",
+                description: "Browse for an unpacked mod folder to pack & compile XMLs",
+                action: "packMod"
+            });
+            items.push({
+                label: "$(file-code) Compile Lexicon & Menu XMLs...",
+                description: "Compile lexiconAll.xml & *.meme.xml in an unpacked mod folder",
+                action: "compileXml"
+            });
+        }
+
+        const pick = await vscode.window.showQuickPick(items, {
+            title: isUnpacked
+                ? `BF1942: Build & Pack (${modName} — Unpacked)`
+                : `BF1942: Build & Pack (Active mod '${modName}' is packed/read-only — pick unpacked target)`,
+            placeHolder: "Choose a pack, delta-patch, diff, or XML compile operation"
+        });
+        if (!pick) return;
+
+        if (pick.action === "packLevel") await packLevelCommand();
+        else if (pick.action === "packPatch") await packPatchCommand();
+        else if (pick.action === "diffLevel") await diffLevelCommand();
+        else if (pick.action === "packMod") await packModCommand();
+        else if (pick.action === "compileXml") await compileModXmlCommand();
+    }
+
+    const subQuickBuildPack = vscode.commands.registerCommand("bf1942.quickBuildPack", quickBuildPackCommand);
     const subPackLevel = vscode.commands.registerCommand("bf1942.packLevel", packLevelCommand);
     const subDiffLevel = vscode.commands.registerCommand("bf1942.diffLevel", diffLevelCommand);
     const subPackPatch = vscode.commands.registerCommand("bf1942.packPatch", packPatchCommand);
@@ -2014,7 +2099,7 @@ function registerRfaPacker(vscode, context, vfsCtrl) {
     const subManageBackups = vscode.commands.registerCommand("bf1942.manageBackups", manageBackupsCommand);
     const subShowOpLog = vscode.commands.registerCommand("bf1942.showOperationLog", showOperationLogCommand);
 
-    context.subscriptions.push(subDiffSerializer, subPackLevel, subDiffLevel, subPackPatch, subPackMod, subCompileXml, subManageBackups, subShowOpLog);
+    context.subscriptions.push(subDiffSerializer, subQuickBuildPack, subPackLevel, subDiffLevel, subPackPatch, subPackMod, subCompileXml, subManageBackups, subShowOpLog);
 
     return {
         configureBackupsMenu,
