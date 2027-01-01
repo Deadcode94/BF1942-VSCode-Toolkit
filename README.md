@@ -1,6 +1,6 @@
 # Battlefield 1942 VS Code Toolkit
 
-Clean-room, MIT-licensed VS Code extension and deterministic modding studio for **Battlefield 1942 (Refractor 1)**.
+Clean-room, MIT-licensed VS Code extension and deterministic modding studio for **Battlefield 1942 (Refractor 2)**.
 
 - **Self-Contained & Zero External Dependencies:** Everything—syntax intelligence, `.rfa` v1.0/v1.1 + LZO1X-1 reading/packing, `lexiconAll.dat` + `MemeFile 2.0` XML compilation, 5-layer VFS indexing, 3D/2D viewers, and background script/mod validation—runs natively inside VS Code.
 - **Full Modding Studio & `.rfa` VFS:** Layered `.rfa` + `_00x.rfa` VFS browsing, Mod Browser & Quick Actions sidebar, Unified 3D Vehicle/Entity Assembly Studio, 2D Level Tactical Map & `.raw` Terrain Viewer, Material & Damage Matrix, SHA-256 delta patching, retail `BF1942.exe` + `BF1942_r.exe` runners, and full mod/level auditing.
