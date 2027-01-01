@@ -342,6 +342,39 @@ describe("debug_runner.js — BF1942_r.exe Launch Args, Exe Discovery & Log Pars
             assert.match(psCmd, /Start-Process -FilePath 'C:\\Games\\EA Games\\BF1942\\BF1942_r\.exe'/);
             assert.match(psCmd, /-ArgumentList @\('\+game','GCMOD','\+fullscreen','0'\)/);
             assert.match(psCmd, /-Wait$/);
+
+            // Level gamemode detection (unpacked + packed .rfa)
+            const rfaArchive = require("../../src/rfa_archive");
+            const unpLvl = path.join(modSrc, "bf1942", "levels", "GC_Hoth");
+            fs.mkdirSync(path.join(unpLvl, "Conquest"), { recursive: true });
+            fs.mkdirSync(path.join(unpLvl, "CTF"), { recursive: true });
+            fs.writeFileSync(path.join(unpLvl, "Conquest.con"), "rem cq\n");
+            fs.writeFileSync(path.join(unpLvl, "CTF.con"), "rem ctf\n");
+            const unpGm = debugRunner.detectLevelGameModes({
+                levelName: "GC_Hoth",
+                modName: "GCMOD",
+                modRoot: modSrc,
+                includeUnpacked: true
+            });
+            assert.deepEqual(unpGm.modes, ["GPM_CQ", "GPM_CTF"]);
+            assert.equal(unpGm.source, "unpacked");
+
+            const rfaLvlsDir = path.join(gameDir, "Mods", "GCMOD", "Archives", "bf1942", "levels");
+            fs.mkdirSync(rfaLvlsDir, { recursive: true });
+            const pkdSrc = path.join(tmp, "PkdMap");
+            fs.mkdirSync(path.join(pkdSrc, "Coop"), { recursive: true });
+            fs.writeFileSync(path.join(pkdSrc, "Coop.con"), "rem coop\n");
+            const { packed: pairs } = rfaArchive.collectPackableFiles(pkdSrc, "bf1942/levels/GC_Endor");
+            rfaArchive.packRfaFiles(path.join(rfaLvlsDir, "GC_Endor.rfa"), pairs, { compressed: true });
+
+            const pkdGm = debugRunner.detectLevelGameModes({
+                levelName: "GC_Endor",
+                modName: "GCMOD",
+                exeDir: gameDir,
+                includeUnpacked: false
+            });
+            assert.deepEqual(pkdGm.modes, ["GPM_COOP"]);
+            assert.equal(pkdGm.source, "rfa");
         });
 
         const html = sidebarToolbar.buildSidebarToolbarHtml({

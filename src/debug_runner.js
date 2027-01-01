@@ -5,6 +5,7 @@ const path = require("path");
 const { spawn } = require("child_process");
 const opLog = require("./operation_log");
 const backupMgr = require("./backup_manager");
+const rfaArchive = require("./rfa_archive");
 const { listUnpackedLevelsFast, listLevelsInModFast } = require("./vfs_integration");
 
 const GAME_MODES = [
@@ -15,6 +16,144 @@ const GAME_MODES = [
     { label: "Objective Mode (GPM_OBJECTIVE)", description: "Objective assault/defense mode", value: "GPM_OBJECTIVE" },
     { label: "Default (omit +gamePlayMode)", description: "Let BF1942_r.exe use the level/profile default", value: "" }
 ];
+
+const LEVEL_ENTRY_TO_GAMEMODE = {
+    "conquest": "GPM_CQ",
+    "conquest.con": "GPM_CQ",
+    "coop": "GPM_COOP",
+    "coop.con": "GPM_COOP",
+    "ctf": "GPM_CTF",
+    "ctf.con": "GPM_CTF",
+    "tdm": "GPM_TDM",
+    "tdm.con": "GPM_TDM",
+    "objectivemode": "GPM_OBJECTIVE",
+    "objectivemode.con": "GPM_OBJECTIVE"
+};
+
+/**
+ * Inspect an unpacked level directory and/or its packed `.rfa` archive stack to detect
+ * which BF1942 gamemodes (`GPM_CQ`, `GPM_COOP`, `GPM_CTF`, `GPM_TDM`, `GPM_OBJECTIVE`)
+ * actually exist in that level.
+ */
+function detectLevelGameModes(options = {}) {
+    const {
+        levelName = "",
+        modName = "bf1942",
+        modRoot = "",
+        currentLevelDir = "",
+        exeDir = "",
+        gameInstallPath = "",
+        includeUnpacked = true
+    } = options;
+
+    const lvlLow = String(levelName || "").trim().toLowerCase();
+    if (!lvlLow) return { modes: [], source: "none" };
+
+    const foundSet = new Set();
+    let source = "none";
+
+    const scanUnpackedDir = (dir) => {
+        if (!dir || !fs.existsSync(dir)) return false;
+        let hitAny = false;
+        try {
+            for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+                const gm = LEVEL_ENTRY_TO_GAMEMODE[e.name.toLowerCase()];
+                if (gm) {
+                    foundSet.add(gm);
+                    hitAny = true;
+                }
+            }
+        } catch (_err) {
+            // ignore
+        }
+        return hitAny;
+    };
+
+    if (includeUnpacked) {
+        if (currentLevelDir && path.basename(currentLevelDir).toLowerCase() === lvlLow) {
+            if (scanUnpackedDir(currentLevelDir)) source = "unpacked";
+        }
+        if (modRoot) {
+            const bfSub = findChildCI(modRoot, "bf1942");
+            const lvlsSub = bfSub ? findChildCI(bfSub, "levels") : null;
+            const hit1 = lvlsSub ? findChildCI(lvlsSub, levelName) : null;
+            if (hit1 && scanUnpackedDir(hit1)) source = "unpacked";
+            const hit2 = findChildCI(modRoot, levelName);
+            if (hit2 && scanUnpackedDir(hit2)) source = "unpacked";
+        }
+    }
+
+    const scanPackedRoot = (rootDir, targetMod) => {
+        if (!rootDir || !fs.existsSync(rootDir)) return false;
+        const modsDir = findChildCI(rootDir, "Mods");
+        const modDir = modsDir ? findChildCI(modsDir, targetMod) : null;
+        const archDir = modDir ? findChildCI(modDir, "Archives") : null;
+        const bfDir = archDir ? findChildCI(archDir, "bf1942") : null;
+        const lvlsDir = bfDir ? findChildCI(bfDir, "levels") : null;
+        if (!lvlsDir) return false;
+
+        let matchedRfas = [];
+        try {
+            for (const e of fs.readdirSync(lvlsDir, { withFileTypes: true })) {
+                if (!e.isFile() || !e.name.toLowerCase().endsWith(".rfa")) continue;
+                const stem = e.name.slice(0, -4).toLowerCase();
+                if (stem === lvlLow || (stem.startsWith(`${lvlLow}_`) && /^\d{1,4}$/.test(stem.slice(lvlLow.length + 1)))) {
+                    matchedRfas.push(path.join(lvlsDir, e.name));
+                }
+            }
+        } catch (_err) {
+            return false;
+        }
+
+        let hitAny = false;
+        const prefix = `bf1942/levels/${lvlLow}/`;
+        for (const rfaPath of matchedRfas) {
+            try {
+                const entries = rfaArchive.listRfaEntries(rfaPath);
+                for (const ent of entries) {
+                    const norm = String(ent.path || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+                    const rel = norm.startsWith(prefix) ? norm.slice(prefix.length) : norm;
+                    const firstSeg = rel.split("/")[0];
+                    const gm = LEVEL_ENTRY_TO_GAMEMODE[firstSeg];
+                    if (gm) {
+                        foundSet.add(gm);
+                        hitAny = true;
+                    }
+                }
+            } catch (_err) {
+                // ignore unreadable rfa
+            }
+        }
+        return hitAny;
+    };
+
+    const roots = [];
+    const seenRoots = new Set();
+    for (const r of [exeDir, gameInstallPath]) {
+        if (!r) continue;
+        const k = path.resolve(r).toLowerCase();
+        if (seenRoots.has(k)) continue;
+        seenRoots.add(k);
+        roots.push(r);
+    }
+
+    const modChain = [modName || "bf1942"];
+    if (String(modName || "").toLowerCase() !== "bf1942") modChain.push("bf1942");
+
+    for (const r of roots) {
+        for (const m of modChain) {
+            if (scanPackedRoot(r, m) && source === "none") {
+                source = "rfa";
+            }
+        }
+    }
+
+    // Preserve canonical GAME_MODES ordering
+    const ordered = GAME_MODES
+        .map((g) => g.value)
+        .filter((v) => v && foundSet.has(v));
+    return { modes: ordered, source };
+}
 
 // Benign BF1942_r.exe startup lines logged with `Warning:` that are informational noise
 const NOISE_WARNING_PATTERNS = [
@@ -907,7 +1046,7 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         };
     }
 
-    async function pickTargetLevel(modName, exeDir) {
+    async function pickTargetLevel(modName, exeDir, { includeUnpacked = true, titlePrefix = "BF1942 Debugger" } = {}) {
         const curLevel = typeof vfsCtrl.getCurrentLevelName === "function" ? vfsCtrl.getCurrentLevelName() : "";
         const modRoot = typeof vfsCtrl.getCurrentModRoot === "function" ? vfsCtrl.getCurrentModRoot() : "";
         const items = [];
@@ -921,9 +1060,9 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
             items.push({ label: name, description: desc, value: name });
         };
 
-        if (curLevel) pushLvl(curLevel, "Active level in workspace");
+        if (includeUnpacked && curLevel) pushLvl(curLevel, "Active level in workspace");
 
-        if (modRoot) {
+        if (includeUnpacked && modRoot) {
             const bfSub = findChildCI(modRoot, "bf1942");
             const unpackedLvlsDir = bfSub ? findChildCI(bfSub, "levels") : null;
             if (unpackedLvlsDir) {
@@ -949,19 +1088,59 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         items.push({ label: "$(edit) Enter level name manually...", description: "Type exact level folder / .rfa name", value: "__manual__" });
 
         const picked = await vscode.window.showQuickPick(items, {
-            title: `BF1942 Debugger (${modName}) — Select Level`,
-            placeHolder: "Choose which level to launch in BF1942_r.exe"
+            title: `${titlePrefix} (${modName}) — Select Level`,
+            placeHolder: includeUnpacked
+                ? "Choose which level to launch"
+                : "Choose an installed packed level to launch in retail BF1942.exe"
         });
         if (!picked) return null;
         if (picked.value === "__manual__") {
             const manual = await vscode.window.showInputBox({
-                title: `BF1942 Debugger (${modName}) — Level Name`,
+                title: `${titlePrefix} (${modName}) — Level Name`,
                 prompt: "Enter exact level name (e.g. El_Alamein, Wake)",
                 value: curLevel || ""
             });
             return manual ? manual.trim() : null;
         }
         return picked.value;
+    }
+
+    async function pickGameModeForLevel(modName, levelName, exeDir, { includeUnpacked = true, titlePrefix = "BF1942" } = {}) {
+        const cfg = getRunnerConfig();
+        const modRoot = typeof vfsCtrl.getCurrentModRoot === "function" ? vfsCtrl.getCurrentModRoot() : "";
+        const currentLevelDir = typeof vfsCtrl.getCurrentLevelDir === "function" ? vfsCtrl.getCurrentLevelDir() : "";
+        const { modes } = detectLevelGameModes({
+            levelName,
+            modName,
+            modRoot,
+            currentLevelDir,
+            exeDir,
+            gameInstallPath: cfg.gameInstallPath,
+            includeUnpacked
+        });
+
+        let options;
+        let placeHolder;
+        if (modes.length > 0) {
+            const modeSet = new Set(modes);
+            options = GAME_MODES
+                .filter((g) => g.value && modeSet.has(g.value))
+                .map((g) => ({
+                    label: g.label,
+                    description: modes.length === 1 ? `${g.description} (Only gamemode in ${levelName})` : g.description,
+                    value: g.value
+                }));
+            options.push(GAME_MODES[GAME_MODES.length - 1]);
+            placeHolder = `Detected ${modes.length} supported gamemode(s) in '${levelName}'`;
+        } else {
+            options = GAME_MODES;
+            placeHolder = "Could not detect level gamemodes — choose +gamePlayMode";
+        }
+
+        return vscode.window.showQuickPick(options, {
+            title: `${titlePrefix} (${modName} / ${levelName}) — Game Mode`,
+            placeHolder
+        });
     }
 
     async function spawnAndMonitor({ mode, modName, levelName, gameMode, resolvedExe = null }) {
@@ -1143,12 +1322,15 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         const exeInfo = await resolveOrPromptDebuggerExe();
         if (!exeInfo) return;
 
-        const levelName = (arg && arg.levelName) || await pickTargetLevel(modName, exeInfo.cwd);
+        const levelName = (arg && arg.levelName) || await pickTargetLevel(modName, exeInfo.cwd, {
+            includeUnpacked: true,
+            titlePrefix: "BF1942 Debugger"
+        });
         if (!levelName) return;
 
-        const gmPick = await vscode.window.showQuickPick(GAME_MODES, {
-            title: `BF1942 Debugger (${modName} / ${levelName}) — Game Mode`,
-            placeHolder: "Choose +gamePlayMode (Enter for Conquest)"
+        const gmPick = await pickGameModeForLevel(modName, levelName, exeInfo.cwd, {
+            includeUnpacked: true,
+            titlePrefix: "BF1942 Debugger"
         });
         if (!gmPick) return;
 
@@ -1189,11 +1371,14 @@ function registerDebugRunner(vscode, context, vfsCtrl) {
         let args = ["+game", modName, "+restart", "1"];
         let levelName = "";
         if (launchPick.value === "level") {
-            levelName = (arg && arg.levelName) || await pickTargetLevel(modName, exeInfo.cwd);
+            levelName = (arg && arg.levelName) || await pickTargetLevel(modName, exeInfo.cwd, {
+                includeUnpacked: false,
+                titlePrefix: "BF1942 Retail"
+            });
             if (!levelName) return;
-            const gmPick = await vscode.window.showQuickPick(GAME_MODES, {
-                title: `BF1942 (${modName} / ${levelName}) — Game Mode`,
-                placeHolder: "Choose +gamePlayMode (Enter for Conquest)"
+            const gmPick = await pickGameModeForLevel(modName, levelName, exeInfo.cwd, {
+                includeUnpacked: false,
+                titlePrefix: "BF1942 Retail"
             });
             if (!gmPick) return;
             args = buildLaunchArgs({
@@ -1322,6 +1507,7 @@ module.exports = {
     CONFLICTING_DEBUG_DLLS,
     parseExtraArgs,
     buildWindowsStartProcessCommand,
+    detectLevelGameModes,
     resolveRetailExe,
     detectConflictingDlls,
     resolveDebuggerExe,
